@@ -64,7 +64,7 @@ On top of each milestone's own list:
 | M0 | Repo skeleton | V1 | S | ☑ |
 | M1 | Counters | V1 | M | ☑ |
 | M2 | Shards and queues | V1 | L | ☑ |
-| M3 | Rule language | V1 | L | ☐ |
+| M3 | Rule language | V1 | L | ☑ |
 | M4 | Decision pipeline (in-process) | V1 | L | ☐ |
 | M5 | Journal | V1 | M | ☐ |
 | M6 | Replay, recompute and crash recovery | V1 | L | ☐ |
@@ -236,24 +236,24 @@ flowchart TD
 **Read first:** [04 Rule language spec](04-rule-language-spec.md), [design §10](03-design-doc.md#10-rules-lifecycle-and-hot-swap), [ADR-004](adr/ADR-004-own-rule-language.md), [12 Security T-3](12-security-and-privacy.md).
 
 **Tasks:**
-- [ ] Lexer (text → tokens) with line and column tracking.
-- [ ] Hand-written recursive-descent parser (tokens → syntax tree).
-- [ ] Type checker (numbers, money, booleans, entities; catches "amount compared to true").
-- [ ] Feature catalog: every request field, counter and profile field a rule may use, with its type.
-- [ ] Compiler: syntax tree → tree of small lambda objects. No text interpretation per request, no bytecode generation.
-- [ ] Feature plan: per checkpoint, the exact counters and profile fields needed (FR-29).
-- [ ] Size limits from the spec (rule length, nesting depth, nodes, rules per set).
-- [ ] Rule set object: immutable, versioned, rules per checkpoint, feature plan, configuration (time limit, fallback threshold).
-- [ ] Golden tests: a folder of rule files with expected results or expected error messages.
-- [ ] Fuzz tests: random and deeply nested input.
+- [x] Lexer (text → tokens) with line and column tracking.
+- [x] Hand-written recursive-descent parser (tokens → syntax tree).
+- [x] Type checker (numbers, money, booleans, entities; catches "amount compared to true").
+- [x] Feature catalog: every request field, counter and profile field a rule may use, with its type.
+- [x] Compiler: syntax tree → tree of small lambda objects. No text interpretation per request, no bytecode generation.
+- [x] Feature plan: per checkpoint, the exact counters and profile fields needed (FR-29).
+- [x] Size limits from the spec (rule length, nesting depth, nodes, rules per set).
+- [x] Rule set object: immutable, versioned, rules per checkpoint, feature plan, configuration (time limit, fallback threshold).
+- [x] Golden tests: a folder of rule files with expected results or expected error messages.
+- [x] Fuzz tests: random and deeply nested input.
 
 **Done when:**
-- [ ] Valid rules compile and evaluate correctly on hand-built facts (FR-26): golden tests.
-- [ ] Syntax errors report line and column (FR-27): golden tests.
-- [ ] Type errors are rejected with a clear message (FR-28): golden tests.
-- [ ] The feature plan lists exactly the counters and profile fields used (FR-29): unit test.
-- [ ] Fuzzed and deeply nested input only ever produces compile errors, never a crash, hang or stack overflow (FR-30): fuzz test.
-- [ ] The rule set carries time limit and fallback threshold (FR-10): unit test.
+- [x] Valid rules compile and evaluate correctly on hand-built facts (FR-26): golden tests.
+- [x] Syntax errors report line and column (FR-27): golden tests.
+- [x] Type errors are rejected with a clear message (FR-28): golden tests.
+- [x] The feature plan lists exactly the counters and profile fields used (FR-29): unit test.
+- [x] Fuzzed and deeply nested input only ever produces compile errors, never a crash, hang or stack overflow (FR-30): fuzz test.
+- [x] The rule set carries time limit and fallback threshold (FR-10): unit test.
 
 **Demo:** compile a file of sample rules (one for each fraud scenario); show a friendly error message with a caret under the bad token.
 

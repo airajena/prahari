@@ -204,14 +204,16 @@ Why the "2 hours" condition? If a key is removed exactly 24 hours after its last
 
 ```
 prahari-core/src/test/resources/rules/golden/
-├── simple-amount.rule            ← rule text
-├── simple-amount.expected        ← printed syntax tree
-├── missing-paren.rule
-├── missing-paren.expected        ← "line 1, column 31: expected ')'"
+├── ato-new-device-big-amount.rule      ← headers, "---", then the condition
+├── ato-new-device-big-amount.expected  ← printed syntax tree, checked tree, feature plan
+├── err-unclosed-paren.rule
+├── err-unclosed-paren.expected         ← the exact error text with line, column and caret
 └── ...
 ```
 
-- About 60 golden files: every grammar feature at least once, plus every error message the compiler can produce.
+A `.rule` file starts with optional headers (`id:`, `checkpoint:`) and any number of `expect:` lines, then a `---` line, then the condition exactly as an analyst writes it. Each `expect:` line names a result and the facts to evaluate on, for example `expect: MATCH txn.amount=1000001 device.is_new=true`; unset facts take their missing value. So one file checks the parser, the error text *and* the evaluation.
+
+- About 60 golden files: every grammar feature at least once, plus every error message the compiler can produce. (M3 shipped 99: the spec's examples E1 to E15 and W1 word for word, every V1 example rule from spec §13, every grammar feature and every compiler error.)
 - Error outputs must include line and column (FR-27).
 - When a change is intended, regenerate the files with `./gradlew :prahari-core:test -PupdateGolden` and review the file diff in the commit. The diff *is* the review.
 

@@ -1081,6 +1081,20 @@ Every name a rule can use. The compiler's name resolver and the LLM assistant's 
 
 ---
 
+## Implementation notes (M3)
+
+How the compiler in `prahari-core` (package `io.github.airajena.prahari.core.rule`) maps onto this spec, and what building it taught.
+
+- **Stages as in §9.** `Lexer` → `Parser` (syntax tree, `Node`) → `TypeChecker` (checked tree, `Expr`) → `CodeGen` (lambda tree). The feature plan is collected while type checking. Keeping a separate checked tree lets a slow reference interpreter evaluate the same tree as the lambdas, which is how test TS-03-A compares them.
+- **Tokens are read lazily**, one at a time as the parser asks. So "the first error" really is the first in reading order, whether it is a bad character or bad grammar.
+- **Literals wait for their type.** The checker holds a number literal as an exact decimal until it meets its neighbour, then converts it (rupees to paise, whole Integer, or factor). Literal-only parts such as `2 * 3` are folded exactly while waiting, so `txn.amount > 2 * 3` compares with 600 paise.
+- **"The condition ended" errors point just past the last token**, not at the end of the text. YAML's `|` adds a trailing line break, and pointing at it would put the caret on an empty line (E1, E10).
+- **Overflow checks don't allocate.** `Math.addExact` and friends throw a new exception each time, so `RuleMath` does the same checks by hand and throws one shared, stack-trace-free error (§8.4). A test checks that 100,000 evaluations, including the ERROR path, allocate 0 bytes.
+- **The 64-counter limit can't be reached in V1.** Every counter V1 can express adds up to 42: `count` 18, `sum` 9, `distinct_payers` 6, `pair_count` 6, `pair_sum` 3. The limit stays for V2's outcome counters.
+- **Golden files** live in `prahari-core/src/test/resources/rules/golden/`. Regenerate them with `./gradlew :prahari-core:test -PupdateGolden` and review the diff.
+
+---
+
 ## Decisions made in this document
 
 These are gaps the earlier docs left open. Each is the smallest sensible choice. Please review.
