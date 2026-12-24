@@ -61,8 +61,8 @@ On top of each milestone's own list:
 
 | # | Milestone | Version | Size | Status |
 |---|---|---|---|---|
-| M0 | Repo skeleton | V1 | S | ☐ |
-| M1 | Counters | V1 | M | ☐ |
+| M0 | Repo skeleton | V1 | S | ☑ |
+| M1 | Counters | V1 | M | ☑ |
 | M2 | Shards and queues | V1 | L | ☐ |
 | M3 | Rule language | V1 | L | ☐ |
 | M4 | Decision pipeline (in-process) | V1 | L | ☐ |
