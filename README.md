@@ -8,7 +8,35 @@ It focuses on three hard problems in payment risk checking:
 2. **Exact replay:** per-shard sequence numbers let the journal reproduce exactly what every past decision saw, so back-tests are honest.
 3. **Safe live changes:** rule sets and profiles swap atomically while traffic flows, with shadow mode for testing rules.
 
-> Status: **planning**. No code yet. Start with [docs/00-start-here.md](docs/00-start-here.md).
+> Status: **in development** (Version 1). Progress follows the milestones in [docs/13-implementation-plan.md](docs/13-implementation-plan.md). New here? Start with [docs/00-start-here.md](docs/00-start-here.md).
+
+## Build and run
+
+Requirements: JDK 25 and Docker. Gradle is not needed; the wrapper downloads it.
+
+```bash
+./gradlew build          # compile, format check, tests, coverage, framework-free check
+./gradlew spotlessApply  # auto-format the code
+```
+
+Local infrastructure (Postgres, Prometheus, Grafana, and Redis as a benchmark baseline), all bound to `127.0.0.1`:
+
+```bash
+cp .env.example .env     # then set real passwords
+docker compose --env-file .env -f deploy/docker-compose.yml up -d
+```
+
+## Repository layout
+
+| Path | What lives there |
+|---|---|
+| `prahari-core/` | The engine: counters, shards, rules, journal, replay. Plain Java, no frameworks. |
+| `prahari-server/` | gRPC decision server and Spring Boot admin API |
+| `prahari-sim/` | Traffic simulator with labelled fraud scenarios |
+| `prahari-bench/` | JMH micro-benchmarks and the load harness |
+| `proto/` | gRPC contract |
+| `deploy/` | Docker Compose and Prometheus config |
+| `docs/` | Design documents and ADRs |
 
 ## Documents
 
@@ -34,4 +62,4 @@ It focuses on three hard problems in payment risk checking:
 
 ## Tech stack
 
-Java 25 · Gradle · gRPC · Spring Boot (admin API only) · PostgreSQL · JUnit 5 · jqwik · Testcontainers · JMH · HdrHistogram · Micrometer/Prometheus/Grafana · Docker Compose · *(V2)* Kafka
+Java 25 · Gradle · gRPC · Spring Boot (admin API only) · PostgreSQL · JUnit · jqwik · Testcontainers · JMH · HdrHistogram · Micrometer/Prometheus/Grafana · Docker Compose · *(V2)* Kafka
