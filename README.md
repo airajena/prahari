@@ -1,0 +1,37 @@
+# Prahari
+
+**A small, rule-based, real-time payment risk engine.** Before money moves, a payment service asks Prahari "should this happen?". Prahari answers `ALLOW`, `CHALLENGE`, `REVIEW` or `BLOCK`, with reasons, within a strict time limit.
+
+It focuses on three hard problems in payment risk checking:
+
+1. **Speed:** in-memory sharded counters with one owner thread per shard and no locks.
+2. **Exact replay:** per-shard sequence numbers let the journal reproduce exactly what every past decision saw, so back-tests are honest.
+3. **Safe live changes:** rule sets and profiles swap atomically while traffic flows, with shadow mode for testing rules.
+
+> Status: **planning**. No code yet. Start with [docs/00-start-here.md](docs/00-start-here.md).
+
+## Documents
+
+| Doc | What it covers |
+|---|---|
+| [00 Start here](docs/00-start-here.md) | Map of all docs and why they exist |
+| [Glossary](docs/glossary.md) | Every term in plain English |
+| [01 Product requirements](docs/01-product-requirements.md) | Problem, users, goals, non-goals, success metrics |
+| [02 Requirements spec](docs/02-requirements-spec.md) | Numbered functional and non-functional requirements |
+| [03 Design doc](docs/03-design-doc.md) | The technical design |
+| [04 Rule language](docs/04-rule-language-spec.md) | The rule language |
+| [05 API spec](docs/05-api-spec.md) | gRPC decision API and REST admin API |
+| [06 Data and storage](docs/06-data-and-storage.md) | Postgres schema, journal format, in-memory layout |
+| [07 Failure modes](docs/07-failure-modes.md) | What can break and what happens |
+| [08 Test plan](docs/08-test-plan.md) | How correctness is proven |
+| [09 Benchmark plan](docs/09-benchmark-plan.md) | How speed is measured honestly |
+| [10 Simulator](docs/10-simulator-spec.md) | Labelled fake traffic: honest users and fraudsters |
+| [11 Observability](docs/11-observability.md) | Metrics, dashboards, runbook |
+| [12 Security](docs/12-security-and-privacy.md) | Threat model |
+| [13 Implementation plan](docs/13-implementation-plan.md) | Milestones for V1 and V2 |
+| [14 Multi-node design](docs/14-multi-node-design.md) | How it would scale out (designed, not built) |
+| [ADRs](docs/adr/README.md) | Why each major decision was made |
+
+## Tech stack
+
+Java 25 · Gradle · gRPC · Spring Boot (admin API only) · PostgreSQL · JUnit 5 · jqwik · Testcontainers · JMH · HdrHistogram · Micrometer/Prometheus/Grafana · Docker Compose · *(V2)* Kafka

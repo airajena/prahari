@@ -1,0 +1,822 @@
+# 13 · Implementation plan and milestones
+
+> **What is this document?**
+> The order in which Prahari gets built, broken into milestones. Each milestone has a goal, a task checklist, "done when" checks tied to requirement IDs, a demo, a size, and the interview story it gives you.
+> Often called an **implementation plan**, **project plan**, **milestone plan** or **roadmap**. Design docs often end with a "milestones" section; some teams track the same thing as a list of deliverables. The idea is the same everywhere: split a big project into small steps that each produce something working and checkable.
+
+| | |
+|---|---|
+| **Status** | Draft v1 |
+| **Owner** | Aira Jena |
+| **Last updated** | 2026-12-24 |
+| **Related** | [02 Requirements spec](02-requirements-spec.md), [03 Design doc](03-design-doc.md), [08 Test plan](08-test-plan.md), [09 Benchmark plan](09-benchmark-plan.md), [11 Observability](11-observability.md), [12 Security](12-security-and-privacy.md) |
+
+---
+
+## 1. How to use this plan
+
+### 1.1 The rules
+
+1. **One milestone at a time.** Finish it, demo it, tick its "done when" list, then start the next. Half-finished milestones pile up into a project that never works end to end.
+2. **Every milestone ends with something that works on its own.** A library with passing tests counts. "I wrote half the classes" doesn't.
+3. **"Done when" means tested.** Each check names the requirement (FR-…/NFR-…) it proves and the test that proves it. If you can't point to a test or a measurement, it isn't done.
+4. **V2 starts only after V1 is complete and measured** (M12). This is the main defence against scope creep ([PRD risks](01-product-requirements.md#9-risks)).
+5. **No calendar dates.** Sizes (S/M/L) describe effort relative to each other. Track how long each one really took; that's useful data for your next estimate.
+
+### 1.2 Sizes
+
+| Size | Meaning |
+|---|---|
+| **S** | One clear piece of work. Few new concepts. |
+| **M** | Several pieces. Some new concepts to learn. |
+| **L** | The hardest milestones. Many tests, tricky concurrency or correctness. Expect to rewrite part of it once. |
+
+### 1.3 The workflow for each milestone
+
+This is how professional engineering teams work day to day, scaled down to one person.
+
+1. **Re-read** the design-doc sections and specs the milestone touches (listed under each milestone).
+2. **Create a branch** named after the milestone, for example `m03-rule-language`.
+3. **Work in small commits.** Each commit does one thing and leaves the build green. Use short messages such as `feat(counters): add 12-bucket window ring`. Small commits make bugs easy to find later (`git bisect`) and make your history readable to interviewers who look at your GitHub.
+4. **Write tests alongside code**, not at the end. For the core parts, write the test first.
+5. **Open a pull request into `main`**, even though you're the only developer. Fill in a short description: which FR/NFR IDs it covers, which tests prove them, what changed in the docs. Review your own diff the next day before merging. CI must be green.
+6. **Update the docs when the design changes.** If the code ends up different from the design doc, fix the doc in the same PR. If you change a real decision, **write a new ADR** instead of silently editing the old one ([00 Start here](00-start-here.md#how-to-use-these-docs-while-building)).
+7. **Record surprising numbers** in the results section of the [benchmark plan](09-benchmark-plan.md).
+8. **Demo it** (to yourself, a friend, or a short screen recording), tick the checklist, merge, and tag the commit (`m03-done`).
+
+### 1.4 The "done" checklist every milestone shares
+
+On top of each milestone's own list:
+
+- [ ] All its "done when" checks pass, in CI, not just on your machine.
+- [ ] `prahari-core` line coverage still ≥ 80% (NFR-13).
+- [ ] No new secrets in the repo; the secret scan passes (NFR-11).
+- [ ] Docs and ADRs match the code.
+- [ ] You can explain every line in the hand-written areas (§7) without looking at notes.
+- [ ] The progress tracker (§2) is updated.
+
+---
+
+## 2. Milestones at a glance (progress tracker)
+
+| # | Milestone | Version | Size | Status |
+|---|---|---|---|---|
+| M0 | Repo skeleton | V1 | S | ☐ |
+| M1 | Counters | V1 | M | ☐ |
+| M2 | Shards and queues | V1 | L | ☐ |
+| M3 | Rule language | V1 | L | ☐ |
+| M4 | Decision pipeline (in-process) | V1 | L | ☐ |
+| M5 | Journal | V1 | M | ☐ |
+| M6 | Replay, recompute and crash recovery | V1 | L | ☐ |
+| M7 | Simulator, labels and profiles | V1 | M | ☐ |
+| M8 | Postgres and admin API | V1 | L | ☐ |
+| M9 | gRPC decision server and end-to-end | V1 | M | ☐ |
+| M10 | Back-testing and detection report | V1 | M | ☐ |
+| M11 | Observability | V1 | M | ☐ |
+| M12 | Benchmarks, results and README | V1 | L | ☐ |
+| — | **V1 complete** (tag `v1.0`) | | | ☐ |
+| M13 | Gradual rollout and segments | V2 | S | ☐ |
+| M14 | Snapshots and fast recovery | V2 | M | ☐ |
+| M15 | Hot keys | V2 | M | ☐ |
+| M16 | Kafka outcome feed, blocklists, late events | V2 | L | ☐ |
+| M17 | Backfill | V2 | M | ☐ |
+| M18 | LLM rule assistant and eval set | V2 | M | ☐ |
+| M19 | Polished dashboards and alerts | V2 | S | ☐ |
+| M20 | Final write-up | V2 | M | ☐ |
+| — | **V2 complete** (tag `v2.0`) | | | ☐ |
+
+---
+
+## 3. Dependency diagram
+
+An arrow `A --> B` means "B needs A to be finished first". Build in number order; the diagram shows *why* that order works and which parts are independent.
+
+```mermaid
+flowchart TD
+    M0[M0 Repo skeleton] --> M1[M1 Counters]
+    M0 --> M3[M3 Rule language]
+    M1 --> M2[M2 Shards + queues]
+    M2 --> M4[M4 Decision pipeline]
+    M3 --> M4
+    M4 --> M5[M5 Journal]
+    M5 --> M6[M6 Replay + recovery]
+    M4 --> M7[M7 Simulator]
+    M4 --> M8[M8 Postgres + admin API]
+    M7 -. profile file .-> M8
+    M6 --> M9[M9 gRPC + end-to-end]
+    M8 --> M9
+    M6 --> M10[M10 Back-testing]
+    M7 --> M10
+    M8 --> M10
+    M9 --> M11[M11 Observability]
+    M10 --> M12[M12 Benchmarks + README]
+    M11 --> M12
+    M12 --> V1((V1 complete))
+
+    V1 --> M13[M13 Rollout]
+    V1 --> M14[M14 Snapshots]
+    V1 --> M15[M15 Hot keys]
+    V1 --> M16[M16 Kafka outcomes]
+    V1 --> M17[M17 Backfill]
+    V1 --> M18[M18 LLM assistant]
+    M13 & M14 & M15 & M16 & M17 & M18 --> M19[M19 Dashboards + alerts]
+    M19 --> M20[M20 Final write-up]
+    M20 --> V2((V2 complete))
+```
+
+**Reading the diagram:** M1 (counters) and M3 (rule language) don't depend on each other. If you get stuck on one, you can switch to the other. The V2 milestones are mostly independent of each other too, so their order can change based on what interests you, as long as M19 and M20 come last.
+
+---
+
+## 4. Version 1 milestones
+
+### M0 · Repo skeleton
+
+**Goal:** an empty but fully wired project where `./gradlew build` and CI are green and local infrastructure starts with one command.
+
+**Read first:** [design §15](03-design-doc.md#15-tech-stack-and-repository-layout), [ADR-001](adr/ADR-001-java-and-gradle.md), [12 Security §7](12-security-and-privacy.md).
+
+**Tasks:**
+- [ ] Gradle (Kotlin DSL) multi-module build: `prahari-core`, `prahari-server`, `prahari-sim`, `prahari-bench`, plus `proto/`. Java 25 toolchain.
+- [ ] Shared dependency versions in one place (a Gradle version catalog).
+- [ ] Test libraries wired in: JUnit 5, jqwik, AssertJ. JaCoCo coverage report.
+- [ ] Formatting with Spotless (a Java formatter), checked in CI so style never comes up in review.
+- [ ] A build check that `prahari-core` has no Spring or web-framework dependency (NFR-13), for example an ArchUnit test.
+- [ ] GitHub Actions CI: build, test, formatting check, coverage report.
+- [ ] `deploy/docker-compose.yml` with Postgres, Prometheus, Grafana and Redis, published on `127.0.0.1` only, passwords from `.env`.
+- [ ] `.gitignore` (including `.env`, `logs/`, journal folders), `.env.example` with placeholders.
+- [ ] Secret scan (gitleaks) in CI and Dependabot config (NFR-11).
+- [ ] README stub with "how to build" and a link to `docs/`.
+- [ ] Empty `docs/adr/` with the ADR template.
+
+**Done when:**
+- [ ] `./gradlew build` passes locally and in CI.
+- [ ] `docker compose up` starts all four services, and Postgres accepts a connection.
+- [ ] A deliberately misformatted file fails CI; a test commit with a fake secret fails the secret scan (NFR-11).
+- [ ] Adding a Spring dependency to `prahari-core` fails the build (NFR-13).
+
+**Demo:** a merged PR with a green CI run; `docker compose ps` showing healthy services.
+
+**Interview story this unlocks:** "I set up a multi-module build where the core engine is kept framework-free by a test, not just by good intentions."
+
+---
+
+### M1 · Counters
+
+**Goal:** a correct, allocation-free sliding-window counter library for count, sum, distinct and pair counters, proved against a simple reference implementation.
+
+**Read first:** [design §7](03-design-doc.md#7-counters-in-detail), [ADR-010](adr/ADR-010-twelve-bucket-windows.md), [ADR-011](adr/ADR-011-money-as-paise.md), [08 Test plan](08-test-plan.md).
+
+**Tasks:**
+- [ ] Window as a ring of 12 buckets; 1-minute, 1-hour and 24-hour windows (5 s, 5 min, 2 h buckets). Bucket boundaries line up with multiples of the bucket size from the Unix epoch ([08 Test plan](08-test-plan.md) D-2).
+- [ ] Bucket chosen from the **event timestamp**, never the wall clock. Rollover when a later event arrives; stale buckets zeroed before reuse.
+- [ ] Out-of-order events: older than the newest bucket but inside the window go into their correct bucket; older than the whole window are dropped and counted.
+- [ ] Counter types: count, sum (in paise, `long`), distinct (per-bucket sets of 64-bit hashes, capped at 10,000 per key, reports `saturated`).
+- [ ] Entity keys `user`, `device`, `payee` and pair `user→payee`, hashed to 64-bit values; primitive-keyed map (Agrona or fastutil).
+- [ ] "Read then add" as one operation: return values before the event, then apply it.
+- [ ] A **reference implementation**: a deliberately simple, slow version (for example a list of events, filtered with the same bucket boundaries). It must use the same 12-bucket precision as the real one, otherwise the two will disagree by design.
+- [ ] jqwik property tests: random event sequences (including out-of-order ones), compare real vs reference after every event.
+- [ ] A first JMH micro-benchmark for update + read.
+
+**Done when:**
+- [ ] Count, sum and distinct work for all four key kinds (FR-14, FR-15): unit tests.
+- [ ] Property test: thousands of random sequences, real and reference always agree, for all three windows (FR-16).
+- [ ] Read-then-add returns history before the event (FR-17): unit test.
+- [ ] Distinct counter caps at 10,000 and reports saturated (FR-21): unit test.
+- [ ] Events older than the window are dropped and counted: unit test.
+- [ ] Update and read paths allocate nothing (NFR-7): allocation test (JFR or an allocation-counting test harness).
+
+**Demo:** the property tests running thousands of cases green; a JMH number for one update + read.
+
+**Size:** M
+
+**Interview story this unlocks:** "How I built bucketed sliding windows, why 12 buckets, and how property tests against a reference implementation caught a bug my hand-written tests missed."
+
+---
+
+### M2 · Shards and queues
+
+**Goal:** N shard owner threads, each with a bounded MPSC queue, applying "read then add" messages with no locks, proved correct under heavy concurrent stress.
+
+**Read first:** [design §5–6](03-design-doc.md#5-threading-model), [ADR-003](adr/ADR-003-single-owner-shards.md), [09 Benchmark plan](09-benchmark-plan.md).
+
+**Tasks:**
+- [ ] Shard: owner platform thread running a loop (take message → read and update counters → reply). Nothing else touches its data.
+- [ ] Key → shard routing: `hash mod N`. N defaults to half the CPU cores, at least 2.
+- [ ] Per-shard `shardSeq`, increased by one per applied event and returned in every reply.
+- [ ] Idle strategy: spin, then yield, then park. Configurable.
+- [ ] One queue interface, three implementations: `ArrayBlockingQueue` (baseline), JCTools `MpscArrayQueue` (reference), and a **hand-written bounded MPSC ring buffer**.
+- [ ] `offer` returns "full" immediately, never blocks (needed for load shedding, FR-9).
+- [ ] Eviction sweep inside the shard loop, in small steps between messages: remove keys with no events for 26 hours of event time (FR-20).
+- [ ] A single-step "process one message" shard method, so tests can drive a shard without its thread ([08 Test plan](08-test-plan.md) D-12).
+- [ ] A lock-based counter store (for the M12 comparison: "why not locks?").
+- [ ] Stress tests: many producer threads, millions of messages; check nothing lost, nothing duplicated, per-producer order kept.
+- [ ] JMH benchmark of the three queues; pick the default.
+
+**Done when:**
+- [ ] Stress test (for example 8 producers × 10 million messages) passes for all three queues: every message consumed exactly once, per-producer order preserved.
+- [ ] A full queue rejects `offer` immediately (FR-9 building block): unit test.
+- [ ] Concurrent read-then-add from many threads on one key gives exactly the expected totals and a gap-free `shardSeq`: concurrency test.
+- [ ] Idle keys are evicted and memory stops growing (FR-20): memory test.
+- [ ] Shard loop allocates nothing per message (NFR-7): allocation test.
+- [ ] Queue benchmark results recorded in the [benchmark plan](09-benchmark-plan.md); the default queue chosen. If our ring buffer isn't clearly correct, JCTools becomes the default ([design §17](03-design-doc.md#17-risks-and-open-questions)), and that's written up.
+
+**Demo:** the stress test output; a chart comparing the three queues.
+
+**Size:** L
+
+**Interview story this unlocks:** "I wrote a bounded lock-free MPSC ring buffer, stress-tested it against JCTools, and can explain memory ordering, false sharing and why single-owner shards need no locks."
+
+---
+
+### M3 · Rule language
+
+**Goal:** a compiler that turns rule text into an immutable, versioned rule set of fast Java lambdas, with clear errors and a list of the counters each rule needs.
+
+**Read first:** [04 Rule language spec](04-rule-language-spec.md), [design §10](03-design-doc.md#10-rules-lifecycle-and-hot-swap), [ADR-004](adr/ADR-004-own-rule-language.md), [12 Security T-3](12-security-and-privacy.md).
+
+**Tasks:**
+- [ ] Lexer (text → tokens) with line and column tracking.
+- [ ] Hand-written recursive-descent parser (tokens → syntax tree).
+- [ ] Type checker (numbers, money, booleans, entities; catches "amount compared to true").
+- [ ] Feature catalog: every request field, counter and profile field a rule may use, with its type.
+- [ ] Compiler: syntax tree → tree of small lambda objects. No text interpretation per request, no bytecode generation.
+- [ ] Feature plan: per checkpoint, the exact counters and profile fields needed (FR-29).
+- [ ] Size limits from the spec (rule length, nesting depth, nodes, rules per set).
+- [ ] Rule set object: immutable, versioned, rules per checkpoint, feature plan, configuration (time limit, fallback threshold).
+- [ ] Golden tests: a folder of rule files with expected results or expected error messages.
+- [ ] Fuzz tests: random and deeply nested input.
+
+**Done when:**
+- [ ] Valid rules compile and evaluate correctly on hand-built facts (FR-26): golden tests.
+- [ ] Syntax errors report line and column (FR-27): golden tests.
+- [ ] Type errors are rejected with a clear message (FR-28): golden tests.
+- [ ] The feature plan lists exactly the counters and profile fields used (FR-29): unit test.
+- [ ] Fuzzed and deeply nested input only ever produces compile errors, never a crash, hang or stack overflow (FR-30): fuzz test.
+- [ ] The rule set carries time limit and fallback threshold (FR-10): unit test.
+
+**Demo:** compile a file of sample rules (one for each fraud scenario); show a friendly error message with a caret under the bad token.
+
+**Size:** L
+
+**Interview story this unlocks:** "I wrote a small compiler (lexer, parser, type checker, closure compilation) and can explain why I didn't use SpEL, MVEL or Drools, and how the language can't run arbitrary code."
+
+---
+
+### M4 · Decision pipeline (in-process)
+
+**Goal:** a plain-Java `decide(request)` call that runs the full decision flow (sequence, plan, scatter-gather, decide) with a hard deadline, load shedding, idempotency and atomic rule-set swaps.
+
+**Read first:** [design §3, §11, §12](03-design-doc.md#3-one-decision-step-by-step), [ADR-006](adr/ADR-006-attempt-counters.md), [ADR-012](adr/ADR-012-virtual-threads-for-requests.md).
+
+**Tasks:**
+- [ ] Sequencer: `AtomicLong` global sequence plus receive time from an injectable clock.
+- [ ] Configuration snapshot: current rule set and profile set held in `AtomicReference`s, read **once** per request.
+- [ ] Profile store: immutable map plus version, with defined defaults for missing profiles. (Loaded from test data here; Postgres comes in M8.)
+- [ ] Planner: rule set's feature plan → list of keys → grouped by shard.
+- [ ] Scatter-gather: one message per shard involved; wait for replies until the deadline (on virtual threads).
+- [ ] Decider: live rules → strictest action wins; reasons = matched live rule IDs; shadow rules evaluated and recorded only; rule-set version, profile version and decision ID on every decision.
+- [ ] Pipeline built as separate steps (stamp → reserve journal slot → scatter → gather → decide) that a test can call one at a time, as well as run normally ([08 Test plan](08-test-plan.md) D-12).
+- [ ] Journal-queue slot reserved before any shard is contacted; no free slot → `FALLBACK_OVERLOAD`, no counter touched ([design §11](03-design-doc.md#11-time-limit-fallback-and-load-shedding)). The journal writer itself comes in M5; here the slot comes from a bounded hand-off queue.
+- [ ] Fallback: `FALLBACK_TIMEOUT` when the deadline passes; `FALLBACK_OVERLOAD` when a shard queue or the journal queue is full; threshold logic per checkpoint.
+- [ ] Partial overload: if a later shard queue is full, messages already accepted by other shards are still applied and journaled.
+- [ ] Late shard replies: accepted; the record is handed to the journal only after every accepted shard message has replied, so every `shardSeq` is kept.
+- [ ] Idempotency cache (Caffeine, 10 minutes): concurrent duplicates share one future; same `requestId` with a different payload returns an error.
+- [ ] Only counters in the current rule set's plan are maintained.
+- [ ] Fault-injection hooks object passed in at construction (slow down or stall a shard, stall the journal), with a do-nothing production implementation ([08 Test plan](08-test-plan.md) D-13).
+
+**Done when:**
+- [ ] Returns one of the four actions for both checkpoints (FR-1); empty reasons mean `ALLOW` (FR-2); strictest wins (FR-3); version and decision ID present (FR-4): unit tests.
+- [ ] Publishing rule sets in a tight loop during load never produces a decision that mixes two rule sets (FR-5): concurrency test.
+- [ ] Shadow matches are recorded but never change the decision (FR-6): unit test.
+- [ ] A stalled shard produces `FALLBACK_TIMEOUT` within the time limit (FR-7, FR-8): fault-injection test.
+- [ ] A full shard queue or journal queue produces `FALLBACK_OVERLOAD` immediately (FR-9): load test.
+- [ ] Repeated and concurrent duplicate `requestId`s give one evaluation and one counter change (FR-11, FR-12): concurrency test.
+- [ ] Blocked attempts are still counted (FR-18); unused counters aren't kept (FR-19): unit tests.
+- [ ] Profile swap is atomic (FR-23); missing profiles use defaults (FR-25); profile version recorded (FR-24): tests.
+- [ ] A first engine-only latency number (towards NFR-2) recorded.
+
+**Demo:** a small program that runs 100,000 in-process decisions with the sample rules and prints the action mix and p99 latency; then the same with one shard stalled, showing fallbacks.
+
+**Size:** L
+
+**Interview story this unlocks:** "Scatter-gather across shards with a hard deadline and load shedding, rule-set hot swap with one `AtomicReference`, and idempotency where concurrent duplicates share one future."
+
+---
+
+### M5 · Journal
+
+**Goal:** every decision is written durably to append-only segment files with group commit, and can be read back with corruption and torn writes detected.
+
+**Read first:** [design §9](03-design-doc.md#9-the-journal), [06 Data and storage](06-data-and-storage.md), [ADR-005](adr/ADR-005-journal-group-commit.md), [07 Failure modes](07-failure-modes.md).
+
+**Tasks:**
+- [ ] Binary record format: length, type, payload, CRC32C (exact layout in [06](06-data-and-storage.md)).
+- [ ] Encoder and decoder for `DECISION` records (all fields listed in [design §9](03-design-doc.md#9-the-journal)).
+- [ ] Journal writer thread: bounded queue in, batch writes, fsync every 5 ms or 256 records, whichever comes first.
+- [ ] The record is written after every accepted shard message has replied, however late; `shardSeq = -1` only for a shard that died, after which the journal is flushed and the engine restarts ([design §11](03-design-doc.md#11-time-limit-fallback-and-load-shedding), [07](07-failure-modes.md) FM-SHD-1).
+- [ ] Bounded writer queue: the M4 slot reservation now reserves a real journal slot. A full queue means `FALLBACK_OVERLOAD`; a record is never silently dropped.
+- [ ] Hourly segment files and retention (delete segments older than 7 days).
+- [ ] Reader: sequential iteration, length and CRC checks; stop cleanly at a torn record at the end of the last segment; report a bad record in the middle as corruption.
+- [ ] Journal inspect command: print a decision by `requestId` or sequence number (used by the runbook in [11 Observability](11-observability.md)).
+- [ ] Crash test harness: start a process writing decisions, kill it hard (`kill -9` / `taskkill /F`), then read the journal.
+- [ ] Fault injection: truncate a segment at a random byte; flip a random bit.
+
+**Done when:**
+- [ ] Every decision appears in the journal with all required fields (FR-38): integration test.
+- [ ] Truncated last record is skipped; mid-file damage is reported (FR-39): fault-injection tests.
+- [ ] After a hard kill, at most the last group-commit interval of decisions is missing (NFR-5): crash test, repeated many times.
+- [ ] Journal write throughput and fsync timings recorded in the benchmark plan.
+
+**Demo:** run the in-process engine, kill it hard mid-run, then use the inspect command to show the last decisions that made it to disk.
+
+**Size:** M
+
+**Interview story this unlocks:** "Group commit: trading at most 5 ms of crash durability for far fewer fsyncs, why that's fine for risk counters but not for a ledger, and how CRCs detect torn writes."
+
+---
+
+### M6 · Replay, recompute and crash recovery
+
+**Goal:** replaying the journal reproduces every live decision and every live counter value exactly, and a restarted Prahari rebuilds its state from the journal before serving.
+
+**Read first:** [design §8 and §13](03-design-doc.md#8-exact-replay-the-per-shard-sequence-trick), [ADR-007](adr/ADR-007-per-shard-sequence.md).
+
+**Tasks:**
+- [ ] **Facts replay:** re-evaluate each record's recorded facts with its recorded rule set; compare with the recorded decision.
+- [ ] **Recompute:** rebuild counters by replaying each shard's events in `shardSeq` order; compare with the facts each live decision recorded.
+- [ ] Counters that weren't live: recompute in global-sequence order, marked "recomputed (not live)".
+- [ ] Shard-count change: route each old shard's ordered events to the new shards.
+- [ ] **Prove the problem is real:** a test that replays in *global* sequence order and shows it mismatches under concurrent load. This is the best evidence for the interview story.
+- [ ] Startup recovery: load rule set and profiles → replay the last 24 hours into the shards → rebuild the idempotency cache from the last 10 minutes → only then accept requests.
+- [ ] Determinism test that runs on every build: random concurrent traffic, then facts replay and recompute, zero mismatches allowed.
+- [ ] Seeded simulation harness (TS-11) with `DETERMINISTIC` and `REAL_THREADS` modes, built on the single-step shard method, the step-by-step pipeline and the fault hooks ([08 Test plan §5](08-test-plan.md#5-the-seeded-simulation-harness-ts-11)).
+
+**Done when:**
+- [ ] Facts replay matches 100% of recorded decisions (FR-40, NFR-4): determinism test.
+- [ ] Recompute matches 100% of recorded counter values (FR-41, NFR-4): determinism test.
+- [ ] Global-order replay is shown to mismatch (supports [ADR-007](adr/ADR-007-per-shard-sequence.md)): test.
+- [ ] After a hard kill and restart, counters equal the pre-crash state minus at most the last commit interval (FR-44): recovery test.
+- [ ] Duplicate `requestId`s from the last 10 minutes are still recognised after restart (FR-13): recovery test.
+- [ ] Recovery of a 24-hour journal of 5 million decisions takes under 60 s (NFR-8): measured (with simulated traffic once M7 exists; re-checked in M12).
+- [ ] Recompute works after changing the shard count: test.
+
+**Demo:** run traffic, kill, restart, and show counters matching; show the determinism test reporting "N decisions replayed, 0 mismatches" next to the global-order test's mismatches.
+
+**Size:** L
+
+**Interview story this unlocks:** "The per-shard sequence trick: why replaying in global order silently disagrees with reality, and how I proved exact replay with a test that runs on every build."
+
+---
+
+### M7 · Simulator, labels and profiles
+
+**Goal:** a seeded traffic generator that plays honest users and the four fraud scenarios, writes ground-truth labels separately, and generates matching profile data.
+
+**Read first:** [10 Simulator spec](10-simulator-spec.md), [PRD §8](01-product-requirements.md#8-fraud-scenarios-the-system-must-catch-simulated).
+
+**Tasks:**
+- [ ] Population of users, devices and payees with synthetic IDs.
+- [ ] Honest behaviour model.
+- [ ] Fraud scenarios: account takeover, money mule, card testing, payee-add spree.
+- [ ] Labels file keyed by `requestId`, written separately into the labels folder with a unique name per run, and never sent to the engine ([06](06-data-and-storage.md) §7).
+- [ ] Profile history generation, written to a file (imported into Postgres in M8).
+- [ ] Seed-based randomness: same seed, same traffic.
+- [ ] Open-loop rate control: requests follow a fixed schedule and don't wait for replies (needed later to avoid coordinated omission, see [glossary](glossary.md)).
+- [ ] In-process driver that calls the M4 engine directly (gRPC comes in M9).
+- [ ] Sample rule set: at least one rule per fraud scenario.
+
+**Done when:**
+- [ ] All four scenarios plus honest traffic are generated at a configurable rate (FR-48): tests.
+- [ ] Labels are in a separate file and absent from engine requests (FR-49): test.
+- [ ] Profiles are generated for every user and payee (FR-50): test.
+- [ ] Two runs with the same seed produce identical traffic (FR-51): test.
+
+**Demo:** a 10-minute simulated run with the sample rules, printing how many requests of each scenario got each action.
+
+**Size:** M
+
+**Interview story this unlocks:** "To measure detection, not just speed, I built a labelled traffic generator with four fraud patterns. Labels never reach the engine, so the results are honest."
+
+---
+
+### M8 · Postgres and admin API
+
+**Goal:** analysts can manage rules, publish, roll back and reload profiles through a key-protected REST API, with everything stored in Postgres.
+
+**Read first:** [05 API spec](05-api-spec.md), [06 Data and storage](06-data-and-storage.md), [design §10](03-design-doc.md#10-rules-lifecycle-and-hot-swap), [12 Security §6](12-security-and-privacy.md).
+
+**Tasks:**
+- [ ] Spring Boot app in `prahari-server`; core engine wired in as plain Java objects.
+- [ ] Flyway migrations for the tables in [06](06-data-and-storage.md) §2 (rules, rule versions, mode changes, rule sets, profiles, back-test jobs/results). No API key table.
+- [ ] Rules: create, edit (new version each time), change mode, list, history.
+- [ ] Validate endpoint (compile without publishing).
+- [ ] Publish: compile all `SHADOW` + `LIVE` rules; all or nothing; validate configuration ranges; save; swap; warn about cold-start counters.
+- [ ] Rule-set versions list and rollback.
+- [ ] Profile import (from the M7 file) and reload endpoint.
+- [ ] API key filter: `name:SHA-256-hash` pairs read at startup from an environment variable or an external config file (no Postgres table), constant-time compare; `generate-api-key` command.
+- [ ] Audit log for every state-changing action.
+- [ ] `GET /api/v1/health` with `STARTING` / `UP` / `DEGRADED` / `DOWN` ([05](05-api-spec.md#h1-health) H1). Only the `prometheus` actuator endpoint exposed.
+- [ ] On startup, load and compile the latest published rule set.
+- [ ] Integration tests with Testcontainers (real Postgres in Docker).
+
+**Done when:**
+- [ ] All rule, publish, rollback, profile-reload and health endpoints work (FR-46): API tests.
+- [ ] Only `SHADOW` and `LIVE` rules run (FR-31); edits create versions (FR-32): API tests.
+- [ ] A publish with one broken rule changes nothing (FR-33): API test.
+- [ ] A publish takes effect for the next request with no restart (FR-34): integration test.
+- [ ] Rollback to any earlier version works (FR-35): API test.
+- [ ] Time limit and threshold change with publish and are range-checked (FR-10): API test.
+- [ ] Profiles load from Postgres at startup and on reload, atomically, with a version (FR-22, FR-23, FR-24): integration tests.
+- [ ] Every admin route returns `401` without a valid key (FR-47, NFR-11): security test.
+
+**Demo:** with `curl`: create a rule → validate → publish → see the new version used → roll back. Show the audit log lines.
+
+**Size:** L
+
+**Interview story this unlocks:** "Safe live changes: publish compiles everything or nothing, the swap is one atomic reference, and immutable versions make rollback a one-line operation."
+
+---
+
+### M9 · gRPC decision server and end-to-end
+
+**Goal:** the simulator talks to a running Prahari over gRPC, and the whole system works end to end.
+
+**Read first:** [05 API spec](05-api-spec.md), [ADR-008](adr/ADR-008-grpc-for-decisions.md), [design §5](03-design-doc.md#5-threading-model).
+
+**Tasks:**
+- [ ] `.proto` file for the decision API in `proto/`; generated Java code.
+- [ ] grpc-java server on port 9090, request handlers on virtual threads.
+- [ ] Map gRPC requests to engine calls and back; error codes for invalid requests and idempotency conflicts.
+- [ ] Maximum message size 64 KB.
+- [ ] Startup order: recovery (M6) finishes before the port opens; health shows `STARTING` until then.
+- [ ] Simulator gRPC client mode.
+- [ ] End-to-end test: Postgres (Testcontainers) + server + simulator.
+- [ ] First end-to-end latency run at a moderate rate.
+
+**Done when:**
+- [ ] FR-1, FR-2 and FR-4 pass as API tests over gRPC.
+- [ ] Idempotency conflicts return the documented error: API test.
+- [ ] No response is later than the time limit + 1 ms under load (NFR-3): load test.
+- [ ] Decision port stays closed until recovery finishes: integration test.
+- [ ] End-to-end test passes in CI.
+
+**Demo:** `docker compose up`, start Prahari, run the simulator against it, watch decisions stream; restart Prahari mid-run and watch it recover.
+
+**Size:** M
+
+**Interview story this unlocks:** "Why decisions use gRPC and Spring is only for admin; why request handlers are virtual threads while shards are platform threads."
+
+---
+
+### M10 · Back-testing and per-rule detection report
+
+**Goal:** an analyst can ask "what would this rule have done last week?" and get per-rule matches, frauds caught and honest users affected, without slowing live traffic.
+
+**Read first:** [design §8](03-design-doc.md#8-exact-replay-the-per-shard-sequence-trick) (warm-up, non-live counters), [05 API spec](05-api-spec.md), [10 Simulator spec](10-simulator-spec.md).
+
+**Tasks:**
+- [ ] Back-test job API: create (time range + candidate rules), status, result, cancel.
+- [ ] Back-test worker: one low-priority thread, its own private counter store, never the live shards.
+- [ ] Warm-up: start replay at `from − 24h`.
+- [ ] Per rule: use facts replay when recorded facts are enough, recompute otherwise; mark "recomputed (not live)" counters in the report.
+- [ ] Join with simulator labels: the request may name a labels file by plain file name, read from the configured labels folder ([05](05-api-spec.md) B1). Labels are joined into the report only and never enter the engine or the journal. Report frauds caught (per scenario) and honest requests affected.
+- [ ] Store results in Postgres.
+- [ ] Per-rule detection report (Markdown or CSV) for a simulator run.
+- [ ] Measure live p99 with and without a running back-test.
+
+**Done when:**
+- [ ] Back-test reports matches per rule, plus caught/affected when labels exist (FR-42): integration test.
+- [ ] Back-test results for a rule that was live equal what it actually did live: test.
+- [ ] Live p99 doesn't rise noticeably while a back-test runs (FR-43): benchmark, number recorded.
+
+**Demo:** write a new mule rule, back-test it over the last hour of simulated traffic, and show "caught X% of mule fraud, affected Y% of honest requests".
+
+**Size:** M
+
+**Interview story this unlocks:** "Honest back-testing: point-in-time correct replay, so a new rule is judged on exactly what was known at each moment."
+
+---
+
+### M11 · Observability
+
+**Goal:** Prahari exposes the V1 metrics, structured logs and a basic Grafana dashboard, without slowing the hot path.
+
+**Read first:** [11 Observability](11-observability.md).
+
+**Tasks:**
+- [ ] Bind the core's stats interface to Micrometer in `prahari-server`.
+- [ ] All V1 metrics from the [catalog](11-observability.md), with the chosen histogram buckets.
+- [ ] Structured JSON logging; `prahari.audit` logger; rate-limited fallback summary.
+- [ ] Prometheus config in `deploy/` scraping `/actuator/prometheus` every 5 seconds.
+- [ ] Basic "Overview" and "Shards & Journal" dashboards as JSON in `deploy/grafana/dashboards/`, auto-provisioned.
+
+**Done when:**
+- [ ] Latency histograms, decisions by action, shadow matches, fallbacks, queue depths and journal lag are visible in Prometheus (NFR-10): a test that scrapes the endpoint and checks every catalog name exists, plus a manual check in Grafana.
+- [ ] Allocation test still passes with metrics on (NFR-7).
+- [ ] Series count stays bounded after traffic from 10,000 different users (no high-cardinality labels): test.
+- [ ] No per-decision log lines under load: test or manual check of log volume.
+
+**Demo:** Grafana under simulator load; publish a rule set and point at the annotation line.
+
+**Size:** M
+
+**Interview story this unlocks:** "How I instrumented a hot path without allocating, and why you never put `userId` in a metric label."
+
+---
+
+### M12 · Benchmarks, results write-up and README
+
+**Goal:** honest, reproducible performance numbers with baselines, and a README that lets anyone understand, run and verify the project.
+
+**Read first:** [09 Benchmark plan](09-benchmark-plan.md), [PRD §7](01-product-requirements.md#7-how-well-know-it-worked-success-metrics).
+
+**Tasks:**
+- [ ] Load harness: open-loop, HdrHistogram, timing from the *intended* send time (no coordinated omission).
+- [ ] Engine-only benchmark (JMH) and end-to-end benchmark at 5,000 requests/second.
+- [ ] Baselines: Redis counters, lock-based shards, `ArrayBlockingQueue`.
+- [ ] JFR recording proving the hot path allocates nothing.
+- [ ] Memory test with 200,000 active users.
+- [ ] Recovery-time measurement.
+- [ ] Scripts that run each benchmark and record hardware, OS, JDK version and flags.
+- [ ] Charts (latency percentiles, baselines comparison, queue comparison, recovery time).
+- [ ] Results section in the benchmark plan, including surprises and any revised targets with reasons.
+- [ ] CI runs the build on Windows, macOS and Linux.
+- [ ] README: what it is, architecture diagram, key design ideas, charts, how to run, how to reproduce, honest limits.
+- [ ] Draft resume bullets from measured numbers only.
+
+**Done when:**
+- [ ] End-to-end p99 measured at 5,000 req/s (NFR-1) and engine-only p99 measured (NFR-2), against targets or with revised targets explained.
+- [ ] Zero responses later than time limit + 1 ms (NFR-3).
+- [ ] Heap under 2 GB with 200,000 users (NFR-6).
+- [ ] JFR shows no allocation on the shard path (NFR-7).
+- [ ] Recovery under 60 s (NFR-8).
+- [ ] Every benchmark has a script and recorded environment (NFR-12).
+- [ ] Coverage of `prahari-core` ≥ 80% (NFR-13).
+- [ ] Builds and tests pass on all three operating systems (NFR-14).
+- [ ] In-memory counters vs Redis compared and charted ([PRD §7](01-product-requirements.md#7-how-well-know-it-worked-success-metrics)).
+
+**Demo:** the README itself, and one command that reproduces the headline benchmark.
+
+**Size:** L
+
+**Interview story this unlocks:** "How I benchmarked honestly: coordinated omission, baselines, recorded hardware, and the number that surprised me."
+
+**After M12: mark V1 complete and tag `v1.0`.** Take a break before starting V2.
+
+---
+
+## 5. Version 2 milestones
+
+Each V2 milestone adds one advanced feature on top of a finished, measured V1.
+
+### M13 · Gradual rollout and segments
+
+**Goal:** a live rule can apply to a stable percentage of users and/or one segment, with users outside the rollout evaluated as shadow.
+
+**Tasks:**
+- [ ] `rolloutPercent` (0–100) and `segment` filter on live rules, in the API and Postgres.
+- [ ] Stable bucketing: in rollout if `hash(userId, ruleId) mod 100 < rolloutPercent`.
+- [ ] Users outside the rollout get the rule evaluated as shadow.
+- [ ] Metric comparing in-rollout vs outside matches.
+- [ ] Replay and back-tests handle rollout correctly. Membership is a pure hash of `userId` and `ruleId`, so replay can recompute it exactly.
+
+**Done when:**
+- [ ] Roughly the configured percentage of users is in the rollout, and a user who is in at 10% is still in at 50% (FR-36): unit tests.
+- [ ] Segment filter limits the rule to that segment (FR-36): unit test.
+- [ ] Determinism tests still pass.
+
+**Demo:** roll a rule out 1% → 10% → 100% and watch the in/out comparison panel.
+
+**Size:** S
+
+**Interview story this unlocks:** "Gradual rollout with stable hashing so users don't flip in and out as the percentage grows."
+
+### M14 · Snapshots and fast recovery
+
+**Goal:** recovery loads the latest per-shard snapshot and replays only the journal after it, at least 5× faster than full replay.
+
+**Tasks:**
+- [ ] Snapshot as a shard message type, every 5 minutes, labelled with `shardSeq`.
+- [ ] Snapshot file format and `SNAPSHOT_MARKER` journal records ([06](06-data-and-storage.md)).
+- [ ] Recovery: latest valid snapshot per shard + journal after that `shardSeq`; fall back to an older snapshot or full replay if one is damaged.
+- [ ] Measure the per-shard pause while snapshotting.
+
+**Done when:**
+- [ ] Snapshot recovery gives the same counters as full replay (FR-45): recovery test.
+- [ ] Snapshot recovery is at least 5× faster than full replay (NFR-9): measured and charted.
+- [ ] Snapshot pause shows up in the tail-latency chart and is documented.
+
+**Demo:** side-by-side recovery timings, with and without snapshots.
+
+**Size:** M
+
+**Interview story this unlocks:** "Snapshots without locks: the snapshot is just another message in the shard's queue, so it's consistent by construction."
+
+### M15 · Hot keys
+
+**Goal:** detect keys taking a disproportionate share of traffic, and split count/sum counters for flagged hot keys across shards.
+
+**Tasks:**
+- [ ] Per-shard top-K table (Space-Saving method).
+- [ ] Metrics by rank and an admin endpoint listing current hot keys.
+- [ ] Configured hot keys split into `k` sub-keys; writes go to one sub-key, reads sum all sub-keys.
+- [ ] Distinct counters stay unsplit and saturate; mule rules check `saturated`.
+- [ ] Load test with one giant payee, before and after splitting.
+
+**Done when:**
+- [ ] A synthetic hot key is detected and shown in metrics (FR-56): load test.
+- [ ] After splitting, the hot shard's queue depth and the p99 drop (FR-57): load test, charted.
+- [ ] Determinism tests still pass with split keys.
+
+**Demo:** the "messages per second per shard" panel with one shard spiking, then evened out after the split.
+
+**Size:** M
+
+**Interview story this unlocks:** "Handling a hot key: detection with Space-Saving, splitting sums across shards, and why distinct counters can't be split by adding."
+
+### M16 · Kafka outcome feed, blocklists and late events
+
+**Goal:** Prahari consumes payment outcomes from Kafka, keeps outcome counters and blocklists, and handles late events correctly, all with exact replay.
+
+**Tasks:**
+- [ ] Kafka added to Docker Compose; `payment-outcomes` topic.
+- [ ] Simulator emits outcomes, some delayed by hours (chargebacks later still).
+- [ ] Consumer thread turns outcomes into shard messages; `OUTCOME` journal records that carry the Kafka partition and offset ([06](06-data-and-storage.md) §3.7).
+- [ ] Outcome counters available in the rule language.
+- [ ] `FRAUD_CONFIRMED` adds device and payee to blocklists; `BLOCKLIST_CHANGE` journal records.
+- [ ] Late events go into their event-time bucket if inside the window; older ones dropped and counted.
+- [ ] Kafka offsets committed only after the journal record is durable. On restart, the consumer resumes from the highest journaled offset + 1 per partition, so outcomes already journaled are skipped ([08 Test plan](08-test-plan.md) D-10).
+- [ ] Recovery and replay include outcome and blocklist records.
+
+**Done when:**
+- [ ] All four outcome types are consumed (FR-52): integration test.
+- [ ] Rules can use outcome counters (FR-53): unit test.
+- [ ] Confirmed fraud blocklists the device and payee (FR-54): integration test.
+- [ ] Late events land in the right bucket or are dropped and counted (FR-55): property test.
+- [ ] Killing Prahari between consume and journal write loses no outcome: crash test.
+- [ ] Determinism tests still pass with outcomes in the journal.
+
+**Demo:** a simulated chargeback arriving hours late and changing a counter in the right bucket; a confirmed fraud blocking the next payment from that device.
+
+**Size:** L
+
+**Interview story this unlocks:** "Event time vs processing time, late events, and committing Kafka offsets only after the journal is durable (at-least-once, made safe)."
+
+### M17 · Backfill
+
+**Goal:** a new counter can be filled from journal history before the rule using it goes live, so it doesn't start cold.
+
+**Tasks:**
+- [ ] Backfill job on the back-test worker: recompute the counter for the last 24 hours.
+- [ ] Merge message that adds finished bucket values into the live shards.
+- [ ] `BACKFILL_MARKER` journal record.
+- [ ] Block promotion to `LIVE` until backfill finishes, unless the analyst explicitly skips it.
+
+**Done when:**
+- [ ] After backfill, the counter equals what it would have been had it been live all along (compared with recompute) (FR-37): integration test.
+- [ ] A rule needing an un-backfilled counter can't go `LIVE` without an explicit skip: API test.
+- [ ] Determinism tests still pass across a backfill.
+
+**Demo:** publish a rule with a new counter, backfill, and show it matching correctly from the first minute instead of after 24 hours.
+
+**Size:** M
+
+**Interview story this unlocks:** "The cold-start problem for new features, and how backfill merges history into live state without stopping traffic."
+
+### M18 · LLM rule assistant and eval set
+
+**Goal:** an analyst describes a rule in plain English and gets a compiled, back-tested `DRAFT`, never a live rule.
+
+**Tasks:**
+- [ ] Choose the provider and write an ADR.
+- [ ] One client class wrapping the provider; key from an environment variable.
+- [ ] Prompt builder: description + rule-language spec + feature catalog + synthetic examples only ([12 Security T-17](12-security-and-privacy.md)).
+- [ ] Compile the output; on failure, retry once with the compiler error.
+- [ ] Save as `DRAFT`, start a back-test automatically, show results and a warning before `SHADOW` is allowed.
+- [ ] Guard: generated rules can never go straight to `LIVE`.
+- [ ] Evaluation set of 50+ prompts with expected rules; report compile-pass rate and match rate.
+
+**Done when:**
+- [ ] A description produces a `DRAFT` rule (FR-58): API test.
+- [ ] A generated rule can't reach `SHADOW` without compiling and a shown back-test, and never `LIVE` directly (FR-59): API test.
+- [ ] Eval report with compile-pass and match rates over 50+ prompts (FR-60).
+- [ ] Prompts contain no journal, profile or ID data: test.
+
+**Demo:** type "flag payees receiving money from more than 20 different people in an hour", get a rule, its back-test, and the eval report.
+
+**Size:** M
+
+**Interview story this unlocks:** "Using an LLM safely in a risk system: untrusted output, compiler as the guardrail, back-test before shadow, never auto-live, and an eval set to measure it."
+
+### M19 · Polished dashboards and alerts
+
+**Goal:** production-style dashboards and alerts, with each alert rehearsed against its runbook entry.
+
+**Tasks:**
+- [ ] Polish both dashboards; add V2 panels (snapshots, hot keys, outcome consumer, assistant).
+- [ ] `deploy/prometheus/alerts.yml` with the alerts in [11 Observability §6](11-observability.md).
+- [ ] A "game day": cause each problem on purpose (stall a shard, fill the disk, publish a bad rule, flood requests) and check that the alert fires and the runbook steps fix it.
+
+**Done when:**
+- [ ] Every alert in the table has fired at least once in a rehearsal.
+- [ ] Every runbook entry was followed at least once and corrected where it was wrong.
+
+**Demo:** publish a bad rule, watch `BlockReviewRateSpike` fire, roll back via the API, watch it clear.
+
+**Size:** S
+
+**Interview story this unlocks:** "I ran game days on my own system: broke it on purpose and checked that my alerts and runbook actually worked."
+
+### M20 · Final write-up
+
+**Goal:** V2 results measured, documented and presented as clearly as V1.
+
+**Tasks:**
+- [ ] V2 benchmarks: snapshot vs full-replay recovery, hot key before/after, outcome lag.
+- [ ] Update README, ADRs and the [multi-node design](14-multi-node-design.md) with what was learned.
+- [ ] A blog-style write-up of the two or three most interesting problems.
+- [ ] Final resume bullets from measured numbers.
+
+**Done when:**
+- [ ] All V2 FR/NFR checks green (FR-36, FR-37, FR-45, FR-52–60, NFR-9).
+- [ ] V2 results published with reproduce scripts.
+
+**Demo:** the write-up.
+
+**Size:** M
+
+**Interview story this unlocks:** "End-to-end ownership: I designed, built, measured and documented a system, and I can tell you what I'd do differently."
+
+**After M20: tag `v2.0`.**
+
+---
+
+## 6. Definition of done for the whole project
+
+"Done" for Prahari means a stranger can understand it, run it and check every claim. The project is done when:
+
+- [ ] **All V1 FR and NFR checks are green** in CI (and all V2 ones, for V2).
+- [ ] **Benchmark results are published** in the [benchmark plan](09-benchmark-plan.md), each with a script that reproduces it and the recorded hardware, JDK and flags (NFR-12).
+- [ ] **The README has** an architecture diagram, the key charts, a "how to run" section that works from a clean machine, and an honest "limits" section.
+- [ ] **ADRs are up to date.** Every decision that changed during building has a new ADR.
+- [ ] **Docs match the code.** The design doc describes what was built, not what was first planned.
+- [ ] **Honest resume bullets are drafted from measured numbers.** Every number on the resume appears in the benchmark results. "p99 of 2.8 ms at 5,000 req/s on a laptop, with reproduce scripts" beats "blazing-fast, highly scalable".
+
+---
+
+## 7. Where to use AI coding help, and where to write by hand
+
+AI assistants are useful, but in interviews you'll be asked to explain the hard parts line by line. If an assistant wrote them, you won't be able to. The rule: **AI for scaffolding, you for the core.**
+
+### 7.1 Write by hand
+
+These are the interview deep-dive areas. Type every line yourself. Use AI only to *explain concepts*, *review code you already wrote*, or *suggest test cases*.
+
+| Area | Milestone | Why it must be yours |
+|---|---|---|
+| Counters: bucket ring, rollover, out-of-order handling, distinct sets | M1 | "How does your sliding window work?" is a guaranteed question. |
+| Shard owner loop and idle strategy | M2 | The core of the concurrency story. |
+| The MPSC ring buffer | M2 | Memory ordering and false sharing come up in every deep-dive. |
+| Journal writer, group commit, reader, CRC, torn writes | M5 | Durability trade-offs are a favourite interview topic. |
+| Replay, recompute and the per-shard sequence logic | M6 | The most original part of the design. |
+| Scatter-gather with deadline, idempotency with shared futures | M4 | Strongly recommended by hand: tail latency and retries come up often. |
+| Rule-language parser and type checker | M3 | Recommended by hand; AI can help write golden test files. |
+
+### 7.2 Fine to use AI help
+
+You still read and understand everything before committing it.
+
+| Area | Milestone |
+|---|---|
+| Gradle build files, CI workflows, Docker Compose, Dependabot config | M0 |
+| Spring controllers, request/response classes, validation annotations | M8 |
+| Flyway SQL migrations (after you've designed the tables) | M8 |
+| Proto boilerplate and gRPC mapping code | M9 |
+| Simulator scaffolding and data generators (you design the scenarios) | M7 |
+| Grafana dashboard JSON, Prometheus config, alert YAML | M11, M19 |
+| Benchmark result scripts and charts | M12 |
+| README formatting and diagrams (from your own notes) | M12, M20 |
+| Extra test cases and edge cases for any area | all |
+
+### 7.3 Habits that keep you honest
+
+- If an assistant generated it, **you write the test for it yourself**.
+- Never commit code you can't explain. If you can't, delete it and write it again more slowly.
+- After finishing each hand-written area, explain it out loud (or in a short note in the PR) as if in an interview. Gaps in the explanation are gaps in understanding.
+
+---
+
+## Decisions made in this document
+
+1. **Milestones M13–M20 are numbered for V2** in the order given (rollout, snapshots, hot keys, Kafka, backfill, LLM, dashboards and alerts, final write-up). Apart from M19 and M20 coming last, their order can change.
+2. **Simulator profiles go to a file in M7** and are imported into Postgres in M8, so M7 doesn't depend on M8. Before M8, the engine's profile store is loaded from test data.
+3. **The journal inspect command is built in M5**, because the runbook ([11 Observability](11-observability.md)) depends on it.
+4. **The lock-based counter store is built in M2** (alongside the queues), so it's ready for the M12 comparison.
+5. **A test that shows global-order replay mismatching** is part of M6, as evidence for [ADR-007](adr/ADR-007-per-shard-sequence.md).
+6. **Cross-platform CI (Windows, macOS, Linux) is added in M12**, not M0, to keep early CI fast. NFR-14 is checked there.
+7. **The secret scan and Dependabot are set up in M0**, so NFR-11 holds from the first commit.
+8. **In M18, an eval "match" means behavioural equivalence:** the generated rule and the expected rule match exactly the same requests on a fixed recorded journal. This avoids comparing rule text, which can be written many equivalent ways.
+9. **Git workflow:** one branch per milestone (`mNN-name`), small commits, a self-reviewed PR into `main`, a tag per milestone (`mNN-done`), `v1.0` after M12 and `v2.0` after M20.
+10. **Sizes are S/M/L only**, with no calendar dates, as requested; track actual effort per milestone for future estimates.
+11. **Test seams are built with the code they test:** the single-step shard method in M2, the step-by-step pipeline, journal-slot reservation and fault hooks in M4, and the seeded simulation harness (TS-11) in M6 ([08 Test plan](08-test-plan.md) D-12, D-13).

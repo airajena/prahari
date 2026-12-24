@@ -1,0 +1,624 @@
+# 11 · Observability and runbook
+
+> **What is this document?**
+> How we watch Prahari while it runs, and what to do when something goes wrong. It lists every metric, what we log (and what we never log), the Grafana dashboards, the alerts, and a step-by-step guide for fixing common problems.
+> Teams usually split this into an **observability doc** (or "monitoring plan") and a **runbook** (also called a "playbook" or "on-call guide"). SRE (Site Reliability Engineering) teams write runbooks so that whoever is on call at 3 a.m. can fix a problem without having designed the system. We keep both in one file because the project is small.
+
+| | |
+|---|---|
+| **Status** | Draft v1 |
+| **Owner** | Aira Jena |
+| **Last updated** | 2026-12-24 |
+| **Related** | [02 Requirements spec](02-requirements-spec.md) (NFR-10), [03 Design doc](03-design-doc.md), [07 Failure modes](07-failure-modes.md), [09 Benchmark plan](09-benchmark-plan.md) |
+
+---
+
+## 1. What "observability" means
+
+**Observability** means being able to answer "what is the system doing right now, and why?" from the outside, without attaching a debugger or adding new code.
+
+There are three classic tools for this. People call them the **three pillars**.
+
+| Pillar | What it is | Everyday comparison | Example in Prahari |
+|---|---|---|---|
+| **Metrics** | Numbers measured over time: counts, rates, durations. Cheap to collect, easy to graph and alert on. | A car's dashboard: speed, fuel, temperature. | "p99 decision latency is 3.1 ms." "12 fallbacks in the last minute." |
+| **Logs** | Text records of individual events, with details. | The car's service history. | "Rule set v42 published by `analyst-aira`, 17 rules, 1 new counter." |
+| **Traces** | The path of one request through many services, with the time spent in each. | A parcel's tracking history across depots. | (not used, see below) |
+
+### Why we skip traces
+
+Traces earn their keep when one user request hops across many services: an API gateway, then service A, then service B, then a database. Without a trace you can't tell which hop was slow.
+
+Prahari is **one Java process**. A decision never leaves the process (apart from the gRPC call coming in). The parts of a decision we care about (waiting for shards, evaluating rules) are already measured by metrics such as engine latency and per-shard service time. And the **journal** already records every decision in full, including its timing (FR-38). So traces would add a library and a tracing backend for very little new information.
+
+**Decision: Prahari uses metrics + structured logs. No distributed tracing.** If Prahari ever runs on many machines (see [14 Multi-node design](14-multi-node-design.md)), traces become worth adding.
+
+### The tools
+
+```mermaid
+flowchart LR
+    P[Prahari process<br/>Micrometer meters] -- "/actuator/prometheus<br/>(scraped every 5 s)" --> PROM[(Prometheus<br/>stores time series)]
+    PROM --> GRAF[Grafana<br/>dashboards]
+    PROM --> ALERT[Alert rules<br/>V2]
+    P -- JSON log lines --> LOGS[(stdout + logs/ folder)]
+    P -- every decision --> J[(Journal<br/>the per-decision record)]
+```
+
+- **Micrometer** is a Java library for recording metrics. It's to metrics what SLF4J is to logging: one API, many backends.
+- **Prometheus** is a database for metrics. Every few seconds it calls Prahari's `/actuator/prometheus` endpoint (this is called **scraping**) and stores the numbers.
+- **Grafana** draws graphs from Prometheus data.
+- All three run locally with Docker Compose (see [03 Design doc §15](03-design-doc.md#15-tech-stack-and-repository-layout)).
+
+---
+
+## 2. Metric basics (read this before the catalog)
+
+### 2.1 The three metric types we use
+
+| Type | What it is | Example | How you usually graph it |
+|---|---|---|---|
+| **Counter** | A number that only goes up (resets to 0 on restart). | Total decisions made. | As a **rate**: `rate(x[1m])` = "per second, averaged over the last minute". The raw total is rarely useful. |
+| **Gauge** | A number that goes up and down. A reading at one moment. | Current queue depth. Current rule-set version. | Directly. |
+| **Histogram** | Counts how many measurements fell into each bucket ("under 1 ms", "under 2 ms", ...). Lets you compute percentiles. | Decision latency. | As percentiles: `histogram_quantile(0.99, ...)` gives an estimated p99. |
+
+**Why histograms and not averages?** An average hides the slow requests. If 99 requests take 1 ms and one takes 500 ms, the average is about 6 ms, which describes nobody. p99 and p99.9 show the slow tail that users actually feel (see [glossary](glossary.md): *tail latency*).
+
+**Histogram precision:** Prometheus percentiles are *estimates* based on bucket edges. They're good for dashboards and alerts. The exact, published latency numbers come from **HdrHistogram** in the load harness, measured from the client side (see [09 Benchmark plan](09-benchmark-plan.md)). The server can't see time a request spent in the network or in a queue before the server code ran, so client-side measurement is the honest source for NFR-1.
+
+### 2.2 Labels
+
+A **label** is a tag on a metric that splits it into groups. For example `prahari_decisions_total{action="BLOCK", checkpoint="PAYMENT"}`.
+
+Every unique combination of label values becomes a **separate time series** that Prometheus stores and keeps in memory. That leads to the most important rule in this document.
+
+### 2.3 Warning: never use high-cardinality labels
+
+**Cardinality** means "how many different values a label can have".
+
+- `action` has 4 values. That's **low cardinality**: fine.
+- `shard` has N values (a handful). Fine.
+- `rule_id` has as many values as there are rules (tens, maybe a few hundred). Acceptable, because we control it.
+- `userId` has 200,000+ values and grows forever. That's **high cardinality**: **never do this.**
+
+**Why it's so bad:** say we labelled the latency histogram by `userId`. A histogram has about 12 series per label combination (one per bucket, plus a count and a sum). 200,000 users × 12 = **2.4 million time series** from one metric. Prometheus would use gigabytes of memory and slow to a crawl. Inside Prahari, Micrometer would create a meter object for every user, which is a slow memory leak that breaks NFR-6 (heap under 2 GB) and creates objects on the hot path, which breaks NFR-7.
+
+**Never use these as labels:**
+
+| Never a label | Why | Where this information lives instead |
+|---|---|---|
+| `userId`, `payeeId`, `deviceId` | Unbounded; also personal data (see [12 Security](12-security-and-privacy.md)) | The journal |
+| `requestId`, `decisionId` | Unique per request: one series per request | The journal |
+| `amount` or any raw number | Unbounded | Histograms (as the measured value, not a label) |
+| Counter key hashes | Unbounded | The journal; per-shard totals in metrics |
+| Rule text or rule version | Text is secret; versions grow on every edit | Postgres |
+| Exception messages | Unbounded free text | Logs |
+
+**Rule of thumb:** if you can't list every possible value of a label on one page, it isn't a label. Put it in the journal or a log line.
+
+### 2.4 Naming conventions
+
+- Every Prahari metric starts with `prahari_`.
+- Units are always base units: **seconds** (not milliseconds) and **bytes**. The unit is in the name: `_seconds`, `_bytes`.
+- Counters end in `_total`.
+- In Java code you write a dotted name, for example `Timer.builder("prahari.decision.latency")`. Micrometer's Prometheus registry turns it into `prahari_decision_latency_seconds` automatically.
+
+### 2.5 Recording metrics without slowing the hot path
+
+Shard owner threads must never block, log or allocate (see [03 Design doc §5](03-design-doc.md#5-threading-model), NFR-7). So:
+
+- Every meter is **created once at startup** (or when a rule set is published), never per request.
+- Shard threads only update **plain numbers they own** (single-writer fields: no other thread writes them) or **pre-registered** Micrometer meters. Prometheus reads them at scrape time.
+- `prahari-core` doesn't depend on Micrometer. It exposes its numbers through a small stats interface, and `prahari-server` connects that interface to Micrometer. This keeps the core free of framework code (NFR-13).
+- The JFR allocation test (NFR-7) runs with metrics turned on, so if a meter allocates, the test catches it.
+
+### 2.6 Histogram buckets
+
+Micrometer can generate a large default set of buckets. We set them explicitly instead, so each histogram stays small and the bucket edges line up with our targets:
+
+| Histogram family | Bucket edges |
+|---|---|
+| Decision and engine latency | 50 µs, 100 µs, 250 µs, 500 µs, 1 ms, 2 ms, 5 ms, 10 ms, 20 ms, 50 ms |
+| Shard service time | 1 µs, 5 µs, 10 µs, 50 µs, 100 µs, 500 µs, 1 ms, 5 ms |
+| Journal fsync | 100 µs, 500 µs, 1 ms, 2 ms, 5 ms, 10 ms, 20 ms, 50 ms, 100 ms |
+| Back-test job duration | 1 s, 5 s, 15 s, 30 s, 1 min, 5 min, 15 min, 1 h |
+
+500 µs, 5 ms and 20 ms are on purpose: they are the NFR-2 target, the NFR-1 target and the default time limit (FR-7). An alert at "p99 > 5 ms" is then exact, not interpolated.
+
+---
+
+## 3. Metric catalog
+
+Columns: **type** (counter / gauge / histogram), **labels**, and **why it matters**. "V2" marks metrics that arrive with Version 2 features. Everything else is V1.
+
+### 3.1 Decisions
+
+| Metric (Prometheus name) | Type | Labels | Why it matters |
+|---|---|---|---|
+| `prahari_decision_latency_seconds` | Histogram | `checkpoint` | **End-to-end server latency**: from the gRPC handler receiving the request to the response being handed back to gRPC. The headline health number. Compare its p99 with NFR-1 (5 ms) and the time limit (20 ms). |
+| `prahari_engine_latency_seconds` | Histogram | `checkpoint` | **Engine-only latency**: from sequence stamp (step 3 of [design §3](03-design-doc.md#3-one-decision-step-by-step)) to decision made. Excludes gRPC and serialization. Compare with NFR-2 (500 µs). If end-to-end is slow but engine is fast, the problem is in the network layer, not the engine. |
+| `prahari_decisions_total` | Counter | `checkpoint`, `action` | How many `ALLOW` / `CHALLENGE` / `REVIEW` / `BLOCK` decisions per second. A sudden jump in `BLOCK` or `REVIEW` usually means a bad rule (runbook §8.4). |
+| `prahari_rule_matches_total` | Counter | `rule_id`, `mode` (`live` / `shadow`) | How often each rule matches. For shadow rules this is the whole point of shadow mode: "what would this rule have done?" (FR-6). |
+| `prahari_fallbacks_total` | Counter | `checkpoint`, `reason` (`timeout` / `overload`) | Every fallback decision (FR-7, FR-8, FR-9). `timeout` means shards were too slow; `overload` means a queue was full. A healthy system has almost none. |
+| `prahari_late_shard_replies_total` | Counter | `shard` | Shard replies that arrived after the deadline ([design §11](03-design-doc.md#11-time-limit-fallback-and-load-shedding)). Rising together with timeouts points to a slow shard. |
+| `prahari_idempotency_hits_total` | Counter | `kind` (`completed` / `in_flight`) | Retries answered from the cache. `completed` = the first request had already finished; `in_flight` = a concurrent duplicate waited on the first (FR-11, FR-12). A spike means callers are retrying a lot, which often means they're seeing timeouts. |
+| `prahari_idempotency_conflicts_total` | Counter | none | Same `requestId` with a different payload ([design §12](03-design-doc.md#12-idempotency)). Should be zero. Non-zero means a buggy caller. |
+| `prahari_idempotency_cache_entries` | Gauge | none | Size of the idempotency cache. It should level off at roughly request rate × 10 minutes. Steady growth means entries aren't expiring. |
+| `prahari_decision_errors_total` | Counter | `code` (gRPC status, for example `INVALID_ARGUMENT`) | Requests rejected before a decision was made. |
+
+### 3.2 Shards and counters
+
+`shard` is a number from 0 to N−1, so it's low-cardinality.
+
+| Metric | Type | Labels | Why it matters |
+|---|---|---|---|
+| `prahari_shard_queue_depth` | Gauge | `shard` | Messages waiting in each shard's queue. Near capacity means load shedding is about to start (FR-9). |
+| `prahari_shard_queue_capacity` | Gauge | `shard` | The queue's fixed size. Exists so dashboards and alerts can show depth as a percentage. |
+| `prahari_shard_service_seconds` | Histogram | `shard` | Time a shard takes to handle one "read then add" message. If one shard is much slower than the others, look for a hot key (or a GC pause hitting that thread). |
+| `prahari_shard_messages_total` | Counter | `shard` | Messages handled. `rate()` of this gives **messages per second per shard**. Shards should be roughly equal; one shard far above the rest is the signature of a hot key. |
+| `prahari_shard_keys` | Gauge | `shard` | Number of counter keys held. Tracks memory use (NFR-6). It should rise and then level off as eviction catches up. |
+| `prahari_shard_evictions_total` | Counter | `shard` | Keys removed after 26 hours with no events, measured in event time (FR-20). If this stays at zero for more than a day while keys grow, the eviction sweep is broken (runbook §8.6). |
+| `prahari_distinct_saturations_total` | Counter | `shard` | Times a distinct counter hit its cap of 10,000 values (FR-21). Expected for giant payees. A sudden rise can mean a rule is tracking the wrong thing. |
+| `prahari_counter_out_of_window_drops_total` | Counter | `shard`, `source` (`request`; V2 adds `outcome`) | Events dropped because their timestamp was older than the whole window ([design §7](03-design-doc.md#7-counters-in-detail), FR-55). In V1 this should be almost zero. |
+| `prahari_shard_sequence` | Gauge | `shard` | The shard's current `shardSeq`. Useful for checking recovery replayed the expected number of events. |
+
+### 3.3 Journal
+
+| Metric | Type | Labels | Why it matters |
+|---|---|---|---|
+| `prahari_journal_queue_depth` | Gauge | none | Records waiting for the journal writer thread. If it keeps growing, the disk can't keep up. |
+| `prahari_journal_queue_capacity` | Gauge | none | The queue's fixed size. Each request reserves a slot before contacting shards; when none is free it gets `FALLBACK_OVERLOAD` ([design §11](03-design-doc.md#11-time-limit-fallback-and-load-shedding), [07 Failure modes](07-failure-modes.md) FM-JRN-3). |
+| `prahari_journal_batch_records` | Histogram | none | Records written per group commit. Shows group commit working: under load, batches grow toward 256. |
+| `prahari_journal_fsync_seconds` | Histogram | none | Time for each fsync. Slow fsync makes the crash-loss window bigger than NFR-5's 5 ms. |
+| `prahari_journal_commit_delay_seconds` | Histogram | none | Time from a record being handed to the writer until its fsync finished. This is the real-world measure of NFR-5 ("at most ~5 ms of decisions lost in a crash"). |
+| `prahari_journal_bytes_written_total` | Counter | none | Bytes written. `rate()` gives MB/s, which tells you how fast the disk will fill (runbook §8.3). |
+| `prahari_journal_records_written_total` | Counter | `type` (`DECISION`; V2 adds `OUTCOME`, `BLOCKLIST_CHANGE`, `BACKFILL_MARKER`, `SNAPSHOT_MARKER`) | Records written, by type. Should match decisions made. |
+| `prahari_journal_disk_used_bytes` | Gauge | none | Total size of all journal segments. |
+| `prahari_journal_disk_free_bytes` | Gauge | none | Free space on the disk holding the journal. |
+| `prahari_journal_segments` | Gauge | none | Number of segment files. With hourly segments and 7-day retention, it should hover around 168. |
+| `prahari_journal_write_errors_total` | Counter | none | Failed writes or fsyncs (for example, disk full). Any value above zero is serious. |
+| `prahari_journal_corrupt_records_total` | Counter | `kind` (`torn_tail` / `mid_file`) | Bad records found while reading (FR-39). `torn_tail` after a crash is normal. `mid_file` is real corruption (runbook §8.7). |
+
+### 3.4 Recovery, rules, profiles and back-tests
+
+| Metric | Type | Labels | Why it matters |
+|---|---|---|---|
+| `prahari_recovery_duration_seconds` | Gauge | `phase` (`rules`, `profiles`, `replay`, `idempotency`, `total`) | How long the last startup recovery took, split by phase. Compare `total` with NFR-8 (under 60 s). Set once at startup. |
+| `prahari_recovery_records_replayed` | Gauge | none | How many journal records the last recovery replayed. Divide by `replay` time for records per second. |
+| `prahari_ruleset_version` | Gauge | none | The live rule-set version. When it changes, Grafana draws a line on every graph (an "annotation") so you can see "things changed right after publish". |
+| `prahari_ruleset_publishes_total` | Counter | `result` (`success` / `compile_error` / `invalid_config`) | Publish attempts. Failed publishes are safe (FR-33) but worth seeing. |
+| `prahari_ruleset_rollbacks_total` | Counter | none | Rollbacks (FR-35). Each one usually deserves a short write-up of why. |
+| `prahari_ruleset_rules` | Gauge | `mode` (`live` / `shadow`) | How many rules are running in each mode. |
+| `prahari_ruleset_cold_counters` | Gauge | none | Counters that started empty at the last publish ([design §10](03-design-doc.md#10-rules-lifecycle-and-hot-swap)). Rules using them under-count for up to 24 hours. |
+| `prahari_profile_version` | Gauge | none | The loaded profile version (FR-24). |
+| `prahari_profile_reloads_total` | Counter | `result` (`success` / `failed`) | Profile reloads (FR-22). A failed reload keeps the old profiles, so it's safe, but someone should know. |
+| `prahari_profiles_loaded` | Gauge | `entity` (`user` / `payee`) | Profiles in memory. A sudden drop after reload means a bad nightly load. |
+| `prahari_backtest_duration_seconds` | Histogram | `result` (`success` / `failed` / `cancelled`) | How long back-test jobs take (FR-42). |
+| `prahari_backtest_jobs` | Gauge | `state` (`queued` / `running`) | Back-test jobs waiting or running. |
+| `prahari_backtest_records_replayed_total` | Counter | none | Back-test replay speed. Compare with live latency to check FR-43 (back-tests don't slow live traffic). |
+
+### 3.5 Admin API
+
+| Metric | Type | Labels | Why it matters |
+|---|---|---|---|
+| `http_server_requests_seconds` | Histogram | `method`, `uri`, `status` (Spring default) | Admin API speed and errors. Spring labels by the URI **template** (for example `/api/v1/rules/{id}`), not the real URI, so cardinality stays low. Never change that. |
+| `prahari_admin_auth_failures_total` | Counter | none | Admin requests with a missing or wrong API key (FR-47). A burst could be someone guessing keys (see [12 Security](12-security-and-privacy.md)). |
+
+### 3.6 JVM and process (provided by Micrometer and Spring Boot)
+
+| Metric | Type | Why it matters |
+|---|---|---|
+| `jvm_memory_used_bytes{area, id}` | Gauge | Heap and non-heap use. Check against NFR-6 (heap under 2 GB at 200,000 users). |
+| `jvm_gc_pause_seconds` | Histogram-like timer | GC pauses. A GC pause stops threads, so it shows up directly as tail latency. |
+| `jvm_gc_memory_allocated_bytes_total` | Counter | Allocation rate. If the hot path is allocation-free (NFR-7), this stays low even under heavy load. |
+| `jvm_threads_live_threads` | Gauge | Platform thread count. Virtual threads aren't included, so this should stay flat. |
+| `process_cpu_usage`, `system_cpu_usage` | Gauge | CPU. On a laptop, the load generator competes with Prahari for CPU ([design §17](03-design-doc.md#17-risks-and-open-questions)). |
+| `process_uptime_seconds` | Gauge | Used by the "recovery too slow" alert to fire only soon after a start. |
+
+### 3.7 Version 2 metrics
+
+| Metric | Type | Labels | Why it matters |
+|---|---|---|---|
+| `prahari_rollout_matches_total` | Counter | `rule_id`, `group` (`in_rollout` / `outside`) | Compares a rule's behaviour inside vs outside its rollout percentage (FR-36). |
+| `prahari_snapshot_duration_seconds` | Histogram | `shard` | Time each shard pauses to copy its counters into the snapshot buffer. Writing the file happens on a separate thread ([06 Data and storage](06-data-and-storage.md) §6.1). This pause shows up as tail latency ([design §13](03-design-doc.md#13-crash-recovery)). |
+| `prahari_snapshot_bytes` | Gauge | `shard` | Snapshot size. |
+| `prahari_hot_key_share` | Gauge | `shard`, `rank` (1–10) | Share of the shard's traffic taken by its top keys (FR-56). Labelled by **rank, not key**, to avoid high cardinality. The actual key IDs of the current top keys are available from an admin endpoint and a periodic log line. |
+| `prahari_outcome_events_total` | Counter | `type` (`SUCCESS` / `FAILED` / `CHARGEBACK` / `FRAUD_CONFIRMED`) | Outcome events consumed from Kafka (FR-52). |
+| `prahari_outcome_consumer_lag_records` | Gauge | none | How far behind the Kafka consumer is. |
+| `prahari_outcome_event_age_seconds` | Histogram | none | How late outcome events arrive (event time vs receive time, FR-55). |
+| `prahari_blocklist_entries` | Gauge | `kind` (`device` / `payee`) | Blocklist size (FR-54). |
+| `prahari_backfill_duration_seconds` | Histogram | `result` | Backfill jobs (FR-37). |
+| `prahari_assist_requests_total` | Counter | `result` (`compiled` / `compile_failed` / `provider_error`) | LLM rule assistant outcomes (FR-58, FR-59). |
+| `prahari_assist_latency_seconds` | Histogram | none | Time the LLM call takes. |
+
+---
+
+## 4. Logging
+
+### 4.1 Structured JSON logs
+
+Every log line is one JSON object, not free text. For example:
+
+```json
+{"ts":"2026-12-24T10:15:02.114Z","level":"INFO","logger":"prahari.rules","thread":"admin-vt-17",
+ "event":"ruleset_published","ruleSetVersion":42,"previousVersion":41,"liveRules":12,"shadowRules":5,
+ "coldCounters":1,"actor":"analyst-aira","msg":"Rule set 42 published"}
+```
+
+**Why JSON?** A human can still read it, and tools can filter it ("show every `ruleset_published` event by `analyst-aira`") without fragile text parsing.
+
+- Spring Boot's built-in structured logging (or the Logstash Logback encoder) writes JSON lines.
+- Lines go to stdout and to a rolling file under `logs/`. When running locally with the `dev` profile, the console shows plain text for easier reading.
+- Every line has: `ts`, `level`, `logger`, `thread`, `event` (a short, fixed, machine-friendly name), `msg` (human text), plus context fields such as `ruleSetVersion`, `profileVersion`, `jobId`, `actor`, `requestId` when relevant.
+
+### 4.2 The golden rule: the journal is the per-decision record
+
+**Prahari never writes a log line per decision.** At 5,000 decisions per second that would be 5,000 log lines per second. Logging is slow (string formatting, allocation, sometimes locks and disk I/O). It would wreck latency, break the allocation-free hot path (NFR-7), and fill the disk.
+
+The **journal** already records every decision with all its facts, rules and timing (FR-38), in a compact binary form, written in batches off the request path. **If you need to know what happened to one request, look it up in the journal**, not the logs. The journal inspect command (built in M5, see [13 Implementation plan](13-implementation-plan.md)) prints a decision by `requestId` or sequence number.
+
+Specific rules:
+
+- **Shard owner threads never log.** Not even at DEBUG. If a shard notices something (a saturation, a dropped event), it increments a counter.
+- **Fallbacks are metrics, not logs.** A summary reporter thread logs one WARN line at most every 10 seconds, such as "37 fallbacks in the last 10 s (31 timeout, 6 overload)", and only when there were any.
+- **Request handlers log only unexpected errors**, rate-limited the same way, and include the `requestId` so the decision can be found in the journal.
+
+### 4.3 What to log
+
+| Log | Level | Example `event` |
+|---|---|---|
+| Startup phases and their durations | INFO | `recovery_phase_done` (phase, duration, records) |
+| Port opened, ready for traffic | INFO | `decision_port_open` |
+| Rule set published / rolled back | INFO | `ruleset_published`, `ruleset_rolled_back` |
+| Publish failed to compile | INFO | `ruleset_publish_rejected` (rule IDs and compiler messages, not rule text) |
+| Publish created cold-start counters | WARN | `ruleset_cold_counters` |
+| Profile reload done / failed | INFO / ERROR | `profiles_reloaded`, `profiles_reload_failed` |
+| Back-test job start / end | INFO | `backtest_started`, `backtest_finished` |
+| Every admin action (the audit log) | INFO, logger `prahari.audit` | `audit` (see [12 Security §6](12-security-and-privacy.md)) |
+| Admin auth failure | WARN, rate-limited | `admin_auth_failed` (source IP, never the key) |
+| Torn record skipped at end of journal | WARN | `journal_torn_tail_skipped` |
+| Mid-file journal corruption | ERROR | `journal_corruption` |
+| Journal write or fsync failed | ERROR | `journal_write_failed` |
+| Fallback summary | WARN, at most every 10 s | `fallback_summary` |
+| Old journal segment deleted by retention | INFO | `journal_segment_deleted` |
+
+### 4.4 What never to log
+
+| Never log | Why |
+|---|---|
+| One line per decision | See §4.2. The journal is the record. |
+| API keys, passwords, database URLs with credentials, LLM API keys | Logs get copied, shared and pasted into tickets. A secret in a log is a leaked secret (NFR-11). |
+| Rule condition text (the thresholds) | Rules are the fraud team's secrets. Log the rule ID and version only (see [12 Security](12-security-and-privacy.md), rule leakage). |
+| User, payee or device IDs at INFO or above | Personal data in a real deployment. Use the `requestId` to find details in the journal. |
+| Full request payloads | Same reason. |
+| Stack traces in a tight loop | Rate-limit them. One stack trace per error type per 10 seconds is enough. |
+
+### 4.5 Log levels
+
+| Level | Meaning | Default on? |
+|---|---|---|
+| **ERROR** | A human needs to act. Something is broken or data may be at risk. | Yes |
+| **WARN** | Degraded but still working, or something to check later. | Yes |
+| **INFO** | Normal lifecycle events: startup, publish, reload, jobs, admin actions. A few lines per minute, not per request. | Yes |
+| **DEBUG** | Extra detail for development. Off by default. Never on the hot path, even at DEBUG. | No |
+| **TRACE** | Not used. | No |
+
+---
+
+## 5. Dashboards (Grafana)
+
+Two dashboards, both stored as JSON files in the repo under `deploy/grafana/dashboards/` and loaded automatically by Grafana's provisioning when Docker Compose starts.
+
+- **V1:** basic versions of both dashboards, committed in `deploy/`. Good enough for development and for screenshots in the README.
+- **V2:** polished dashboards (consistent units, thresholds coloured, descriptions on every panel, rule-set publish annotations) plus the alerts in §6.
+
+### 5.1 "Prahari: Overview" dashboard
+
+The first screen on-call looks at. It answers: "Is Prahari healthy, and are decisions sensible?"
+
+| # | Panel | Shows | Built from |
+|---|---|---|---|
+| 1 | Decisions per second | Total rate, stacked by action | `rate(prahari_decisions_total[1m])` |
+| 2 | End-to-end latency | p50, p99, p99.9 with a 5 ms target line and a 20 ms time-limit line | `prahari_decision_latency_seconds` |
+| 3 | Engine latency | p50, p99 with a 500 µs target line | `prahari_engine_latency_seconds` |
+| 4 | Fallback rate | Fallbacks as % of decisions, split by reason, 1% line | `prahari_fallbacks_total` ÷ `prahari_decisions_total` |
+| 5 | Action mix | % of decisions per action over time | `prahari_decisions_total` |
+| 6 | Top live rules | Top 10 live rules by match rate | `topk(10, rate(prahari_rule_matches_total{mode="live"}[5m]))` |
+| 7 | Top shadow rules | Top 10 shadow rules by match rate | same, `mode="shadow"` |
+| 8 | Idempotency | Hit rate by kind, conflicts | `prahari_idempotency_*` |
+| 9 | Versions | Stat panels: live rule-set version, profile version, live/shadow rule counts | `prahari_ruleset_version`, `prahari_profile_version`, `prahari_ruleset_rules` |
+| 10 | Heap and GC | Heap used vs 2 GB line; GC pause p99 | JVM metrics |
+| 11 | CPU | Process and system CPU | JVM metrics |
+| 12 | Last recovery | Stat: total recovery seconds (60 s threshold) | `prahari_recovery_duration_seconds{phase="total"}` |
+
+Every time-series panel shows an **annotation** (a vertical line) whenever `prahari_ruleset_version` changes, so "the BLOCK rate jumped right after publish 42" is obvious at a glance.
+
+### 5.2 "Prahari: Shards & Journal" dashboard
+
+The second screen, for digging into *why* the overview looks bad.
+
+| # | Panel | Shows | Built from |
+|---|---|---|---|
+| 1 | Queue depth per shard | One line per shard, as % of capacity, 80% line | `prahari_shard_queue_depth / prahari_shard_queue_capacity` |
+| 2 | Messages per second per shard | One line per shard. Lines should overlap; one high line means a hot key | `rate(prahari_shard_messages_total[1m])` |
+| 3 | Shard service time | p99 per shard | `prahari_shard_service_seconds` |
+| 4 | Keys per shard | Gauge per shard | `prahari_shard_keys` |
+| 5 | Evictions per second | Per shard | `prahari_shard_evictions_total` |
+| 6 | Saturations and drops | Distinct saturations, out-of-window drops, late shard replies | the three counters |
+| 7 | Journal queue | Depth as % of capacity | `prahari_journal_queue_depth` |
+| 8 | Group commit batch size | p50, p99 records per batch | `prahari_journal_batch_records` |
+| 9 | fsync latency | p50, p99, max | `prahari_journal_fsync_seconds` |
+| 10 | Commit delay | p99, with a 5 ms line (NFR-5) | `prahari_journal_commit_delay_seconds` |
+| 11 | Write throughput | MB/s written | `rate(prahari_journal_bytes_written_total[1m])` |
+| 12 | Disk | Used, free, and a "days until full" estimate | `prahari_journal_disk_*` |
+| 13 | Journal errors | Write errors and corrupt records by kind | the two counters |
+| 14 | Back-tests | Jobs queued/running; replay records per second | `prahari_backtest_*` |
+
+V2 adds a third row or dashboard for snapshots, hot keys, the outcome consumer and the LLM assistant (§3.7).
+
+---
+
+## 6. Alerts (V2)
+
+An **alert** is a rule that Prometheus checks continuously, such as "p99 latency above 5 ms for 5 minutes". When it's true, the alert **fires**.
+
+- **Severity `critical`** means "act now: users or data are affected".
+- **Severity `warning`** means "look at it soon: something is degrading".
+- **`for: 5m`** means the condition must stay true for 5 minutes before firing. This stops alerts flapping on short blips.
+
+Alert rules live in `deploy/prometheus/alerts.yml`. For a portfolio project, firing alerts are shown in the Prometheus and Grafana UIs. Sending them to email or Slack through Alertmanager is optional.
+
+Every alert links to its runbook section (§8).
+
+| Alert | Condition (PromQL) | For | Severity | Runbook |
+|---|---|---|---|---|
+| **LatencyP99High** | `histogram_quantile(0.99, sum by (le) (rate(prahari_decision_latency_seconds_bucket[5m]))) > 0.005` | 5m | warning | §8.1 |
+| **LatencyP99NearDeadline** | same expression `> 0.015` (75% of the 20 ms time limit) | 2m | critical | §8.1 |
+| **FallbackRateHigh** | `sum(rate(prahari_fallbacks_total[5m])) / sum(rate(prahari_decisions_total[5m])) > 0.01` | 5m | critical | §8.2 |
+| **ShardQueueNearFull** | `max by (shard) (prahari_shard_queue_depth / prahari_shard_queue_capacity) > 0.8` | 1m | warning | §8.2 |
+| **JournalFsyncSlow** | `histogram_quantile(0.99, sum by (le) (rate(prahari_journal_fsync_seconds_bucket[5m]))) > 0.02` | 5m | warning | §8.3 |
+| **JournalBacklog** | `prahari_journal_queue_depth / prahari_journal_queue_capacity > 0.5` | 1m | critical | §8.3 |
+| **JournalWriteErrors** | `increase(prahari_journal_write_errors_total[5m]) > 0` | 0m | critical | §8.3 |
+| **JournalDiskFillingUp** | `predict_linear(prahari_journal_disk_free_bytes[6h], 24*3600) < 0` | 30m | warning | §8.3 |
+| **RecoveryTooSlow** | `prahari_recovery_duration_seconds{phase="total"} > 60 and on() process_uptime_seconds < 600` | 0m | warning | §8.5 |
+| **ShadowRuleMatchSpike** | see below | 10m | warning | §8.4 |
+| **BlockReviewRateSpike** | see below | 5m | critical | §8.4 |
+| **JournalCorruption** | `increase(prahari_journal_corrupt_records_total{kind="mid_file"}[1h]) > 0` | 0m | critical | §8.7 |
+| **PrahariDown** | `up{job="prahari"} == 0` | 1m | critical | §8.5 |
+
+**Notes on the thresholds:**
+
+- **5 ms** is the NFR-1 target. **15 ms** leaves a little room before the 20 ms time limit, after which every request becomes a fallback.
+- **1% fallbacks**: each fallback is a decision made *without* rules. 1 in 100 is already a lot of unchecked payments.
+- **80% queue** gives warning before load shedding (FR-9) starts at 100%. A gauge read every 5 seconds can miss short bursts, so `FallbackRateHigh` with `reason="overload"` is the ground truth for "queues were actually full".
+- **20 ms fsync**: with a 5 ms group-commit interval, an fsync four times longer means the crash-loss window (NFR-5) is effectively four times bigger.
+- **`predict_linear`** fits a straight line to the last 6 hours of free disk and asks "will free space hit zero within 24 hours?"
+- **60 s recovery** is NFR-8. The `process_uptime_seconds < 600` part makes the alert fire only in the first 10 minutes after a start, instead of forever.
+
+**ShadowRuleMatchSpike:** a shadow rule suddenly matches far more than usual. Either fraud is happening (good to know) or the rule, or the data feeding it, is wrong. Fires when a shadow rule's match rate over 10 minutes is more than 3× its rate over the previous 6 hours **and** it matches more than 1% of all decisions:
+
+```promql
+(
+  rate(prahari_rule_matches_total{mode="shadow"}[10m])
+    > 3 * rate(prahari_rule_matches_total{mode="shadow"}[6h] offset 10m)
+)
+and
+(
+  rate(prahari_rule_matches_total{mode="shadow"}[10m])
+    / scalar(sum(rate(prahari_decisions_total[10m]))) > 0.01
+)
+```
+
+A brand-new rule has no 6-hour history, so this alert stays quiet for it. New rules are checked by a person after publish instead.
+
+**BlockReviewRateSpike:** the share of `BLOCK` + `REVIEW` decisions in the last 5 minutes is more than double the share over the previous 6 hours, and above 2%. This is the "someone published a bad live rule" alarm:
+
+```promql
+(
+  sum(rate(prahari_decisions_total{action=~"BLOCK|REVIEW"}[5m]))
+    / sum(rate(prahari_decisions_total[5m]))
+)
+> 2 * (
+  sum(rate(prahari_decisions_total{action=~"BLOCK|REVIEW"}[6h] offset 5m))
+    / sum(rate(prahari_decisions_total[6h] offset 5m))
+)
+and
+(
+  sum(rate(prahari_decisions_total{action=~"BLOCK|REVIEW"}[5m]))
+    / sum(rate(prahari_decisions_total[5m]))
+) > 0.02
+```
+
+---
+
+## 7. Health checks
+
+The admin API's `GET /api/v1/health` endpoint (port 8080, no API key; [05 API spec](05-api-spec.md#h1-health) H1) reports:
+
+| `status` | Meaning |
+|---|---|
+| `STARTING` | Startup recovery is running. The decision port (9090) is not open yet ([design §13](03-design-doc.md#13-crash-recovery)). |
+| `UP` | Recovery finished, rule set and profiles loaded, decision port open, journal writer keeping up. |
+| `DEGRADED` | Decisions are still served, but the journal writer is more than 1 s behind or Postgres is unreachable. If the writer stops, its queue fills and requests become `overload` fallbacks. |
+| `DOWN` | Decisions can't be served. |
+
+Only the `prometheus` actuator endpoint is exposed. All others are turned off (see [12 Security](12-security-and-privacy.md)).
+
+---
+
+## 8. Runbook
+
+**How to use this section:** find the problem that matches what you see. Each entry has **symptoms** (what alerted or what you noticed), **check** (in order, from most to least likely cause), **fix**, and **confirm** (how you know it worked). The admin API endpoints named here are specified in [05 API spec](05-api-spec.md). Failure behaviour is described in more depth in [07 Failure modes](07-failure-modes.md).
+
+**First step for every problem:** open the Overview dashboard and note the time it started. Then check whether a rule-set publish, a profile reload or a back-test started at that moment (look at the annotations and `prahari_backtest_jobs`). Most incidents follow a change.
+
+### 8.1 Latency spike
+
+**Symptoms:** `LatencyP99High` or `LatencyP99NearDeadline` fires. p99 on the Overview dashboard is above 5 ms.
+
+**Check:**
+
+1. **Engine or network?** Compare end-to-end latency with engine latency. If engine latency is fine, the slowdown is in gRPC, serialization or the machine (go to step 5).
+2. **GC pauses:** look at `jvm_gc_pause_seconds`. Long pauses line up exactly with latency spikes. Check allocation rate (`jvm_gc_memory_allocated_bytes_total`): a jump means something started allocating on the hot path.
+3. **One slow shard?** On the Shards dashboard, compare service time and messages per second per shard. One shard far above the others means a hot key (V1: note it; V2: §14.2 of the design).
+4. **New rules:** did a publish add many rules or new counters right before the spike? More counters means more shard work per request.
+5. **CPU:** is CPU near 100%? On a laptop, is the load generator or a back-test competing with the shards? (`prahari_backtest_jobs{state="running"}`.)
+6. **Journal:** the response doesn't wait for fsync, but a full journal queue turns new requests into `overload` fallbacks. Check `prahari_journal_queue_depth` against `prahari_journal_queue_capacity`.
+
+**Fix:**
+
+- Bad publish: roll back to the previous rule-set version through the admin API rollback endpoint (FR-35). It takes effect immediately (FR-34).
+- Back-test competing for CPU: cancel the job, or run back-tests at a quieter time.
+- GC: take a JFR recording (`jcmd <pid> JFR.start duration=60s filename=prahari.jfr`) and look for allocation on the hot path. Fix the code; the NFR-7 test should then catch it in future.
+- CPU-bound with no other cause: the machine is at capacity. Lower the load, or restart with more shards if there are spare cores (recompute handles a changed shard count, [design §8](03-design-doc.md#8-exact-replay-the-per-shard-sequence-trick)).
+
+**Confirm:** p99 back under 5 ms for 15 minutes.
+
+### 8.2 Many fallbacks
+
+**Symptoms:** `FallbackRateHigh` fires. Possibly `ShardQueueNearFull` too.
+
+**Check:**
+
+1. **Which reason?** Split `prahari_fallbacks_total` by `reason`.
+   - `overload` → queues are full: too much traffic, or one shard is too slow (step 2).
+   - `timeout` → shards answer, but too late: slow shards, GC pauses or CPU starvation (go through §8.1).
+2. **Which shard?** Queue depth and messages per second per shard. All shards high → overall overload. One shard high → hot key.
+3. **Traffic jump?** Compare decisions per second with normal. Also check `prahari_idempotency_hits_total`: callers retrying timed-out requests can double the load (a "retry storm").
+4. **Time limit:** was it lowered in the last rule-set publish (FR-10)? A time limit set too low turns normal requests into timeouts.
+
+**Fix:**
+
+- Time limit too low after a publish: roll back the rule set, or publish with the correct time limit.
+- Retry storm: ask the caller to back off. Prahari's idempotency makes retries safe, but not free.
+- Real overload: reduce traffic, or restart with more shards.
+- Temporary relief: raising the time limit through a publish reduces `timeout` fallbacks, but it makes every slow payment slower. Use only briefly and write down why.
+
+**Confirm:** fallback rate under 0.1% for 15 minutes. Queue depth back near zero.
+
+**Why this matters:** during fallback, small payments (≤ ₹2,000) are allowed with no rule checks (FR-8). A fraudster who could cause fallbacks on purpose could slip small payments through. Treat a high fallback rate as a security concern too (see [12 Security](12-security-and-privacy.md)).
+
+### 8.3 Journal disk filling or journal slow
+
+**Symptoms:** `JournalDiskFillingUp`, `JournalFsyncSlow`, `JournalBacklog` or `JournalWriteErrors` fires. The "days until full" panel is low.
+
+**Check:**
+
+1. **Write rate:** `rate(prahari_journal_bytes_written_total[1h])`. Has it grown? More traffic, or bigger records (each shadow rule and counter adds facts to every record)?
+2. **Retention working?** Look for `journal_segment_deleted` log lines every hour. `prahari_journal_segments` should hover around 168 (7 days × 24 hourly segments). Far more means old segments aren't being deleted.
+3. **Leftover files:** benchmark runs at 5,000 requests per second write far more journal than normal use. Did a benchmark write into the main journal folder?
+4. **Disk health:** if fsync is slow but the write rate is normal, the disk itself is slow or busy (another process, antivirus scanning, a synced folder).
+
+**Do the maths:** disk per day ≈ bytes per record × records per second × 86,400. For example, at about 400 bytes per record ([06 Data and storage](06-data-and-storage.md) §3.6) and 5,000 requests per second, that's 2 MB/s, or about **173 GB per day**. Keep long runs at modest rates (a full day at 1,000 req/s is already about 35 GB), and keep benchmark journals in a separate folder that you delete afterwards.
+
+**Fix:**
+
+- Retention not running: fix it and restart. Meanwhile, delete segments by hand, but only segments **older than 24 hours** (newer ones are needed for crash recovery, FR-44) and not used by a running back-test. **Never delete the segment currently being written.**
+- Retention too long for the disk: lower the retention setting. Back-tests can then only look back that far.
+- Write errors (disk full): free space first. What Prahari does with decisions while the journal can't write is defined in [07 Failure modes](07-failure-modes.md).
+- Slow disk: move the journal to a faster local disk. Don't put the journal inside a cloud-synced folder (OneDrive, Dropbox), because the sync client competes for the disk and may lock files.
+
+**Confirm:** free space stable or rising; fsync p99 under 20 ms; write errors not increasing.
+
+### 8.4 A bad rule was published
+
+**Symptoms:** `BlockReviewRateSpike` fires, or analysts or callers report many honest payments blocked or challenged. The Overview "Action mix" panel jumps at a publish annotation.
+
+**Check:**
+
+1. **What changed?** `prahari_ruleset_version` changed at the same time. Find the publish in the audit log (`event":"audit"`, action `publish`): who published, which version, what was the previous version.
+2. **Which rule?** "Top live rules" panel. One `rule_id` usually dominates.
+3. **Is it a cold counter?** Check `prahari_ruleset_cold_counters`. A rule like `count(user, 24h) == 0` ("first payment today") matches *everyone* right after publish, because a brand-new counter starts empty ([design §10](03-design-doc.md#10-rules-lifecycle-and-hot-swap)).
+
+**Fix (in this order):**
+
+1. **Roll back first, investigate second.** Call the admin API rollback endpoint with the previous rule-set version (FR-35). New requests use the old rule set immediately (FR-34). No restart needed.
+2. Move the bad rule from `LIVE` back to `SHADOW` (or `DISABLED`).
+3. Back-test the rule over the affected time window (FR-42) to see how many decisions it changed and how many were honest (simulator labels).
+4. Find the affected decisions in the journal: decisions with that rule-set version whose reason codes include the bad rule ID.
+5. Write a short post-incident note: what happened, how long, how many payments affected, and what would have caught it earlier.
+
+**Prevention:** every new rule should spend time in `SHADOW` (24 hours if it uses a new counter), and its back-test result should be reviewed before going `LIVE`.
+
+**Confirm:** action mix back to normal; the bad rule's live match rate is zero.
+
+### 8.5 Slow startup or slow recovery
+
+**Symptoms:** `RecoveryTooSlow` fires, or Prahari takes a long time to accept connections after a restart. Health shows `STARTING`. Callers get "connection refused" and use their own fallback.
+
+**Check:**
+
+1. **Which phase?** `prahari_recovery_duration_seconds` by `phase`, or the `recovery_phase_done` log lines. Usually it's `replay`.
+2. **How much journal?** `prahari_recovery_records_replayed`. Was traffic higher than usual in the last 24 hours (for example, a benchmark)? NFR-8's 60 s target assumes about 5 million decisions in 24 hours.
+3. **Is it reading only 24 hours?** Recovery only needs the last 24 hours of segments (FR-44), even though retention keeps 7 days. Check the log for which segments were opened.
+4. **Corruption:** look for `journal_corruption` errors (§8.7).
+5. **Postgres:** the `rules` or `profiles` phase is slow if Postgres is slow to start or the profile table is huge.
+6. **Disk:** replay is a sequential read. A slow or busy disk (or a cloud-synced folder) slows it down.
+
+**Fix:**
+
+- High-rate journal from a benchmark: keep benchmark journals separate (§8.3).
+- Postgres not ready: start Docker Compose first and wait for Postgres to be healthy.
+- Real growth in traffic: this is the problem V2 snapshots solve (FR-45, NFR-9). Recovery then loads the latest snapshot and replays only the journal after it.
+
+**Confirm:** `prahari_recovery_duration_seconds{phase="total"}` under 60 on the next restart; the recovery test passes.
+
+### 8.6 Memory growth
+
+**Symptoms:** `jvm_memory_used_bytes{area="heap"}` keeps climbing over hours, after GC, toward the 2 GB limit (NFR-6). Eventually `OutOfMemoryError`.
+
+**Check:**
+
+1. **Counter keys:** `prahari_shard_keys`. Should level off once the 24-hour window is full. Still climbing after a day → eviction isn't working. Check `prahari_shard_evictions_total` is above zero (FR-20).
+2. **New counter types:** did a publish add a pair counter (`user→payee`) or a distinct counter? Pair counters can create many more keys than single-entity counters. Distinct counters hold sets of up to 10,000 values per key (FR-21).
+3. **Idempotency cache:** `prahari_idempotency_cache_entries` should level off near request rate × 10 minutes. Steady growth means entries don't expire.
+4. **Metrics leak:** a bug that creates meters with an unbounded label (§2.3). Check how many lines `/actuator/prometheus` returns. Thousands of new lines is a sign.
+5. **Heap dump:** if none of the above explains it, take one: `jcmd <pid> GC.heap_dump prahari.hprof`, and open it in a heap analyser (for example Eclipse MAT) to see which objects dominate. Heap dumps contain payment data; delete them after use.
+
+**Fix:**
+
+- Eviction broken: fix and restart (recovery rebuilds only the last 24 hours, so the restart itself clears stale keys).
+- A rule that needs too many keys: move it to `SHADOW` or `DISABLED` and publish. Prahari only keeps counters that active rules use (FR-19), so the counter stops being maintained. Its existing memory is freed as keys go idle and get evicted.
+- Metrics leak: remove the bad label.
+- Genuine growth in users: raise the heap limit and record the new measurement in the [benchmark plan](09-benchmark-plan.md).
+
+**Confirm:** heap after GC flat over several hours; keys per shard flat.
+
+### 8.7 Journal corruption found
+
+**Symptoms:** `JournalCorruption` fires, or startup logs `journal_corruption` (a bad record in the *middle* of a segment).
+
+**Background:** a half-written record at the very *end* of the last segment after a crash is normal. It's skipped with a WARN (`torn_tail`, FR-39). A bad record in the *middle* is different: it means the disk or file was damaged ([design §9](03-design-doc.md#9-the-journal)).
+
+**Check:** which segment and offset (from the log line). Was the disk full or the machine powered off hard? Is the file inside a synced folder that may have been rewritten?
+
+**Fix:** copy the damaged segment somewhere safe for analysis. Recovery behaviour for mid-file corruption is defined in [07 Failure modes](07-failure-modes.md). Counters rebuilt without the damaged records will be slightly low; for risk counters this is acceptable for a short while. Back-tests over that hour should be treated as unreliable.
+
+**Confirm:** next startup reports no `mid_file` corruption.
+
+### 8.8 Back-test slows live traffic
+
+**Symptoms:** latency rises whenever a back-test job runs (FR-43 says it shouldn't, noticeably).
+
+**Check:** `prahari_backtest_jobs{state="running"}` lines up with latency. CPU near 100%? Is the back-test worker thread really low priority? Is it reading the journal from the same slow disk the writer is using?
+
+**Fix:** cancel the job. Run long back-tests when traffic is low. If it keeps happening, record it in the benchmark plan and consider limiting the worker's replay speed.
+
+**Confirm:** latency unchanged while a back-test runs.
+
+---
+
+## Decisions made in this document
+
+1. **No distributed tracing.** Metrics + structured logs + the journal cover a single-process system.
+2. **`prahari-core` doesn't depend on Micrometer.** It exposes numbers through a small stats interface; `prahari-server` binds them to Micrometer. Shard threads only update single-writer fields or pre-registered meters.
+3. **Explicit histogram buckets** (listed in §2.6) instead of Micrometer's large default set, with edges at 500 µs, 5 ms and 20 ms so alerts line up with the NFR targets and the time limit.
+4. **Extra metrics beyond the requested list**, needed by the alerts and runbook: late shard replies, idempotency conflicts and cache size, decision errors, queue capacities, journal commit delay, disk used/free, segment count, write errors, corrupt records, cold counters, profile counts, admin auth failures, shard sequence.
+5. **"Journal lag" (NFR-10)** is measured as `prahari_journal_commit_delay_seconds` (hand-off to fsync done) plus journal queue depth.
+6. **Hot keys (V2) are labelled by rank (1–10), not by key**, to avoid high cardinality. Key IDs are available through an admin endpoint and a periodic log line.
+7. **Logs:** JSON lines to stdout and a rolling file under `logs/`; plain text in the `dev` profile. Audit events use a separate logger named `prahari.audit`.
+8. **Fallback summaries and repeated errors are logged at most once every 10 seconds.** Shard threads never log.
+9. **A journal inspect command** (print a decision by `requestId` or sequence number) is built as part of M5, because the runbook relies on it.
+10. **Alerts live in `deploy/prometheus/alerts.yml`** and are viewed in Prometheus/Grafana. Alertmanager is optional.
+11. **Prometheus scrapes every 5 seconds.**
+12. **Only the `prometheus` actuator endpoint is exposed.** Health is the admin API's `GET /api/v1/health` ([05 API spec](05-api-spec.md) H1), which reports `STARTING` during startup recovery.
+13. **Journal queue full or disk full:** requests get `FALLBACK_OVERLOAD` and no record is silently dropped. This is decided in the [design doc §11](03-design-doc.md#11-time-limit-fallback-and-load-shedding) and [07 Failure modes](07-failure-modes.md); this document provides the metrics to see it.
