@@ -7,6 +7,8 @@ hash4j = "0.31.0"
 jacoco = "0.8.16"
 palantirJavaFormat = "2.103.0"
 spotless = "8.12.0"
+jmh = "1.37"
+jmhPlugin = "0.7.4"
 
 [libraries]
 junit-bom = { module = "org.junit:junit-bom", version.ref = "junit" }
@@ -19,3 +21,4 @@ hash4j = { module = "com.dynatrace.hash4j:hash4j", version.ref = "hash4j" }
 
 [plugins]
 spotless = { id = "com.diffplug.spotless", version.ref = "spotless" }
+jmh = { id = "me.champeau.jmh", version.ref = "jmhPlugin" }
