@@ -1,0 +1,28 @@
+# Gradle
+.gradle/
+build/
+!gradle/wrapper/gradle-wrapper.jar
+
+# IDEs
+.idea/
+*.iml
+.vscode/
+.classpath
+.project
+.settings/
+bin/
+out/
+
+# Local secrets and runtime data
+.env
+logs/
+data/
+journal/
+snapshots/
+*.hprof
+*.jfr
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini
