@@ -840,7 +840,8 @@ What this tells us:
 
 Keys with no activity for 26 hours of event time are removed so memory doesn't grow forever (FR-20).
 
-- Each shard keeps a **cursor** into its slot arrays. Between messages, when its queue is empty (and at least once every 1,000 messages when it's busy), the shard checks the next 64 slots.
+- Each shard keeps a **cursor** into its slot arrays. Between messages, when its queue is empty (and once every 16 messages when it's busy), the shard checks the next 64 slots of each table.
+- **Why every 16 messages:** that is 4 slots checked per message, and a message adds at most 1 new key per table. So the cursor laps the table 4 times faster than keys arrive. Even at 100% load with a brand-new key on every message, keys level off at about 4/3 of the keys active in the last 26 hours, instead of growing forever. An earlier draft said "every 1,000 messages"; at full load that checks only 0.064 slots per message and eviction falls behind (`ShardEvictionTest`).
 - A slot is evicted when `shardNewestEventMicros − lastEventMicros[slot] > 26 hours`. That's 24 hours plus one 2-hour bucket, so every bucket of the key is already outside every window: the key's counters are all zero anyway.
 - Eviction removes the key from the hash map, returns its distinct-set arrays to the pool, and pushes the slot number onto `freeSlots`.
 - Time here is the **newest event time the shard has seen**, not the wall clock. If no traffic arrives, nothing is evicted, and that's fine: no traffic means no new keys either.

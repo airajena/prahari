@@ -386,7 +386,7 @@ In plain words: "after a crash, counters equal what they should be, minus at mos
 
 1. `P` producer threads (1, 2, 4, 16, 64). Each sends the messages `(producerId, 0)`, `(producerId, 1)`, `(producerId, 2)`, … as fast as it can.
 2. One consumer thread takes messages out.
-3. Small capacities (2, 3, 4, 1,024) so the queue fills, empties and wraps around constantly. Capacity 3 is included because a non-power-of-two size often breaks index maths.
+3. Small capacities (2, 4, 1,024) so the queue fills, empties and wraps around constantly. Index maths uses `index & (capacity − 1)`, which only works for powers of two, so every queue **rejects** a non-power-of-two capacity such as 3 at construction (unit test) instead of quietly misbehaving.
 4. When `offer` returns "full", the producer retries. It must never block inside the queue.
 
 > **Invariant TS-09-A.** For every producer, the consumer sees `0, 1, 2, …, N−1` **in order, each exactly once**. No message lost, none duplicated, per-producer order kept.

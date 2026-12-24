@@ -63,7 +63,7 @@ On top of each milestone's own list:
 |---|---|---|---|---|
 | M0 | Repo skeleton | V1 | S | ☑ |
 | M1 | Counters | V1 | M | ☑ |
-| M2 | Shards and queues | V1 | L | ☐ |
+| M2 | Shards and queues | V1 | L | ☑ |
 | M3 | Rule language | V1 | L | ☐ |
 | M4 | Decision pipeline (in-process) | V1 | L | ☐ |
 | M5 | Journal | V1 | M | ☐ |
@@ -201,25 +201,25 @@ flowchart TD
 **Read first:** [design §5–6](03-design-doc.md#5-threading-model), [ADR-003](adr/ADR-003-single-owner-shards.md), [09 Benchmark plan](09-benchmark-plan.md).
 
 **Tasks:**
-- [ ] Shard: owner platform thread running a loop (take message → read and update counters → reply). Nothing else touches its data.
-- [ ] Key → shard routing: `hash mod N`. N defaults to half the CPU cores, at least 2.
-- [ ] Per-shard `shardSeq`, increased by one per applied event and returned in every reply.
-- [ ] Idle strategy: spin, then yield, then park. Configurable.
-- [ ] One queue interface, three implementations: `ArrayBlockingQueue` (baseline), JCTools `MpscArrayQueue` (reference), and a **hand-written bounded MPSC ring buffer**.
-- [ ] `offer` returns "full" immediately, never blocks (needed for load shedding, FR-9).
-- [ ] Eviction sweep inside the shard loop, in small steps between messages: remove keys with no events for 26 hours of event time (FR-20).
-- [ ] A single-step "process one message" shard method, so tests can drive a shard without its thread ([08 Test plan](08-test-plan.md) D-12).
-- [ ] A lock-based counter store (for the M12 comparison: "why not locks?").
-- [ ] Stress tests: many producer threads, millions of messages; check nothing lost, nothing duplicated, per-producer order kept.
-- [ ] JMH benchmark of the three queues; pick the default.
+- [x] Shard: owner platform thread running a loop (take message → read and update counters → reply). Nothing else touches its data.
+- [x] Key → shard routing: `hash mod N`. N defaults to half the CPU cores, at least 2.
+- [x] Per-shard `shardSeq`, increased by one per applied event and returned in every reply.
+- [x] Idle strategy: spin, then yield, then park. Configurable.
+- [x] One queue interface, three implementations: `ArrayBlockingQueue` (baseline), JCTools `MpscArrayQueue` (reference), and a **hand-written bounded MPSC ring buffer**.
+- [x] `offer` returns "full" immediately, never blocks (needed for load shedding, FR-9).
+- [x] Eviction sweep inside the shard loop, in small steps between messages: remove keys with no events for 26 hours of event time (FR-20).
+- [x] A single-step "process one message" shard method, so tests can drive a shard without its thread ([08 Test plan](08-test-plan.md) D-12).
+- [x] A lock-based counter store (for the M12 comparison: "why not locks?").
+- [x] Stress tests: many producer threads, millions of messages; check nothing lost, nothing duplicated, per-producer order kept.
+- [x] JMH benchmark of the three queues; pick the default.
 
 **Done when:**
-- [ ] Stress test (for example 8 producers × 10 million messages) passes for all three queues: every message consumed exactly once, per-producer order preserved.
-- [ ] A full queue rejects `offer` immediately (FR-9 building block): unit test.
-- [ ] Concurrent read-then-add from many threads on one key gives exactly the expected totals and a gap-free `shardSeq`: concurrency test.
-- [ ] Idle keys are evicted and memory stops growing (FR-20): memory test.
-- [ ] Shard loop allocates nothing per message (NFR-7): allocation test.
-- [ ] Queue benchmark results recorded in the [benchmark plan](09-benchmark-plan.md); the default queue chosen. If our ring buffer isn't clearly correct, JCTools becomes the default ([design §17](03-design-doc.md#17-risks-and-open-questions)), and that's written up.
+- [x] Stress test (for example 8 producers × 10 million messages) passes for all three queues: every message consumed exactly once, per-producer order preserved.
+- [x] A full queue rejects `offer` immediately (FR-9 building block): unit test.
+- [x] Concurrent read-then-add from many threads on one key gives exactly the expected totals and a gap-free `shardSeq`: concurrency test.
+- [x] Idle keys are evicted and memory stops growing (FR-20): memory test.
+- [x] Shard loop allocates nothing per message (NFR-7): allocation test.
+- [x] Queue benchmark results recorded in the [benchmark plan](09-benchmark-plan.md); the default queue chosen. If our ring buffer isn't clearly correct, JCTools becomes the default ([design §17](03-design-doc.md#17-risks-and-open-questions)), and that's written up.
 
 **Demo:** the stress test output; a chart comparing the three queues.
 

@@ -203,6 +203,7 @@ Unless stated otherwise: engine-only level, 5,000 req/s, standard rule set, 5 ru
 | **Metric** | Handoff latency percentiles (JMH); engine p99 at 5k and 20k req/s. |
 | **Chart** | Bar chart of handoff p99 per queue per producer count; latency vs throughput with one line per queue. |
 | **Outcome** | The fastest *correct* queue becomes the default ([design doc §5](03-design-doc.md#5-threading-model)). |
+| **Interim result (M2, micro only)** | Hypothesis half right. `ArrayBlockingQueue` is clearly slowest. Our ring and JCTools are tied within error, so "JCTools is fastest" was not confirmed. Our ring is the default; see §7.2 entries 2–3. Handoff percentiles (`SampleTime`) and the engine-level runs come with M12. |
 
 ### Experiment 4: G1 vs Generational ZGC
 
@@ -345,19 +346,21 @@ Fill this in as results come in. Never delete an old entry; if a number turns ou
 
 | Field | Value |
 |---|---|
-| Machine | (fill in: laptop model) |
-| CPU / cores | |
-| RAM | |
-| Disk | |
-| OS | |
-| JDK | Java 25 (vendor and exact version) |
-| Load generator | Same machine / separate machine (describe) |
+| Machine | Laptop |
+| CPU / cores | Intel Core i5-11400H, 6 cores / 12 threads, 2.7 GHz base |
+| RAM | 16 GB |
+| Disk | NVMe SSD |
+| OS | Windows 11 |
+| JDK | Java SE 25.0.2 (HotSpot, build 25.0.2+10-LTS-69) |
+| Load generator | Same machine (micro-benchmarks and stress tests only so far) |
 
 ### 7.2 Entries
 
 | # | Date | Experiment | Result folder | Headline result | Status |
 |---|---|---|---|---|---|
-| 1 | | | | | (not run yet) |
+| 1 | 2026-12-24 | M1 counter table (JMH, `CounterTableBenchmark`) | `prahari-bench/build/results/jmh/` (not archived) | One `readAndAdd`: user table (7 counters) **103 ns** at 10k keys, **277 ns** at 200k keys; payee table with distinct sets **204 ns** / **328 ns**. A rerun on the same day under background load gave 142 / 316 / 302 / 508 ns: treat these as rough until the D-6 protocol is run. | Quick run (`@Fork(1)`), not the §2 defaults |
+| 2 | 2026-12-24 | Experiment 3, queue throughput (JMH, `QueueBenchmark`, capacity 1,024) | `prahari-bench/build/results/jmh/` (not archived) | Messages moved per µs (= million/s), mean ± 99.9% error. **4 producers:** ABQ 8.5 ± 1.4, JCTools 15.8 ± 2.7, ours 15.7 ± 3.7. **1 producer:** ABQ 12.1 ± 3.2, JCTools 65.6 ± 52.0, ours 79.3 ± 61.0. Ours and JCTools are tied within error; both about 2× ABQ with 4 producers. | Quick run: `@Fork(1)`, 3 × 1 s warm-up, 5 × 1 s measured. Large error at 1 producer |
+| 3 | 2026-12-24 | TS-09 stress, 8 producers × 10 million messages, capacity 1,024 (`MessageQueueStressTest`) | Test output | All three: every message exactly once, per-producer order kept. Wall time (includes boxing each message as a `Long`): ABQ 22.0 s (3.6 M msg/s), JCTools 43.7 s (1.8 M msg/s), ours 15.4 s (5.2 M msg/s). | Pass. **Default queue: ours** (`PRAHARI_RING`) |
 
 ### 7.3 Surprises
 
@@ -365,7 +368,8 @@ Things that didn't match the hypothesis. These make the best interview stories, 
 
 | Date | Experiment | Expected | Got | Why (once understood) |
 |---|---|---|---|---|
-| | | | | |
+| 2026-12-24 | TS-09 stress, 8 producers | JCTools fastest | JCTools slowest of the three in the stress test (1.8 M msg/s vs 5.2 for ours), while tied with ours in JMH | Not understood yet. The stress test runs 8 spinning producers plus a consumer on 6 cores and boxes every message, so it measures contention and GC as much as the queue. One idea to test: JCTools reads the consumer index on more offers than ours under constant "full". Check with JMH at 8 producers and `-prof perfasm` (Linux) before claiming anything. |
+| 2026-12-24 | Build | No warnings | JCTools 4.0.7 prints `sun.misc.Unsafe::objectFieldOffset ... will be removed in a future release` on Java 25 | JCTools still uses `Unsafe` for field access. Our ring uses `VarHandle`, so it has no such warning. One more reason it is the default. |
 
 ### 7.4 Target changes
 

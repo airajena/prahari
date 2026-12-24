@@ -144,6 +144,8 @@ If the deadline passes at step 7, or a shard's queue is full at step 6, Prahari 
 
 **Queues:** each shard has a bounded **MPSC queue** (many request threads put messages in, the shard thread takes them out). V1 builds three versions and benchmarks them against each other: `ArrayBlockingQueue` (baseline), JCTools `MpscArrayQueue` (reference), and our own hand-written bounded MPSC ring buffer. The fastest *correct* one becomes the default. See [benchmark plan](09-benchmark-plan.md).
 
+**Result (M2):** our ring buffer passed the same stress suite as JCTools (8 producers × 10 million messages, plus tiny capacities and 64 producers) and matched its JMH throughput within error, so it is the default. JCTools stays selectable in config. A second reason: on Java 25, JCTools 4.0.7 still uses `sun.misc.Unsafe`, which prints deprecation warnings and is scheduled for removal; our queue uses only `VarHandle`. Numbers are in the [benchmark plan](09-benchmark-plan.md#72-entries).
+
 ---
 
 ## 6. Sharding: who owns which counter
@@ -388,7 +390,7 @@ Each line is explained fully in its ADR.
 
 | Risk / question | Plan |
 |---|---|
-| The hand-written MPSC queue has a subtle concurrency bug | Stress tests plus comparison with JCTools; if in doubt, ship JCTools as the default and keep ours as a benchmarked experiment. |
+| The hand-written MPSC queue has a subtle concurrency bug | Stress tests plus comparison with JCTools; if in doubt, ship JCTools as the default and keep ours as a benchmarked experiment. **M2 outcome:** passed TS-09 on every shape, made default; JCTools remains one config switch away (§5). |
 | Latency targets are wrong for the laptop | Measure first, adjust targets, record why. |
 | Scatter-gather across 4 shards adds too much latency | Measure. Option: put `user` and `pair` keys on the user's shard (shard by user ID). Device keys stay on their own shard, because device rules count across users. Payee keys also stay separate. A request then touches 3 shards instead of 4. Write an ADR if changed. See [14 Multi-node design](14-multi-node-design.md). |
 | Recovery takes too long at high rates | That's what V2 snapshots solve; measure both. |
