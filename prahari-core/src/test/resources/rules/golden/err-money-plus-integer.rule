@@ -1,0 +1,2 @@
+---
+sum(user, 1h) + count(user, 1h) > 1

@@ -1,0 +1,5 @@
+id: ATO_X
+---
+device.is_new
+  && txn.amount > 10000
+  && sum(user, 24h

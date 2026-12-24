@@ -1,0 +1,3 @@
+syntax:  ((txn.amount * 2) > 0)
+checked: ((txn.amount * 2) > 0p)
+plan:    counters=[] profile=[] request=[txn.amount]

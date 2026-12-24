@@ -1,0 +1,3 @@
+syntax:  (saturated(payee, 24h) || (distinct_payers(payee, 24h) > 50))
+checked: (saturated(payee, 24h, PAYMENT) || (distinct(payee, 24h, PAYMENT) > 50))
+plan:    counters=[distinct(payee, 24h, PAYMENT)] profile=[] request=[]

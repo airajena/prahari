@@ -1,0 +1,7 @@
+expect: MATCH sum(payee,1h,PAYMENT)=19000000 txn.amount=1000001
+expect: NO_MATCH sum(payee,1h,PAYMENT)=19000000 txn.amount=1000000
+expect: NO_MATCH sum(payee,1h,PAYMENT)=19000000 txn.amount=1000001 profile.payee.account_age_days=7
+---
+profile.payee.account_age_days < 7
+  && profile.payee.distinct_payers_30d < 5
+  && sum(payee, 1h) + txn.amount > 200000

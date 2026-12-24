@@ -1,0 +1,4 @@
+id: SPREE_X
+checkpoint: ADD_PAYEE
+---
+txn.amount > 5000

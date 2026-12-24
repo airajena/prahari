@@ -1,0 +1,4 @@
+expect: ERROR
+expect: MATCH count(device,1h,PAYMENT)=2 sum(device,1h,PAYMENT)=98
+---
+sum(device, 1h) / count(device, 1h) < 50

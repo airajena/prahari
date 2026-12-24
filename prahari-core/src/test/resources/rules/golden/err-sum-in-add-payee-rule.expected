@@ -1,0 +1,3 @@
+GOLDEN:1:1: error: sum() cannot use checkpoint ADD_PAYEE, because ADD_PAYEE requests have no amount. To read payment totals here, add PAYMENT as the last argument
+  1 | sum(user, 1h) > 1
+    | ^^^

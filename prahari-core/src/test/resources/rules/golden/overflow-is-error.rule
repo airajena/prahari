@@ -1,0 +1,4 @@
+expect: MATCH txn.amount=1
+expect: ERROR txn.amount=9223372036854775807
+---
+txn.amount * 2 > 0

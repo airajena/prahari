@@ -1,0 +1,3 @@
+GOLDEN:1:17: error: unknown checkpoint 'PAY'. Use PAYMENT or ADD_PAYEE
+  1 | count(user, 1h, PAY) > 1
+    |                 ^^^

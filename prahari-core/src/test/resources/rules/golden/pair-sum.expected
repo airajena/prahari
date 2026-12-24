@@ -1,0 +1,3 @@
+syntax:  (pair_sum(user, payee, 1h) > 500)
+checked: (sum(pair, 1h, PAYMENT) > 50000p)
+plan:    counters=[sum(pair, 1h, PAYMENT)] profile=[] request=[]

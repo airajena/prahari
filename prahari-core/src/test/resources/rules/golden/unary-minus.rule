@@ -1,0 +1,4 @@
+expect: MATCH txn.amount=10001
+expect: NO_MATCH txn.amount=10000
+---
+-txn.amount < -100

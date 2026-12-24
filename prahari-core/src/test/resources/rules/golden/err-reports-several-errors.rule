@@ -1,0 +1,4 @@
+---
+txn.amout > 1
+  && device.is_new > 5
+  && count(user, 2h) > 1

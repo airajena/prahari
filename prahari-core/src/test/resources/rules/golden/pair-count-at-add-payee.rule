@@ -1,0 +1,5 @@
+checkpoint: ADD_PAYEE
+expect: MATCH
+expect: NO_MATCH count(pair,24h,ADD_PAYEE)=1
+---
+pair_count(user, payee, 24h) == 0

@@ -1,0 +1,3 @@
+id: ATO_X
+---
+device.is_new > 5

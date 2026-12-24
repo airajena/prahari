@@ -1,0 +1,3 @@
+GOLDEN:1:15: error: 'in' does not work on Boolean values. Use '==' instead
+  1 | device.is_new in [1]
+    |               ^^

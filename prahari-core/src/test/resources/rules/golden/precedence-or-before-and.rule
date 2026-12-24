@@ -1,0 +1,4 @@
+expect: MATCH device.is_new=true
+expect: NO_MATCH payee.is_new=true txn.amount=100
+---
+device.is_new || payee.is_new && txn.amount > 1

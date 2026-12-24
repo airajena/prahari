@@ -1,0 +1,3 @@
+SPREE_X:1:16: error: sum() cannot use checkpoint ADD_PAYEE, because ADD_PAYEE requests have no amount
+  1 | sum(user, 24h, ADD_PAYEE) > 0
+    |                ^^^^^^^^^

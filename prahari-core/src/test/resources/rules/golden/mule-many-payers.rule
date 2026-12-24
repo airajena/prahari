@@ -1,0 +1,9 @@
+expect: MATCH distinct(payee,1h,PAYMENT)=20 profile.payee.account_age_days=29
+expect: NO_MATCH distinct(payee,1h,PAYMENT)=10000 saturated(payee,1h,PAYMENT)=true
+expect: NO_MATCH distinct(payee,1h,PAYMENT)=25 profile.payee.is_merchant=true
+expect: NO_MATCH distinct(payee,1h,PAYMENT)=19
+---
+distinct_payers(payee, 1h) >= 20
+  && !saturated(payee, 1h)              # giant merchants saturate
+  && !profile.payee.is_merchant
+  && profile.payee.account_age_days < 30

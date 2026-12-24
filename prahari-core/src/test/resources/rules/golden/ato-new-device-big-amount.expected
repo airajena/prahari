@@ -1,0 +1,3 @@
+syntax:  (device.is_new && (txn.amount > 10000))
+checked: (device.is_new && (txn.amount > 1000000p))
+plan:    counters=[] profile=[] request=[txn.amount, device.is_new]

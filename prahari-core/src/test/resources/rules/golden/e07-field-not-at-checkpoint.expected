@@ -1,0 +1,3 @@
+SPREE_X:1:1: error: field 'txn.amount' is not available at checkpoint ADD_PAYEE (it exists only for PAYMENT)
+  1 | txn.amount > 5000
+    | ^^^^^^^^^^

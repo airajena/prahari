@@ -1,0 +1,3 @@
+GOLDEN:1:1: error: count() takes 2 or 3 arguments (entity, window [, checkpoint]), but found 1
+  1 | count(user) > 1
+    | ^^^^^

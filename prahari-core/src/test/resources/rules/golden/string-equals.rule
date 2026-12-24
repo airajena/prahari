@@ -1,0 +1,5 @@
+expect: MATCH txn.merchant_category=P2P
+expect: NO_MATCH txn.merchant_category=p2p
+expect: NO_MATCH
+---
+txn.merchant_category == "P2P"

@@ -1,0 +1,5 @@
+checkpoint: ADD_PAYEE
+expect: MATCH count(user,1h,ADD_PAYEE)=5
+expect: NO_MATCH count(user,1h,ADD_PAYEE)=4
+---
+count(user, 1h) >= 5

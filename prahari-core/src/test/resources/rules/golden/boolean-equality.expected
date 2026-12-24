@@ -1,0 +1,3 @@
+syntax:  (device.is_new == payee.is_new)
+checked: (device.is_new == payee.is_new)
+plan:    counters=[] profile=[] request=[device.is_new, payee.is_new]

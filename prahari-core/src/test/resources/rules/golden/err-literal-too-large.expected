@@ -1,0 +1,3 @@
+GOLDEN:1:14: error: money value 99999999999999999999 is too large to compute
+  1 | txn.amount > 99999999999999999999
+    |              ^^^^^^^^^^^^^^^^^^^^

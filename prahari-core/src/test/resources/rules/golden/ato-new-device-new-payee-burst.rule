@@ -1,0 +1,6 @@
+expect: MATCH device.is_new=true payee.is_new=true count(device,1h,PAYMENT)=3
+expect: NO_MATCH device.is_new=true payee.is_new=true count(device,1h,PAYMENT)=2
+---
+device.is_new
+  && payee.is_new
+  && count(device, 1h) >= 3

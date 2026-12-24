@@ -1,0 +1,3 @@
+id: CARD_X
+---
+count(user, 30m) > 3

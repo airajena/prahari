@@ -1,0 +1,9 @@
+GOLDEN:1:1: error: unknown field 'txn.amout'. Did you mean 'txn.amount'?
+  1 | txn.amout > 1
+    | ^^^^^^^^^
+GOLDEN:2:20: error: operator '>' cannot compare Boolean with a number. '>' needs two Money values or two Integer values
+  2 |   && device.is_new > 5
+    |                    ^
+GOLDEN:3:18: error: window '2h' is not allowed. Use 1m, 1h or 24h
+  3 |   && count(user, 2h) > 1
+    |                  ^^

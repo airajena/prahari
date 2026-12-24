@@ -1,0 +1,3 @@
+syntax:  (((profile.payee.account_age_days < 7) && (profile.payee.distinct_payers_30d < 5)) && ((sum(payee, 1h) + txn.amount) > 200000))
+checked: (((profile.payee.account_age_days < 7) && (profile.payee.distinct_payers_30d < 5)) && ((sum(payee, 1h, PAYMENT) + txn.amount) > 20000000p))
+plan:    counters=[sum(payee, 1h, PAYMENT)] profile=[profile.payee.account_age_days, profile.payee.distinct_payers_30d] request=[txn.amount]

@@ -1,0 +1,4 @@
+expect: MATCH txn.merchant_category=BILLS
+expect: NO_MATCH txn.merchant_category=P2P
+---
+!(txn.merchant_category in ["P2P"])

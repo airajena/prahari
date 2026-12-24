@@ -1,0 +1,3 @@
+GOLDEN:1:12: error: pair_count() needs 'user' as its first argument, but found 'payee'
+  1 | pair_count(payee, user, 1h) > 1
+    |            ^^^^^

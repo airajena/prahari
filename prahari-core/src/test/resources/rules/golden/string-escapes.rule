@@ -1,0 +1,3 @@
+expect: MATCH txn.merchant_category=X
+---
+txn.merchant_category != "A\"B\\C"

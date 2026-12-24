@@ -1,0 +1,3 @@
+GOLDEN:1:33: error: condition is nested too deeply: more than 32 levels of '(', '!' or '-'. Split it into simpler parts
+  1 | (((((((((((((((((((((((((((((((((device.is_new)))))))))))))))))))))))))))))))))
+    |                                 ^

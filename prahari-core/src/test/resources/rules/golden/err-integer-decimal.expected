@@ -1,0 +1,3 @@
+GOLDEN:1:19: error: Integer values are whole numbers, but found 2.5
+  1 | count(user, 1h) > 2.5
+    |                   ^^^

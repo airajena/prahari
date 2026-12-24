@@ -1,0 +1,3 @@
+GOLDEN:1:14: error: malformed number '1__0': '_' can only sit between two digits
+  1 | txn.amount > 1__0
+    |              ^^^^

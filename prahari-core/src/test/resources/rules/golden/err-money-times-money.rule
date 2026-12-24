@@ -1,0 +1,2 @@
+---
+txn.amount * profile.user.avg_amount_30d > 1

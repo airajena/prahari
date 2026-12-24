@@ -1,0 +1,3 @@
+GOLDEN:1:15: error: '&&' needs Boolean (true/false) values on both sides, but the right side is Money
+  1 | device.is_new && txn.amount
+    |               ^^

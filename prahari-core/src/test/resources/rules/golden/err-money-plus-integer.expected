@@ -1,0 +1,3 @@
+GOLDEN:1:15: error: cannot add Money and Integer. Both sides of '+' must be Money, or both Integer
+  1 | sum(user, 1h) + count(user, 1h) > 1
+    |               ^

@@ -1,0 +1,2 @@
+---
+txn.merchant_category == "a\nb"

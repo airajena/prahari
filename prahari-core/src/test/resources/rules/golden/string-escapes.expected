@@ -1,0 +1,3 @@
+syntax:  (txn.merchant_category != "A\"B\\C")
+checked: (txn.merchant_category != "A\"B\\C")
+plan:    counters=[] profile=[] request=[txn.merchant_category]

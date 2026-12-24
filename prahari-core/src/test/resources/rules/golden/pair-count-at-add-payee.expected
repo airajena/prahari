@@ -1,0 +1,3 @@
+syntax:  (pair_count(user, payee, 24h) == 0)
+checked: (count(pair, 24h, ADD_PAYEE) == 0)
+plan:    counters=[count(pair, 24h, ADD_PAYEE)] profile=[] request=[]

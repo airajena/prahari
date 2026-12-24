@@ -1,0 +1,5 @@
+expect: MATCH device.is_new=true payee.is_new=true
+---
+# leading comment
+device.is_new   # new device
+  && payee.is_new # and new payee

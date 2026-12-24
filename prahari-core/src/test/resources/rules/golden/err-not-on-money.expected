@@ -1,0 +1,3 @@
+GOLDEN:1:1: error: '!' needs a Boolean (true/false) value, but found Money
+  1 | !txn.amount
+    | ^

@@ -1,0 +1,3 @@
+GOLDEN:1:14: error: cannot divide by a decimal number. Multiply by a factor instead, for example: txn.amount * 0.5
+  1 | txn.amount / 1.5 > 1
+    |              ^^^

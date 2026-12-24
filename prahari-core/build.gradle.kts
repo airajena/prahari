@@ -37,3 +37,11 @@ tasks.test {
         systemProperty("prahari.stress.messagesPerProducer", it)
     }
 }
+
+// Rule golden files: ./gradlew :prahari-core:test -PupdateGolden rewrites the .expected files.
+tasks.test {
+    if (providers.gradleProperty("updateGolden").isPresent) {
+        systemProperty("prahari.updateGolden", "true")
+        outputs.upToDateWhen { false }
+    }
+}

@@ -1,0 +1,3 @@
+syntax:  (count(user, 1h) >= 5)
+checked: (count(user, 1h, ADD_PAYEE) >= 5)
+plan:    counters=[count(user, 1h, ADD_PAYEE)] profile=[] request=[]

@@ -1,0 +1,3 @@
+syntax:  (txn.amount > (2 * 3))
+checked: (txn.amount > 600p)
+plan:    counters=[] profile=[] request=[txn.amount]

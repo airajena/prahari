@@ -1,0 +1,4 @@
+expect: MATCH
+expect: NO_MATCH profile.user.exists=true
+---
+profile.user.account_age_days < 1 && !profile.user.exists

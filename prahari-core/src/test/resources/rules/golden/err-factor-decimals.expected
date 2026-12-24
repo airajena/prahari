@@ -1,0 +1,3 @@
+GOLDEN:1:1: error: factor 1.23456 has more than 4 digits after the decimal point
+  1 | 1.23456 * txn.amount > 1
+    | ^^^^^^^

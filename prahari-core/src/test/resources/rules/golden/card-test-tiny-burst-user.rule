@@ -1,0 +1,5 @@
+expect: MATCH txn.amount=1000 count(user,1m,PAYMENT)=5
+expect: NO_MATCH txn.amount=1001 count(user,1m,PAYMENT)=5
+expect: NO_MATCH txn.amount=100 count(user,1m,PAYMENT)=4
+---
+txn.amount <= 10 && count(user, 1m) >= 5

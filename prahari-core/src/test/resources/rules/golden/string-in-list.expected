@@ -1,0 +1,3 @@
+syntax:  (txn.merchant_category in ["P2P", "WALLET"])
+checked: (txn.merchant_category in ["P2P", "WALLET"])
+plan:    counters=[] profile=[] request=[txn.merchant_category]

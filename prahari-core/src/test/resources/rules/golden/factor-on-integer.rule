@@ -1,0 +1,4 @@
+expect: MATCH count(user,1h,PAYMENT)=3
+expect: NO_MATCH count(user,1h,PAYMENT)=2
+---
+count(user, 1h) * 0.5 >= 2

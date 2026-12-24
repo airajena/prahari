@@ -1,0 +1,5 @@
+expect: MATCH saturated(payee,24h,PAYMENT)=true
+expect: MATCH distinct(payee,24h,PAYMENT)=51
+expect: NO_MATCH distinct(payee,24h,PAYMENT)=50
+---
+saturated(payee, 24h) || distinct_payers(payee, 24h) > 50

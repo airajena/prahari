@@ -1,0 +1,3 @@
+GOLDEN:1:1: error: unknown name 'True'. Did you mean 'true'? Keywords are lower case
+  1 | True
+    | ^^^^

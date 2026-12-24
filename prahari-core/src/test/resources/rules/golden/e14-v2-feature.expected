@@ -1,0 +1,3 @@
+ATO_X:1:1: error: success_sum() needs the payment outcome feed, a V2 feature that is not enabled
+  1 | success_sum(user, 24h) > 100000
+    | ^^^^^^^^^^^

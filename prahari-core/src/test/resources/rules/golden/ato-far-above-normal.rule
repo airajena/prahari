@@ -1,0 +1,7 @@
+expect: MATCH profile.user.txn_count_30d=5 profile.user.max_amount_30d=100000 txn.amount=150001 device.is_new=true
+expect: NO_MATCH profile.user.txn_count_30d=5 profile.user.max_amount_30d=100000 txn.amount=150000 device.is_new=true
+expect: NO_MATCH profile.user.txn_count_30d=4 profile.user.max_amount_30d=100000 txn.amount=999999 device.is_new=true
+---
+profile.user.txn_count_30d >= 5                         # only users with real history
+  && txn.amount > 1.5 * profile.user.max_amount_30d
+  && device.is_new

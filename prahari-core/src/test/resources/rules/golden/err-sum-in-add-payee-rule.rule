@@ -1,0 +1,3 @@
+checkpoint: ADD_PAYEE
+---
+sum(user, 1h) > 1

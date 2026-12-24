@@ -1,0 +1,7 @@
+expect: MATCH count(user,24h,ADD_PAYEE)=3 payee.is_new=true txn.amount=2000001
+expect: NO_MATCH count(user,24h,ADD_PAYEE)=3 payee.is_new=true count(pair,24h,PAYMENT)=1 txn.amount=2000001
+---
+count(user, 24h, ADD_PAYEE) >= 3        # payees added in the last 24 h
+  && payee.is_new
+  && pair_count(user, payee, 24h) == 0  # first payment to this payee today
+  && txn.amount > 20000

@@ -1,0 +1,4 @@
+expect: MATCH txn.amount=601
+expect: NO_MATCH txn.amount=600
+---
+txn.amount > 2 * 3

@@ -1,0 +1,3 @@
+GOLDEN:1:14: error: malformed number '10x'
+  1 | txn.amount > 10x
+    |              ^^^

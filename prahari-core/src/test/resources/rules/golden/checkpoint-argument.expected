@@ -1,0 +1,3 @@
+syntax:  ((count(user, 24h, ADD_PAYEE) >= 3) && (count(user, 24h) >= 1))
+checked: ((count(user, 24h, ADD_PAYEE) >= 3) && (count(user, 24h, PAYMENT) >= 1))
+plan:    counters=[count(user, 24h, PAYMENT), count(user, 24h, ADD_PAYEE)] profile=[] request=[]

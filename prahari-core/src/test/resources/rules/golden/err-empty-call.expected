@@ -1,0 +1,3 @@
+GOLDEN:1:7: error: count() needs arguments, for example count(user, 1h)
+  1 | count() > 1
+    |       ^

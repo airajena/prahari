@@ -1,0 +1,3 @@
+GOLDEN:1:23: error: operator '>' cannot order String values. '>' needs two Money values or two Integer values
+  1 | txn.merchant_category > "A"
+    |                       ^

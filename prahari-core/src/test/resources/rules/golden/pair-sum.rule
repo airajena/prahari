@@ -1,0 +1,3 @@
+expect: MATCH sum(pair,1h,PAYMENT)=50001
+---
+pair_sum(user, payee, 1h) > 500

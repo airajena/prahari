@@ -1,0 +1,3 @@
+syntax:  ((sum(device, 1h) / count(device, 1h)) < 50)
+checked: ((sum(device, 1h, PAYMENT) / count(device, 1h, PAYMENT)) < 5000p)
+plan:    counters=[count(device, 1h, PAYMENT), sum(device, 1h, PAYMENT)] profile=[] request=[]

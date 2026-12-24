@@ -1,0 +1,4 @@
+expect: MATCH profile.user.avg_amount_30d=100 txn.amount=301
+expect: NO_MATCH profile.user.avg_amount_30d=100 txn.amount=300
+---
+txn.amount > 3 * profile.user.avg_amount_30d

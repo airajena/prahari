@@ -1,0 +1,3 @@
+GOLDEN:1:15: error: unexpected 'payee' here. Did you forget '&&' or '||'?
+  1 | device.is_new payee.is_new
+    |               ^^^^^

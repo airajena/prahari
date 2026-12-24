@@ -1,0 +1,3 @@
+GOLDEN:1:7: error: unknown entity 'usr'. Use user, device or payee. Did you mean 'user'?
+  1 | count(usr, 1h) > 1
+    |       ^^^

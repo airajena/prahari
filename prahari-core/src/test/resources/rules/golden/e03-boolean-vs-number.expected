@@ -1,0 +1,3 @@
+ATO_X:1:15: error: operator '>' cannot compare Boolean with a number. '>' needs two Money values or two Integer values
+  1 | device.is_new > 5
+    |               ^

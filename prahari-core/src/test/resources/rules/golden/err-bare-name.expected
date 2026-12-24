@@ -1,0 +1,3 @@
+GOLDEN:1:1: error: 'amount' on its own is not a value. Use a field such as txn.amount or a call such as count(user, 1h)
+  1 | amount > 5
+    | ^^^^^^

@@ -1,0 +1,3 @@
+syntax:  ((device.is_new && payee.is_new) && (count(device, 1h) >= 3))
+checked: ((device.is_new && payee.is_new) && (count(device, 1h, PAYMENT) >= 3))
+plan:    counters=[count(device, 1h, PAYMENT)] profile=[] request=[device.is_new, payee.is_new]

@@ -1,0 +1,3 @@
+GOLDEN:1:6: error: expected a name after '.', but found '>'
+  1 | txn. > 1
+    |      ^

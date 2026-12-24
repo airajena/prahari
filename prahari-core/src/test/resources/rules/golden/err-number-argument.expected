@@ -1,0 +1,3 @@
+GOLDEN:1:13: error: expected an entity, window or checkpoint in the call to count(), but found '30'. Windows need a unit, for example 1h
+  1 | count(user, 30) > 1
+    |             ^^

@@ -1,0 +1,6 @@
+expect: MATCH count(device,1h,PAYMENT)=30 sum(device,1h,PAYMENT)=149000
+expect: NO_MATCH count(device,1h,PAYMENT)=30 sum(device,1h,PAYMENT)=150000
+expect: NO_MATCH count(device,1h,PAYMENT)=0 sum(device,1h,PAYMENT)=0
+---
+count(device, 1h) >= 30                             # guard first: no division by zero
+  && sum(device, 1h) / count(device, 1h) < 50

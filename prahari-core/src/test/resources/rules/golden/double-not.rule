@@ -1,0 +1,4 @@
+expect: MATCH device.is_new=true
+expect: NO_MATCH
+---
+!!device.is_new

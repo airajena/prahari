@@ -1,0 +1,3 @@
+syntax:  ((device.is_new == true) || false)
+checked: ((device.is_new == true) || false)
+plan:    counters=[] profile=[] request=[device.is_new]

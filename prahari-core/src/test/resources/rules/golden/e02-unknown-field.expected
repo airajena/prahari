@@ -1,0 +1,3 @@
+ATO_X:1:1: error: unknown field 'txn.amout'. Did you mean 'txn.amount'?
+  1 | txn.amout > 10000
+    | ^^^^^^^^^

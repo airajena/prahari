@@ -1,0 +1,3 @@
+GOLDEN:1:16: error: an 'in' list needs at least one item
+  1 | txn.amount in []
+    |                ^

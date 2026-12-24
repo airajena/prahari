@@ -1,0 +1,3 @@
+syntax:  ((sum(user, 24h) - txn.amount) > 0)
+checked: ((sum(user, 24h, PAYMENT) - txn.amount) > 0p)
+plan:    counters=[sum(user, 24h, PAYMENT)] profile=[] request=[txn.amount]

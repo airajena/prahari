@@ -1,0 +1,3 @@
+id: MULE_X
+---
+distinct_payers(user, 1h) > 20

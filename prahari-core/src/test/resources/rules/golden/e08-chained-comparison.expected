@@ -1,0 +1,3 @@
+CARD_X:1:21: error: comparisons cannot be chained. Use '&&' instead, for example: 1 < x && x < 5
+  1 | 1 < count(user, 1h) < 5
+    |                     ^

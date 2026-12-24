@@ -1,0 +1,3 @@
+syntax:  ((((count(user, 24h, ADD_PAYEE) >= 3) && payee.is_new) && (pair_count(user, payee, 24h) == 0)) && (txn.amount > 20000))
+checked: ((((count(user, 24h, ADD_PAYEE) >= 3) && payee.is_new) && (count(pair, 24h, PAYMENT) == 0)) && (txn.amount > 2000000p))
+plan:    counters=[count(user, 24h, ADD_PAYEE), count(pair, 24h, PAYMENT)] profile=[] request=[txn.amount, payee.is_new]

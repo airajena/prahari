@@ -1,0 +1,5 @@
+expect: MATCH count(user,1h,PAYMENT)=7
+expect: MATCH count(user,1h,PAYMENT)=8
+expect: NO_MATCH count(user,1h,PAYMENT)=6
+---
+count(user, 1h) / 2 == 4

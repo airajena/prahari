@@ -1,0 +1,3 @@
+CARD_X:1:14: error: money value 99.505 has more than 2 digits after the decimal point (1 paisa is the smallest unit)
+  1 | txn.amount > 99.505
+    |              ^^^^^^

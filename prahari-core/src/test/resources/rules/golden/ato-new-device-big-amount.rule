@@ -1,0 +1,6 @@
+id: ATO_NEW_DEVICE_BIG_AMOUNT
+expect: MATCH device.is_new=true txn.amount=1000001
+expect: NO_MATCH device.is_new=true txn.amount=1000000
+expect: NO_MATCH device.is_new=false txn.amount=5000000
+---
+device.is_new && txn.amount > 10000

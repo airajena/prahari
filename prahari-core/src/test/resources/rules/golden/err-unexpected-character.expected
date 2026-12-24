@@ -1,0 +1,3 @@
+GOLDEN:1:17: error: unexpected character '@'
+  1 | txn.amount > 10 @
+    |                 ^

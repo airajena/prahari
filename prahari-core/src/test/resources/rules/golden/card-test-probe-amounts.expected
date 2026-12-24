@@ -1,0 +1,3 @@
+syntax:  ((txn.amount in [1, 2, 5, 10]) && (count(user, 1h) >= 3))
+checked: ((txn.amount in [100p, 200p, 500p, 1000p]) && (count(user, 1h, PAYMENT) >= 3))
+plan:    counters=[count(user, 1h, PAYMENT)] profile=[] request=[txn.amount]

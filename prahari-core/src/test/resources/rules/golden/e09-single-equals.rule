@@ -1,0 +1,3 @@
+id: SEG_X
+---
+txn.merchant_category = "P2P"

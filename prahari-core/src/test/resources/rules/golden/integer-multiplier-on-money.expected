@@ -1,0 +1,3 @@
+syntax:  (txn.amount > (3 * profile.user.avg_amount_30d))
+checked: (txn.amount > (profile.user.avg_amount_30d * 3))
+plan:    counters=[] profile=[profile.user.avg_amount_30d] request=[txn.amount]

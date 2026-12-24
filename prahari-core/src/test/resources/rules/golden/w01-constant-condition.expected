@@ -1,0 +1,6 @@
+syntax:  (5 > 3)
+checked: (5 > 3)
+plan:    counters=[] profile=[] request=[]
+TEST_X:1:1: warning: condition is always true. Did you mean to compare a field?
+  1 | 5 > 3
+    | ^^^^^

@@ -1,0 +1,3 @@
+MULE_X:1:17: error: distinct_payers() only accepts the entity 'payee', but found 'user'
+  1 | distinct_payers(user, 1h) > 20
+    |                 ^^^^

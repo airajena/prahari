@@ -1,0 +1,3 @@
+expect: MATCH count(user,1h,PAYMENT)=1
+---
+count(user, 1h) + 2 * 3 == 7
