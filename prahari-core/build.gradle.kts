@@ -5,6 +5,7 @@
 dependencies {
     implementation(libs.agrona)
     implementation(libs.hash4j)
+    implementation(libs.jctools)
 }
 
 val forbiddenGroups = listOf("org.springframework", "io.micrometer", "jakarta.servlet", "io.grpc")
@@ -27,4 +28,12 @@ val verifyFrameworkFree = tasks.register("verifyFrameworkFree") {
 
 tasks.named("check") {
     dependsOn(verifyFrameworkFree)
+}
+
+// Stress tests run a CI-sized load by default. Pass -Dprahari.stress.messagesPerProducer=10000000
+// on the Gradle command line for the full M2 acceptance run.
+tasks.test {
+    providers.systemProperty("prahari.stress.messagesPerProducer").orNull?.let {
+        systemProperty("prahari.stress.messagesPerProducer", it)
+    }
 }

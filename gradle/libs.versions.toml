@@ -4,6 +4,7 @@ jqwik = "1.10.2"
 assertj = "3.27.7"
 agrona = "2.7.2"
 hash4j = "0.31.0"
+jctools = "4.0.7"
 jacoco = "0.8.16"
 palantirJavaFormat = "2.103.0"
 spotless = "8.12.0"
@@ -18,6 +19,7 @@ jqwik = { module = "net.jqwik:jqwik", version.ref = "jqwik" }
 assertj = { module = "org.assertj:assertj-core", version.ref = "assertj" }
 agrona = { module = "org.agrona:agrona", version.ref = "agrona" }
 hash4j = { module = "com.dynatrace.hash4j:hash4j", version.ref = "hash4j" }
+jctools = { module = "org.jctools:jctools-core", version.ref = "jctools" }
 
 [plugins]
 spotless = { id = "com.diffplug.spotless", version.ref = "spotless" }
