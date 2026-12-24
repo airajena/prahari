@@ -26,3 +26,6 @@ snapshots/
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# Test tools
+.jqwik-database
