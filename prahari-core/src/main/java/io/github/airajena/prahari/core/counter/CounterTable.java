@@ -75,22 +75,9 @@ public final class CounterTable {
         this.entity = entity;
         this.specs = specs.toArray(new CounterSpec[0]);
         this.distinctCap = distinctCap;
-
-        List<Window> used = new ArrayList<>();
-        this.windowOfSpec = new int[this.specs.length];
-        this.addsAt = new boolean[Checkpoint.values().length][this.specs.length];
-        for (int i = 0; i < this.specs.length; i++) {
-            CounterSpec spec = this.specs[i];
-            if (spec.entity() != entity) {
-                throw new IllegalArgumentException(spec + " does not belong to the " + entity + " table");
-            }
-            if (!used.contains(spec.window())) {
-                used.add(spec.window());
-            }
-            windowOfSpec[i] = used.indexOf(spec.window());
-            addsAt[spec.checkpoint().ordinal()][i] = true;
-        }
-        this.windows = used.toArray(new Window[0]);
+        this.windows = windowsOf(entity, specs);
+        this.windowOfSpec = windowIndexes(this.specs, windows);
+        this.addsAt = addsByCheckpoint(this.specs);
         this.eventBucket = new long[windows.length];
         this.dropped = new boolean[windows.length];
         this.outOfWindowDrops = new long[windows.length];
@@ -106,21 +93,133 @@ public final class CounterTable {
         this.setHandles = new int[this.specs.length][];
         this.distinctEntries = new int[this.specs.length][];
         this.saturatedUntil = new long[this.specs.length][];
-        boolean hasDistinct = false;
         for (int i = 0; i < this.specs.length; i++) {
-            if (this.specs[i].kind() == CounterKind.DISTINCT) {
-                hasDistinct = true;
-                setHandles[i] = new int[capacity * Window.BUCKETS];
-                Arrays.fill(setHandles[i], NO_SET);
-                distinctEntries[i] = new int[capacity];
-                saturatedUntil[i] = new long[capacity];
-                Arrays.fill(saturatedUntil[i], Long.MIN_VALUE);
-            } else {
-                rings[i] = new long[capacity * Window.BUCKETS];
-            }
+            newColumn(i);
         }
+        boolean hasDistinct = hasDistinct(this.specs);
         this.pool = new LongSetPool(hasDistinct ? initialCapacity : 0);
         this.union = hasDistinct ? new UnionCounter(distinctCap) : null;
+    }
+
+    /** Takes over {@code from}'s keys and shared columns. See {@link #withSpecs}. */
+    private CounterTable(CounterTable from, List<CounterSpec> newSpecs) {
+        this.entity = from.entity;
+        this.specs = newSpecs.toArray(new CounterSpec[0]);
+        this.distinctCap = from.distinctCap;
+        this.windows = windowsOf(entity, newSpecs);
+        this.windowOfSpec = windowIndexes(specs, windows);
+        this.addsAt = addsByCheckpoint(specs);
+        this.eventBucket = new long[windows.length];
+        this.dropped = new boolean[windows.length];
+        this.outOfWindowDrops = new long[windows.length];
+
+        this.capacity = from.capacity;
+        this.highWater = from.highWater;
+        this.slotByKey = from.slotByKey;
+        this.freeSlots = from.freeSlots;
+        this.freeTop = from.freeTop;
+        this.keyHashes = from.keyHashes;
+        this.lastEventMicros = from.lastEventMicros;
+        this.sweepCursor = from.sweepCursor;
+        this.distinctSkips = from.distinctSkips;
+        this.pool = from.pool;
+        this.union = from.union != null ? from.union : hasDistinct(specs) ? new UnionCounter(distinctCap) : null;
+
+        this.heads = new long[windows.length][];
+        for (int w = 0; w < windows.length; w++) {
+            int old = Arrays.asList(from.windows).indexOf(windows[w]);
+            if (old >= 0) {
+                heads[w] = from.heads[old];
+                outOfWindowDrops[w] = from.outOfWindowDrops[old];
+            } else {
+                heads[w] = new long[capacity];
+                for (int slot = 0; slot < highWater; slot++) {
+                    if (lastEventMicros[slot] != FREE) {
+                        heads[w][slot] = windows[w].bucketOf(lastEventMicros[slot]);
+                    }
+                }
+            }
+        }
+
+        this.rings = new long[specs.length][];
+        this.setHandles = new int[specs.length][];
+        this.distinctEntries = new int[specs.length][];
+        this.saturatedUntil = new long[specs.length][];
+        for (int i = 0; i < from.specs.length; i++) {
+            if (from.specs[i].kind() == CounterKind.DISTINCT && !newSpecs.contains(from.specs[i])) {
+                for (int index = 0; index < highWater * Window.BUCKETS; index++) {
+                    if (from.setHandles[i][index] != NO_SET) {
+                        pool.release(from.setHandles[i][index]);
+                    }
+                }
+            }
+        }
+        for (int i = 0; i < specs.length; i++) {
+            int old = Arrays.asList(from.specs).indexOf(specs[i]);
+            if (old >= 0) {
+                rings[i] = from.rings[old];
+                setHandles[i] = from.setHandles[old];
+                distinctEntries[i] = from.distinctEntries[old];
+                saturatedUntil[i] = from.saturatedUntil[old];
+            } else {
+                newColumn(i);
+            }
+        }
+    }
+
+    /**
+     * Changes which counters are kept, for a rule-set publish (06 §4.4). Counters in both lists keep
+     * their values, new counters start at zero for every key, and the others are dropped.
+     *
+     * <p>The returned table takes over this one's arrays, so this table must not be used again.
+     */
+    public CounterTable withSpecs(List<CounterSpec> newSpecs) {
+        return new CounterTable(this, newSpecs);
+    }
+
+    private void newColumn(int i) {
+        if (specs[i].kind() == CounterKind.DISTINCT) {
+            setHandles[i] = new int[capacity * Window.BUCKETS];
+            Arrays.fill(setHandles[i], NO_SET);
+            distinctEntries[i] = new int[capacity];
+            saturatedUntil[i] = new long[capacity];
+            Arrays.fill(saturatedUntil[i], Long.MIN_VALUE);
+        } else {
+            rings[i] = new long[capacity * Window.BUCKETS];
+        }
+    }
+
+    private static Window[] windowsOf(EntityType entity, List<CounterSpec> specs) {
+        List<Window> used = new ArrayList<>();
+        for (CounterSpec spec : specs) {
+            if (spec.entity() != entity) {
+                throw new IllegalArgumentException(spec + " does not belong to the " + entity + " table");
+            }
+            if (!used.contains(spec.window())) {
+                used.add(spec.window());
+            }
+        }
+        return used.toArray(new Window[0]);
+    }
+
+    private static int[] windowIndexes(CounterSpec[] specs, Window[] windows) {
+        int[] indexes = new int[specs.length];
+        for (int i = 0; i < specs.length; i++) {
+            indexes[i] = Arrays.asList(windows).indexOf(specs[i].window());
+        }
+        return indexes;
+    }
+
+    private static boolean[][] addsByCheckpoint(CounterSpec[] specs) {
+        boolean[][] adds = new boolean[Checkpoint.values().length][specs.length];
+        for (int i = 0; i < specs.length; i++) {
+            adds[specs[i].checkpoint().ordinal()][i] = true;
+        }
+        return adds;
+    }
+
+    private static boolean hasDistinct(CounterSpec[] specs) {
+        return Arrays.stream(specs).anyMatch(s -> s.kind() == CounterKind.DISTINCT);
     }
 
     /**

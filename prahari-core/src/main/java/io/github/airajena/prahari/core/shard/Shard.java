@@ -1,9 +1,11 @@
 package io.github.airajena.prahari.core.shard;
 
+import io.github.airajena.prahari.core.FaultHooks;
 import io.github.airajena.prahari.core.queue.MessageQueue;
+import java.lang.invoke.VarHandle;
 import java.util.Objects;
-import org.agrona.concurrent.BackoffIdleStrategy;
-import org.agrona.concurrent.IdleStrategy;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.LockSupport;
 
 /**
  * One shard: a counter state, the bounded queue in front of it, and the single platform thread
@@ -13,7 +15,7 @@ import org.agrona.concurrent.IdleStrategy;
  * atomic step (ADR-003). Request threads talk to it only through {@link #offer}.
  *
  * <p>The loop is: take a message, read and add its keys, reply, and every so often check a few
- * slots for idle keys. When there is no work the idle strategy spins, then yields, then parks. The
+ * slots for idle keys. When there is no work it spins briefly, then parks until a sender wakes it. The
  * loop never blocks on I/O or locks, never logs, and allocates nothing per message (NFR-7).
  *
  * <p>Tests can skip the thread entirely and drive the shard step by step with {@link #processOne}.
@@ -23,44 +25,62 @@ public final class Shard implements AutoCloseable {
     /** Default initial keys per counter table; tables grow as needed. */
     public static final int DEFAULT_INITIAL_KEYS = 1 << 14;
 
+    private static final int IDLE_SPINS = 100;
+    private static final int IDLE_YIELDS = 10;
+
+    /** A sender ends the park early; this only bounds how long idle-key sweeps can pause. */
+    private static final long MAX_PARK_NANOS = TimeUnit.MILLISECONDS.toNanos(10);
+
     private final int id;
     private final ShardState state;
     private final MessageQueue<ShardRequest> queue;
-    private final IdleStrategy idle;
+    private final FaultHooks hooks;
 
     private volatile boolean running;
+    private volatile boolean closed;
+    private volatile boolean parked;
     private volatile Throwable failure;
-    private Thread thread;
+    private volatile RuntimeException lastError;
+    private ShardRequest current;
+    private volatile Thread thread;
 
-    public Shard(int id, CounterLayout layout, MessageQueue<ShardRequest> queue, IdleStrategy idle) {
+    public Shard(int id, CounterLayout layout, MessageQueue<ShardRequest> queue) {
+        this(id, layout, queue, FaultHooks.NONE);
+    }
+
+    public Shard(int id, CounterLayout layout, MessageQueue<ShardRequest> queue, FaultHooks hooks) {
         this.id = id;
         this.state = new ShardState(layout, DEFAULT_INITIAL_KEYS);
         this.queue = Objects.requireNonNull(queue, "queue");
-        this.idle = Objects.requireNonNull(idle, "idle");
-    }
-
-    /**
-     * Spin up to 100 times, yield up to 10 times, then park for 1 µs doubling up to 100 µs. A busy
-     * shard reacts in nanoseconds; an idle one costs little CPU and wakes within 100 µs.
-     */
-    public static IdleStrategy defaultIdleStrategy() {
-        return new BackoffIdleStrategy(100, 10, 1_000, 100_000);
+        this.hooks = Objects.requireNonNull(hooks, "hooks");
     }
 
     /**
      * Hands a request to this shard without ever blocking. Call from any thread.
      *
-     * @return {@code false} if the queue is full: the caller should fall back (FR-9)
-     * @throws IllegalArgumentException if the request is too small for this shard's counters
+     * @return {@code false} if the queue is full, or the shard is dead or closed: the caller should
+     *     fall back at once (FR-9, FM-SHD-1)
      */
     public boolean offer(ShardRequest request) {
-        state.checkFits(request);
-        return queue.offer(request);
+        if (failure != null || closed || !queue.offer(request)) {
+            return false;
+        }
+        VarHandle.fullFence(); // the message must be visible before we look at the flag; see waitForWork
+        if (parked) {
+            parked = false; // one wake-up is enough
+            LockSupport.unpark(thread);
+        }
+        return true;
     }
 
     /**
      * Runs one step of the shard loop: apply and answer one message, or, if the queue is empty, run
-     * one eviction sweep step. Only the owner thread may call this (or a test, when no thread runs).
+     * one eviction sweep step.
+     *
+     * <p>An exception before any counter changed fails only this message. One in the middle of an
+     * update leaves the counters in an unknown state, so it is thrown on and stops the shard.
+     *
+     * <p>Only the owner thread may call this (or a test, when no thread runs).
      *
      * @return {@code true} if a message was processed
      */
@@ -70,8 +90,18 @@ public final class Shard implements AutoCloseable {
             state.sweepStep();
             return false;
         }
-        long seq = state.apply(request);
-        request.complete(id, seq);
+        current = request;
+        try {
+            hooks.beforeShardApply(id);
+            request.complete(id, state.apply(request));
+        } catch (RuntimeException e) {
+            if (state.isBroken()) {
+                throw e;
+            }
+            lastError = e;
+            request.answer(id, ShardRequest.Reply.ERROR);
+        }
+        current = null;
         state.afterMessage();
         return true;
     }
@@ -88,21 +118,76 @@ public final class Shard implements AutoCloseable {
     private void loop() {
         try {
             while (running) {
-                idle.idle(processOne() ? 1 : 0);
+                if (!processOne()) {
+                    waitForWork();
+                }
             }
             while (processOne()) {
                 // drain what was queued before close, so those callers still get answers
             }
         } catch (Throwable t) {
-            failure = t; // the shard is dead; callers time out and fall back (FM-SHD-1)
+            failure = t;
+            answerAsDead();
         }
     }
 
-    /** Stops the owner thread after it answers every message already queued. */
+    /**
+     * Spins and yields for a few microseconds, then parks until {@link #offer} wakes this thread.
+     *
+     * <p>Sleeping for a fixed short time instead would be simpler, but Windows rounds even a 1 µs park
+     * up to a millisecond or more, which every message to a quiet shard would then pay. No wake-up can
+     * be missed: this thread raises the flag and then looks at the queue, a sender fills the queue and
+     * then looks at the flag, and with a full fence in between at least one of them sees the other.
+     */
+    private void waitForWork() {
+        for (int i = 0; i < IDLE_SPINS + IDLE_YIELDS; i++) {
+            if (queue.size() > 0) {
+                return;
+            }
+            if (i < IDLE_SPINS) {
+                Thread.onSpinWait();
+            } else {
+                Thread.yield();
+            }
+        }
+        parked = true;
+        VarHandle.fullFence();
+        if (queue.size() == 0 && running) {
+            LockSupport.parkNanos(this, MAX_PARK_NANOS);
+        }
+        parked = false;
+    }
+
+    /**
+     * The shard is dead (FM-SHD-1): its counters are never touched again. The thread stays only to
+     * tell everyone still waiting, so callers fall back at once and their records get finished.
+     */
+    private void answerAsDead() {
+        if (current != null) {
+            current.answer(id, ShardRequest.Reply.DEAD);
+        }
+        while (true) {
+            ShardRequest request = queue.poll();
+            if (request != null) {
+                request.answer(id, ShardRequest.Reply.DEAD);
+            } else if (running) {
+                waitForWork();
+            } else {
+                return;
+            }
+        }
+    }
+
+    /**
+     * Stops the owner thread after it answers every message already queued. Callers must have stopped
+     * offering: a message offered while this runs may never be answered.
+     */
     @Override
     public synchronized void close() {
+        closed = true;
         running = false;
         if (thread != null) {
+            LockSupport.unpark(thread);
             try {
                 thread.join();
             } catch (InterruptedException e) {
@@ -124,6 +209,11 @@ public final class Shard implements AutoCloseable {
     /** What killed the owner thread, or {@code null}. */
     public Throwable failure() {
         return failure;
+    }
+
+    /** The latest exception that failed a single message without harming the shard, or {@code null}. */
+    public RuntimeException lastError() {
+        return lastError;
     }
 
     /** Messages waiting. Approximate; safe from any thread. */

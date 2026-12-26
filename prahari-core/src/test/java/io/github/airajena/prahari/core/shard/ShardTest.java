@@ -9,6 +9,7 @@ import io.github.airajena.prahari.core.Checkpoint;
 import io.github.airajena.prahari.core.counter.EntityType;
 import io.github.airajena.prahari.core.counter.KeyHashing;
 import io.github.airajena.prahari.core.queue.QueueType;
+import java.util.Arrays;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 
@@ -18,11 +19,10 @@ class ShardTest {
     private static final long T0 = 1_766_000_000_000_000L;
     private static final long USER = KeyHashing.user("U1");
 
-    private final Shard shard =
-            new Shard(3, Layouts.full(), QueueType.PRAHARI_RING.create(16), Shard.defaultIdleStrategy());
+    private final Shard shard = new Shard(3, Layouts.full(), QueueType.PRAHARI_RING.create(16));
 
     private ShardRequest request() {
-        return new ShardRequest(Layouts.full().maxSpecsPerEntity());
+        return new ShardRequest(0, Layouts.full());
     }
 
     @Test
@@ -71,15 +71,10 @@ class ShardTest {
 
     @Test
     void fullShardQueueRejectsOffer() {
-        Shard tiny = new Shard(0, Layouts.userOnly(), QueueType.JCTOOLS.create(2), Shard.defaultIdleStrategy());
-        assertThat(tiny.offer(new ShardRequest(2))).isTrue();
-        assertThat(tiny.offer(new ShardRequest(2))).isTrue();
-        assertThat(tiny.offer(new ShardRequest(2))).isFalse();
-    }
-
-    @Test
-    void rejectsRequestTooSmallForTheLayoutOnTheCallersThread() {
-        assertThatThrownBy(() -> shard.offer(new ShardRequest(1))).isInstanceOf(IllegalArgumentException.class);
+        Shard tiny = new Shard(0, Layouts.userOnly(), QueueType.JCTOOLS.create(2));
+        assertThat(tiny.offer(new ShardRequest(0, Layouts.userOnly()))).isTrue();
+        assertThat(tiny.offer(new ShardRequest(0, Layouts.userOnly()))).isTrue();
+        assertThat(tiny.offer(new ShardRequest(0, Layouts.userOnly()))).isFalse();
     }
 
     @Test
@@ -102,19 +97,22 @@ class ShardTest {
 
     @Test
     void ownerThreadAnswersAndCloseDrainsTheQueue() {
-        Shard live = new Shard(1, Layouts.userOnly(), QueueType.PRAHARI_RING.create(64), Shard.defaultIdleStrategy());
+        Shard live = new Shard(1, Layouts.userOnly(), QueueType.PRAHARI_RING.create(64));
         live.start();
         assertThat(live.isAlive()).isTrue();
 
-        ShardRequest first =
-                new ShardRequest(2).event(T0, Checkpoint.PAYMENT, 10, 1).addKey(EntityType.USER, USER);
+        ShardRequest first = new ShardRequest(0, Layouts.userOnly())
+                .event(T0, Checkpoint.PAYMENT, 10, 1)
+                .addKey(EntityType.USER, USER);
         live.offer(first);
         assertThat(first.await(System.nanoTime() + TimeUnit.SECONDS.toNanos(5))).isTrue();
         assertThat(first.shardSeq()).isEqualTo(1);
 
         ShardRequest[] queued = new ShardRequest[20];
         for (int i = 0; i < queued.length; i++) {
-            queued[i] = new ShardRequest(2).event(T0, Checkpoint.PAYMENT, 10, 1).addKey(EntityType.USER, USER);
+            queued[i] = new ShardRequest(0, Layouts.userOnly())
+                    .event(T0, Checkpoint.PAYMENT, 10, 1)
+                    .addKey(EntityType.USER, USER);
             live.offer(queued[i]);
         }
         live.close();
@@ -125,10 +123,33 @@ class ShardTest {
         assertThat(live.failure()).isNull();
     }
 
+    /**
+     * A quiet shard parks for up to 10 ms at a time. The sender must wake it; otherwise the typical
+     * answer would take several milliseconds.
+     */
+    @Test
+    void aParkedShardIsWokenByTheNextMessage() throws InterruptedException {
+        Shard quiet = new Shard(1, Layouts.userOnly(), QueueType.PRAHARI_RING.create(64));
+        quiet.start();
+        long[] nanos = new long[51];
+        for (int i = 0; i < nanos.length; i++) {
+            Thread.sleep(2);
+            ShardRequest r = new ShardRequest(0, Layouts.userOnly())
+                    .event(T0, Checkpoint.PAYMENT, 10, 1)
+                    .addKey(EntityType.USER, USER);
+            long from = System.nanoTime();
+            quiet.offer(r);
+            assertThat(r.await(from + TimeUnit.SECONDS.toNanos(5))).isTrue();
+            nanos[i] = System.nanoTime() - from;
+        }
+        quiet.close();
+        Arrays.sort(nanos);
+        assertThat(nanos[nanos.length / 2]).as("median round trip").isLessThan(TimeUnit.MILLISECONDS.toNanos(3));
+    }
+
     @Test
     void groupRoutesByUnsignedHashModN() {
-        try (ShardGroup group =
-                new ShardGroup(4, Layouts.userOnly(), QueueType.JCTOOLS, 64, Shard::defaultIdleStrategy)) {
+        try (ShardGroup group = new ShardGroup(4, Layouts.userOnly(), QueueType.JCTOOLS, 64)) {
             assertThat(group.size()).isEqualTo(4);
             assertThat(group.shardOf(USER)).isEqualTo(KeyHashing.shardOf(USER, 4));
             assertThat(group.shardOf(-1L)).isEqualTo(Long.remainderUnsigned(-1L, 4));

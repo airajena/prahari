@@ -14,9 +14,8 @@ class ShardEvictionTest {
     private static final long SECOND = 1_000_000L;
     private static final long HOUR = 3_600 * SECOND;
 
-    private final Shard shard =
-            new Shard(0, Layouts.userOnly(), QueueType.JCTOOLS.create(4), Shard.defaultIdleStrategy());
-    private final ShardRequest request = new ShardRequest(2);
+    private final Shard shard = new Shard(0, Layouts.userOnly(), QueueType.JCTOOLS.create(4));
+    private final ShardRequest request = new ShardRequest(0, Layouts.userOnly());
 
     private void send(long keyHash, long micros) {
         shard.offer(request.event(micros, Checkpoint.PAYMENT, 1, 0).addKey(EntityType.USER, keyHash));

@@ -24,8 +24,8 @@ class ShardAllocationTest {
     void shardLoopAllocatesNothingPerMessage(QueueType type) {
         com.sun.management.ThreadMXBean threads = (com.sun.management.ThreadMXBean) ManagementFactory.getThreadMXBean();
         CounterLayout layout = Layouts.full();
-        Shard shard = new Shard(0, layout, type.create(16), Shard.defaultIdleStrategy());
-        ShardRequest request = new ShardRequest(layout.maxSpecsPerEntity());
+        Shard shard = new Shard(0, layout, type.create(16));
+        ShardRequest request = new ShardRequest(0, layout);
 
         // Warm-up spans more than 24 h of event time so every window and the set pool reach steady state.
         long time = run(shard, request, T0, 400_000);

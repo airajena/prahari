@@ -38,7 +38,7 @@ class ShardConcurrencyTest {
     @ParameterizedTest
     @EnumSource(QueueType.class)
     void hotKeyGetsExactTotalsAndGapFreeShardSeq(QueueType type) throws Exception {
-        try (Shard shard = new Shard(0, Layouts.userOnly(), type.create(256), Shard.defaultIdleStrategy())) {
+        try (Shard shard = new Shard(0, Layouts.userOnly(), type.create(256))) {
             shard.start();
             List<long[]> replies = hammer(r -> {
                 while (!shard.offer(r)) {
@@ -67,13 +67,12 @@ class ShardConcurrencyTest {
         for (int k = 0; k < keys; k++) {
             hashes[k] = KeyHashing.user("U" + k);
         }
-        try (ShardGroup group =
-                new ShardGroup(4, Layouts.userOnly(), QueueType.PRAHARI_RING, 256, Shard::defaultIdleStrategy)) {
+        try (ShardGroup group = new ShardGroup(4, Layouts.userOnly(), QueueType.PRAHARI_RING, 256)) {
             group.start();
             List<Thread> threads = new ArrayList<>();
             for (int t = 0; t < THREADS; t++) {
                 threads.add(Thread.ofVirtual().start(() -> {
-                    ShardRequest r = new ShardRequest(2);
+                    ShardRequest r = new ShardRequest(0, Layouts.userOnly());
                     for (int i = 0; i < 10_000; i++) {
                         long key = hashes[i % keys];
                         r.event(T0, Checkpoint.PAYMENT, 1, 0).addKey(EntityType.USER, key);
@@ -89,7 +88,7 @@ class ShardConcurrencyTest {
                 t.join();
             }
 
-            ShardRequest probe = new ShardRequest(2);
+            ShardRequest probe = new ShardRequest(0, Layouts.userOnly());
             for (long key : hashes) {
                 probe.event(T0, Checkpoint.PAYMENT, 1, 0).addKey(EntityType.USER, key);
                 group.shard(group.shardOf(key)).offer(probe);
@@ -105,7 +104,7 @@ class ShardConcurrencyTest {
         List<Thread> threads = new ArrayList<>();
         for (int t = 0; t < THREADS; t++) {
             threads.add(Thread.ofVirtual().start(() -> {
-                ShardRequest r = new ShardRequest(2);
+                ShardRequest r = new ShardRequest(0, Layouts.userOnly());
                 for (int i = 0; i < PER_THREAD; i++) {
                     r.event(T0, Checkpoint.PAYMENT, AMOUNT, 0).addKey(EntityType.USER, HOT_USER);
                     send.accept(r);

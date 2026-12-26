@@ -37,7 +37,6 @@ public final class LockingCounterStore {
      */
     public void apply(int stripe, ShardRequest request) {
         ShardState state = stripes[stripe];
-        state.checkFits(request);
         long seq;
         ReentrantLock lock = locks[stripe];
         lock.lock();

@@ -25,7 +25,10 @@ final class ShardState {
     static final int BUSY_SWEEP_EVERY = 16;
 
     private final CounterTable[] tables = new CounterTable[EntityType.values().length];
-    private final int maxValues;
+    private final int initialKeysPerTable;
+    private CounterLayout layout;
+    private long layoutVersion;
+    private boolean updating;
     private long shardSeq;
     private long newestEventMicros = Long.MIN_VALUE;
     private int sinceSweep;
@@ -37,31 +40,91 @@ final class ShardState {
                 tables[entity.ordinal()] = new CounterTable(entity, specs, initialKeysPerTable);
             }
         }
-        this.maxValues = layout.maxSpecsPerEntity();
+        this.layout = layout;
+        this.initialKeysPerTable = initialKeysPerTable;
     }
 
-    /** Applies one event: reads and adds every key, in order. Returns the event's {@code shardSeq}. */
+    /**
+     * Applies one event: reads and adds every key, in order. Returns the event's {@code shardSeq}.
+     *
+     * <p>If the request carries a newer layout version, the shard first switches to that layout, so
+     * the switch sits at an exact point in the shard's event order and replay can repeat it (06 §4.4).
+     */
     long apply(ShardRequest request) {
+        updating = true;
+        if (request.layoutVersion() > layoutVersion) {
+            switchLayout(request.layout(), request.layoutVersion());
+        }
+        boolean sameLayout = request.layout() == layout || request.layout().equals(layout);
         long seq = ++shardSeq;
         long micros = request.eventMicros();
         if (micros > newestEventMicros) {
             newestEventMicros = micros;
         }
         for (int k = 0; k < request.keyCount(); k++) {
-            CounterTable table = tables[request.entity(k).ordinal()];
-            long mask = 0;
-            if (table != null) {
-                mask = table.readAndAdd(
-                        request.keyHash(k),
-                        micros,
-                        request.checkpoint(),
-                        request.amountPaise(),
-                        request.payerHash(),
-                        request.valuesOut(k));
+            EntityType entity = request.entity(k);
+            CounterTable table = tables[entity.ordinal()];
+            if (table == null) {
+                request.clearValues(k);
+                continue;
             }
-            request.saturatedMask(k, mask);
+            long[] out =
+                    sameLayout ? request.valuesOut(k) : new long[table.specs().size()];
+            long mask = table.readAndAdd(
+                    request.keyHash(k), micros, request.checkpoint(), request.amountPaise(), request.payerHash(), out);
+            if (sameLayout) {
+                request.saturatedMask(k, mask);
+            } else {
+                copyByName(table.specs(), out, mask, request, k);
+            }
         }
+        updating = false;
         return seq;
+    }
+
+    /**
+     * {@code true} if {@link #apply} threw half-way, so the counters can no longer be trusted
+     * (FM-SHD-5). The shard must then stop.
+     */
+    boolean isBroken() {
+        return updating;
+    }
+
+    private void switchLayout(CounterLayout next, long version) {
+        if (!next.equals(layout)) {
+            for (EntityType entity : EntityType.values()) {
+                List<CounterSpec> specs = next.specsFor(entity);
+                CounterTable table = tables[entity.ordinal()];
+                if (specs.isEmpty()) {
+                    tables[entity.ordinal()] = null;
+                } else if (table == null) {
+                    tables[entity.ordinal()] = new CounterTable(entity, specs, initialKeysPerTable);
+                } else if (!table.specs().equals(specs)) {
+                    tables[entity.ordinal()] = table.withSpecs(specs);
+                }
+            }
+        }
+        layout = next;
+        layoutVersion = version;
+    }
+
+    /**
+     * Answers a request that started under an older rule set, just after a switch. Its counters are
+     * looked up by name; one that is no longer kept reads as 0. Only the few requests in flight
+     * during a publish come here, so allocating is fine.
+     */
+    private static void copyByName(List<CounterSpec> kept, long[] values, long mask, ShardRequest request, int key) {
+        request.clearValues(key);
+        List<CounterSpec> wanted = request.layout().specsFor(request.entity(key));
+        long wantedMask = 0;
+        for (int i = 0; i < wanted.size(); i++) {
+            int at = kept.indexOf(wanted.get(i));
+            if (at >= 0) {
+                request.valuesOut(key)[i] = values[at];
+                wantedMask |= ((mask >>> at) & 1L) << i;
+            }
+        }
+        request.saturatedMask(key, wantedMask);
     }
 
     /** Called after each message: runs a sweep step every {@link #BUSY_SWEEP_EVERY} messages. */
@@ -81,14 +144,6 @@ final class ShardState {
             }
         }
         return evicted;
-    }
-
-    /** Throws on the caller's thread if the request cannot hold this shard's replies. */
-    void checkFits(ShardRequest request) {
-        if (request.valuesPerKey() < maxValues) {
-            throw new IllegalArgumentException(
-                    "request holds " + request.valuesPerKey() + " values per key, layout needs " + maxValues);
-        }
     }
 
     long shardSeq() {

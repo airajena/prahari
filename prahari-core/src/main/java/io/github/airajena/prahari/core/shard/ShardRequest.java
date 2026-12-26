@@ -2,6 +2,7 @@ package io.github.airajena.prahari.core.shard;
 
 import io.github.airajena.prahari.core.Checkpoint;
 import io.github.airajena.prahari.core.counter.EntityType;
+import java.util.Arrays;
 import java.util.Objects;
 import java.util.concurrent.locks.LockSupport;
 
@@ -11,11 +12,12 @@ import java.util.concurrent.locks.LockSupport;
  * <p>A decision sends one request to each shard it touches. A request carries every key of that
  * decision that lives in the shard (at most one per entity type) and the event they share. The
  * shard reads all their counters as they were before the event, adds the event, stamps the reply
- * with its {@code shardSeq}, and marks the request done.
+ * with its {@code shardSeq}, and marks the request done. Values come back in the order of the
+ * request's own layout, whatever layout the shard is on by then.
  *
  * <p><b>Threads.</b> The caller fills the request, offers it, then waits with {@link #await}. The
- * shard thread writes the reply fields, then sets the volatile {@code done} flag. Reading {@code
- * done == true} therefore guarantees the caller sees every reply field. A request may be reused
+ * shard thread writes the reply fields, then sets the volatile {@code reply}. Seeing a reply other than
+ * {@code PENDING} therefore guarantees the caller sees every reply field. A request may be reused
  * with {@link #event} once it is done; never while a shard may still hold it.
  *
  * <p>The object owns its arrays, so the shard writes replies without allocating (NFR-7).
@@ -25,8 +27,22 @@ public final class ShardRequest {
     /** At most one key per entity type: user, device, payee, pair. */
     public static final int MAX_KEYS = EntityType.values().length;
 
+    /** How the shard answered. */
+    public enum Reply {
+        /** No answer yet. */
+        PENDING,
+        /** Counters were read and updated; values and {@code shardSeq} are valid. */
+        OK,
+        /** The message failed before touching any counter (FM-SHD-5). */
+        ERROR,
+        /** The shard thread died; whether the counters were updated is unknown (FM-SHD-1). */
+        DEAD
+    }
+
     private static final int AWAIT_SPINS = 128;
 
+    private final long layoutVersion;
+    private final CounterLayout layout;
     private final EntityType[] entities = new EntityType[MAX_KEYS];
     private final long[] keyHashes = new long[MAX_KEYS];
     private final long[][] values;
@@ -40,12 +56,17 @@ public final class ShardRequest {
 
     private int shardId = -1;
     private long shardSeq = -1;
-    private volatile boolean done;
+    private volatile Reply reply = Reply.PENDING;
     private volatile Thread waiter;
 
-    /** @param valuesPerKey room for this many counter values per key, see {@link CounterLayout#maxSpecsPerEntity} */
-    public ShardRequest(int valuesPerKey) {
-        this.values = new long[MAX_KEYS][valuesPerKey];
+    /**
+     * @param layoutVersion the rule-set version the layout came from
+     * @param layout the counters this request expects back
+     */
+    public ShardRequest(long layoutVersion, CounterLayout layout) {
+        this.layoutVersion = layoutVersion;
+        this.layout = Objects.requireNonNull(layout, "layout");
+        this.values = new long[MAX_KEYS][layout.maxSpecsPerEntity()];
     }
 
     /**
@@ -62,7 +83,7 @@ public final class ShardRequest {
         this.keyCount = 0;
         this.shardId = -1;
         this.shardSeq = -1;
-        this.done = false;
+        this.reply = Reply.PENDING;
         return this;
     }
 
@@ -78,8 +99,13 @@ public final class ShardRequest {
 
     // ---- caller side: waiting and reading the reply ----
 
+    /** {@code true} once the shard has answered, in any way. */
     public boolean isDone() {
-        return done;
+        return reply != Reply.PENDING;
+    }
+
+    public Reply reply() {
+        return reply;
     }
 
     /**
@@ -91,14 +117,14 @@ public final class ShardRequest {
      */
     public boolean await(long deadlineNanos) {
         for (int i = 0; i < AWAIT_SPINS; i++) {
-            if (done) {
+            if (isDone()) {
                 return true;
             }
             Thread.onSpinWait();
         }
         waiter = Thread.currentThread();
         try {
-            while (!done) {
+            while (!isDone()) {
                 long left = deadlineNanos - System.nanoTime();
                 if (left <= 0) {
                     return false;
@@ -106,6 +132,18 @@ public final class ShardRequest {
                 LockSupport.parkNanos(this, left);
             }
             return true;
+        } finally {
+            waiter = null;
+        }
+    }
+
+    /** Waits until the shard has replied, however long that takes. Never call this on a caller's time. */
+    public void awaitReply() {
+        waiter = Thread.currentThread();
+        try {
+            while (!isDone()) {
+                LockSupport.park(this);
+            }
         } finally {
             waiter = null;
         }
@@ -158,8 +196,12 @@ public final class ShardRequest {
         return payerHash;
     }
 
-    int valuesPerKey() {
-        return values[0].length;
+    long layoutVersion() {
+        return layoutVersion;
+    }
+
+    CounterLayout layout() {
+        return layout;
     }
 
     // ---- shard side ----
@@ -172,11 +214,21 @@ public final class ShardRequest {
         saturatedMasks[key] = mask;
     }
 
-    /** Publishes the reply. Called once, by the thread that applied the event. */
+    void clearValues(int key) {
+        Arrays.fill(values[key], 0);
+        saturatedMasks[key] = 0;
+    }
+
+    /** Publishes a normal reply. Called once, by the thread that applied the event. */
     void complete(int shardId, long shardSeq) {
-        this.shardId = shardId;
         this.shardSeq = shardSeq;
-        done = true; // volatile write: publishes every reply field written before it
+        answer(shardId, Reply.OK);
+    }
+
+    /** Publishes an answer without values: {@code ERROR} or {@code DEAD}. */
+    void answer(int shardId, Reply answer) {
+        this.shardId = shardId;
+        reply = answer; // volatile write: publishes every reply field written before it
         Thread w = waiter;
         if (w != null) {
             LockSupport.unpark(w);
