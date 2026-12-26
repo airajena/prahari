@@ -48,6 +48,26 @@ public final class DecisionEngine implements AutoCloseable {
         this.idempotency = new IdempotencyCache(sequencer.clock());
     }
 
+    /**
+     * Continues where the last run of the process stopped. Call before {@link #start}.
+     *
+     * <p>The shards still switch to the current rule set's counters on their first message, as after a
+     * publish, not here. A replay of the journal can see only messages, so doing it here could give other
+     * values than a replay does.
+     *
+     * @param counters shards that replayed the journal; they must not be used again
+     * @param answered requests answered in the last 10 minutes of that run, oldest first
+     */
+    public void restore(ShardGroup counters, Iterable<AnsweredRequest> answered) {
+        long current = rules.get().ruleSet().version();
+        if (counters.newestLayoutVersion() > current) {
+            throw new IllegalArgumentException("the journal already used rule set " + counters.newestLayoutVersion()
+                    + ", so the engine cannot start with the older " + current);
+        }
+        shards.takeOver(counters);
+        answered.forEach(idempotency::restore);
+    }
+
     /** Starts the shard threads. A single-threaded test skips this and steps the shards itself. */
     public void start() {
         shards.start();
@@ -60,20 +80,11 @@ public final class DecisionEngine implements AutoCloseable {
      * @throws IdempotencyConflictException if the {@code requestId} was used for a different request
      */
     public Decision decide(DecisionRequest request) {
-        long startNanos = System.nanoTime();
-        long fingerprint = request.fingerprint();
-        IdempotencyCache.Claim mine = new IdempotencyCache.Claim(fingerprint, new CompletableFuture<>());
-        IdempotencyCache.Claim earlier = idempotency.claim(request.requestId(), mine);
-        if (earlier != null) {
-            if (earlier.fingerprint() != fingerprint) {
-                conflicts.increment();
-                throw new IdempotencyConflictException(request.requestId());
-            }
-            replays.increment();
-            return earlier.decision().join().asReplay();
+        Admission admission = admit(request);
+        if (admission.isRepeat()) {
+            return admission.answer().join().asReplay();
         }
-
-        PendingDecision pending = begin(request, fingerprint, startNanos);
+        PendingDecision pending = admission.pending();
         boolean mayHaveCounted = false;
         try {
             boolean hasSlot = pending.reserve();
@@ -91,7 +102,7 @@ public final class DecisionEngine implements AutoCloseable {
                 unrecorded.increment();
             }
             Decision decision = pending.decide();
-            mine.decision().complete(decision);
+            admission.answer().complete(decision);
             if (pending.repliesArrived()) {
                 pending.record();
             } else {
@@ -103,18 +114,49 @@ public final class DecisionEngine implements AutoCloseable {
             return decision;
         } catch (RuntimeException | Error e) {
             pending.abandon();
-            mine.decision().completeExceptionally(e);
+            admission.answer().completeExceptionally(e);
             if (!mayHaveCounted) {
-                idempotency.release(request.requestId(), mine);
+                idempotency.release(request.requestId(), admission.answer());
             }
             throw e;
         }
     }
 
     /**
-     * Stamps a request and reads the current rules and profiles, for a test that wants to run the
-     * remaining steps itself. Skips the idempotency check.
+     * What the idempotency check says about a request.
+     *
+     * @param pending the decision to make, or {@code null} if this is a repeat
+     * @param answer the decision, once it is made. Whoever makes it must complete this
      */
+    public record Admission(PendingDecision pending, CompletableFuture<Decision> answer) {
+
+        public boolean isRepeat() {
+            return pending == null;
+        }
+    }
+
+    /**
+     * The first step of {@link #decide}: finds out whether this is a repeat and, if not, stamps the
+     * request and reads the current rules and profiles. For a test that runs the other steps itself.
+     *
+     * @throws IdempotencyConflictException if the {@code requestId} was used for a different request
+     */
+    public Admission admit(DecisionRequest request) {
+        long startNanos = System.nanoTime();
+        IdempotencyCache.Claim mine = new IdempotencyCache.Claim(request.fingerprint());
+        IdempotencyCache.Claim earlier = idempotency.claim(request.requestId(), mine);
+        if (earlier == null) {
+            return new Admission(begin(request, mine.fingerprint(), startNanos), mine.decision());
+        }
+        if (earlier.fingerprint() != mine.fingerprint()) {
+            conflicts.increment();
+            throw new IdempotencyConflictException(request.requestId());
+        }
+        replays.increment();
+        return new Admission(null, earlier.decision());
+    }
+
+    /** Like {@link #admit}, but without the idempotency check. */
     public PendingDecision begin(DecisionRequest request) {
         return begin(request, request.fingerprint(), System.nanoTime());
     }

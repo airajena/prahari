@@ -3,6 +3,8 @@ package io.github.airajena.prahari.core.shard;
 import io.github.airajena.prahari.core.FaultHooks;
 import io.github.airajena.prahari.core.counter.KeyHashing;
 import io.github.airajena.prahari.core.queue.QueueType;
+import java.util.Arrays;
+import java.util.List;
 
 /**
  * All shards of one process. A key lives in shard {@code hash mod N} (unsigned), and only there.
@@ -40,6 +42,28 @@ public final class ShardGroup implements AutoCloseable {
 
     public int size() {
         return shards.length;
+    }
+
+    /**
+     * Continues with the counters of a group that replayed the journal, which must not be used again.
+     * Only before {@link #start}. The groups may have different sizes: keys then move to the shard they
+     * now belong to.
+     */
+    public void takeOver(ShardGroup replayed) {
+        List<ShardState> from = Arrays.stream(replayed.shards).map(Shard::state).toList();
+        ShardState[] to =
+                from.size() == shards.length ? from.toArray(new ShardState[0]) : ShardState.spread(from, shards.length);
+        for (int i = 0; i < shards.length; i++) {
+            shards[i].adopt(to[i]);
+        }
+    }
+
+    /** The newest layout version any shard has switched to. Only before {@link #start}. */
+    public long newestLayoutVersion() {
+        return Arrays.stream(shards)
+                .mapToLong(s -> s.state().layoutVersion())
+                .max()
+                .orElseThrow();
     }
 
     public void start() {

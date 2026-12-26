@@ -10,6 +10,12 @@ public interface FaultHooks {
     FaultHooks NONE = new FaultHooks() {};
 
     /**
+     * Runs on the request's thread before its message goes to a shard. Waiting here lets requests reach
+     * shards in a different order than they arrived in.
+     */
+    default void beforeShardOffer(int shardId) {}
+
+    /**
      * Runs on the shard thread before a message is applied. Blocking stalls the shard; a {@link
      * RuntimeException} fails that one message; an {@link Error} kills the shard.
      */

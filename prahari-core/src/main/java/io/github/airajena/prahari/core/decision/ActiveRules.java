@@ -7,7 +7,9 @@ import io.github.airajena.prahari.core.rule.CheckpointPlan;
 import io.github.airajena.prahari.core.rule.CompiledRule;
 import io.github.airajena.prahari.core.rule.Fact;
 import io.github.airajena.prahari.core.rule.FactSlots;
+import io.github.airajena.prahari.core.rule.Facts;
 import io.github.airajena.prahari.core.rule.FeatureField;
+import io.github.airajena.prahari.core.rule.RuleMode;
 import io.github.airajena.prahari.core.rule.RuleSet;
 import io.github.airajena.prahari.core.shard.CounterLayout;
 import java.util.ArrayList;
@@ -20,8 +22,10 @@ import java.util.Map;
  * A rule set plus everything about it that can be worked out once, at publish, instead of on every
  * request: which keys to send to the shards, where each reply value goes, and the rules in the order
  * their reasons are reported.
+ *
+ * <p>Also the one place that turns facts into a {@link Verdict}, for live decisions and for replay.
  */
-final class ActiveRules {
+public final class ActiveRules {
 
     /**
      * Copies one counter from a shard reply into the facts.
@@ -30,24 +34,29 @@ final class ActiveRules {
      * @param valueSlot where the value goes, or -1 if no rule reads it
      * @param saturatedSlot where the saturated flag goes, or -1 if no rule reads it
      */
-    record CounterRead(EntityType entity, int spec, int valueSlot, int saturatedSlot) {}
+    public record CounterRead(EntityType entity, int spec, int valueSlot, int saturatedSlot) {}
 
-    record FieldRead(FeatureField field, int slot) {}
+    public record FieldRead(FeatureField field, int slot) {}
 
     /**
      * What a request at one checkpoint does.
      *
      * @param entities the keys to read or add to
+     * @param counters in the order of {@code FeatureTable.readAt}, where they come first
      * @param rules strictest action first, then by ID (04 §12.2)
      */
-    record Plan(
-            List<EntityType> entities, List<CounterRead> counters, List<FieldRead> fields, List<CompiledRule> rules) {}
+    public record Plan(
+            List<EntityType> entities,
+            List<CounterRead> counters,
+            List<FieldRead> requestFields,
+            List<FieldRead> profileFields,
+            List<CompiledRule> rules) {}
 
     private final RuleSet ruleSet;
     private final CounterLayout layout;
     private final Map<Checkpoint, Plan> plans = new EnumMap<>(Checkpoint.class);
 
-    ActiveRules(RuleSet ruleSet) {
+    public ActiveRules(RuleSet ruleSet) {
         this.ruleSet = ruleSet;
         this.layout = ruleSet.counterLayout();
         for (Checkpoint checkpoint : Checkpoint.values()) {
@@ -74,27 +83,82 @@ final class ActiveRules {
                     slots.slotOf(new Fact.Counter(spec)),
                     slots.slotOf(new Fact.Saturated(spec))));
         }
-        List<FieldRead> fields = new ArrayList<>();
-        needs.requestFields().forEach(f -> fields.add(new FieldRead(f, slots.slotOf(new Fact.Field(f)))));
-        needs.profileFields().forEach(f -> fields.add(new FieldRead(f, slots.slotOf(new Fact.Field(f)))));
-
         List<CompiledRule> rules = ruleSet.rules(checkpoint).stream()
                 .sorted(Comparator.comparing((CompiledRule r) -> r.definition().action())
                         .reversed()
                         .thenComparing(CompiledRule::id))
                 .toList();
-        return new Plan(List.copyOf(entities), List.copyOf(counters), List.copyOf(fields), rules);
+        return new Plan(
+                List.copyOf(entities),
+                List.copyOf(counters),
+                fieldReads(needs.requestFields()),
+                fieldReads(needs.profileFields()),
+                rules);
     }
 
-    RuleSet ruleSet() {
+    private List<FieldRead> fieldReads(List<FeatureField> fields) {
+        return fields.stream()
+                .map(f -> new FieldRead(f, ruleSet.slots().slotOf(new Fact.Field(f))))
+                .toList();
+    }
+
+    /** Runs every rule of a checkpoint on these facts. */
+    public Verdict evaluate(Checkpoint checkpoint, Facts facts) {
+        DecisionAction action = DecisionAction.ALLOW;
+        List<String> reasons = new ArrayList<>();
+        List<String> shadowMatches = new ArrayList<>(0);
+        List<String> ruleErrors = new ArrayList<>(0);
+        for (CompiledRule rule : plan(checkpoint).rules()) {
+            switch (rule.evaluate(facts)) {
+                case NO_MATCH -> {}
+                case ERROR -> ruleErrors.add(rule.id());
+                case MATCH -> {
+                    if (rule.definition().mode() == RuleMode.SHADOW) {
+                        shadowMatches.add(rule.id());
+                    } else {
+                        if (reasons.isEmpty()) {
+                            // rules are sorted strictest first, so the first match decides
+                            action = DecisionAction.of(rule.definition().action());
+                        }
+                        reasons.add(rule.id());
+                    }
+                }
+            }
+        }
+        return new Verdict(action, reasons, shadowMatches, ruleErrors);
+    }
+
+    /** The answer when the rules could not run: allow small amounts, review large ones (FR-8). */
+    public Verdict fallback(DecisionRequest request, Fallback fallback) {
+        boolean allow = request.checkpoint() == Checkpoint.ADD_PAYEE
+                || request.amountPaise() <= ruleSet.config().fallbackThresholdPaise();
+        return new Verdict(
+                allow ? DecisionAction.ALLOW : DecisionAction.REVIEW, List.of(fallback.name()), List.of(), List.of());
+    }
+
+    /** Fills in the facts that come straight from the request. */
+    public void setRequestFacts(DecisionRequest request, Facts out) {
+        for (FieldRead read : plan(request.checkpoint()).requestFields()) {
+            int slot = read.slot();
+            switch (read.field()) {
+                case TXN_AMOUNT -> out.setLong(slot, request.amountPaise());
+                case TXN_MERCHANT_CATEGORY -> out.setString(slot, request.merchantCategory());
+                case DEVICE_IS_NEW -> out.setBool(slot, request.deviceIsNew());
+                case PAYEE_IS_NEW -> out.setBool(slot, request.payeeIsNew());
+                default -> throw new IllegalStateException(read.field() + " is not available yet");
+            }
+        }
+    }
+
+    public RuleSet ruleSet() {
         return ruleSet;
     }
 
-    CounterLayout layout() {
+    public CounterLayout layout() {
         return layout;
     }
 
-    Plan plan(Checkpoint checkpoint) {
+    public Plan plan(Checkpoint checkpoint) {
         return plans.get(checkpoint);
     }
 }

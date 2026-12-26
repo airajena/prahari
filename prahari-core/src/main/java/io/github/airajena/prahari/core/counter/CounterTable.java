@@ -4,6 +4,7 @@ import io.github.airajena.prahari.core.Checkpoint;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.function.LongFunction;
 import org.agrona.collections.Long2LongHashMap;
 
 /**
@@ -177,6 +178,51 @@ public final class CounterTable {
         return new CounterTable(this, newSpecs);
     }
 
+    /**
+     * Copies every key into the table that {@code tableOf} gives for its hash. That table must keep the
+     * same counters and not have the key yet.
+     */
+    public void copyKeysTo(LongFunction<CounterTable> tableOf) {
+        for (int slot = 0; slot < highWater; slot++) {
+            if (lastEventMicros[slot] != FREE) {
+                tableOf.apply(keyHashes[slot]).copyKeyFrom(this, slot);
+            }
+        }
+    }
+
+    private void copyKeyFrom(CounterTable from, int fromSlot) {
+        if (!Arrays.equals(specs, from.specs) || slotByKey.containsKey(from.keyHashes[fromSlot])) {
+            throw new IllegalArgumentException("can only copy new keys between tables with the same counters");
+        }
+        int slot = slotFor(from.keyHashes[fromSlot], from.lastEventMicros[fromSlot]);
+        for (int w = 0; w < windows.length; w++) {
+            heads[w][slot] = from.heads[w][fromSlot];
+        }
+        int base = slot * Window.BUCKETS;
+        int fromBase = fromSlot * Window.BUCKETS;
+        for (int i = 0; i < specs.length; i++) {
+            if (specs[i].kind() != CounterKind.DISTINCT) {
+                System.arraycopy(from.rings[i], fromBase, rings[i], base, Window.BUCKETS);
+                continue;
+            }
+            for (int p = 0; p < Window.BUCKETS; p++) {
+                int fromHandle = from.setHandles[i][fromBase + p];
+                if (fromHandle == NO_SET) {
+                    continue;
+                }
+                int handle = pool.acquire();
+                setHandles[i][base + p] = handle;
+                for (long value : from.pool.cells(fromHandle)) {
+                    if (value != 0) {
+                        pool.add(handle, value);
+                    }
+                }
+            }
+            distinctEntries[i][slot] = from.distinctEntries[i][fromSlot];
+            saturatedUntil[i][slot] = from.saturatedUntil[i][fromSlot];
+        }
+    }
+
     private void newColumn(int i) {
         if (specs[i].kind() == CounterKind.DISTINCT) {
             setHandles[i] = new int[capacity * Window.BUCKETS];
@@ -237,6 +283,19 @@ public final class CounterTable {
      */
     public long readAndAdd(
             long keyHash, long eventMicros, Checkpoint checkpoint, long amountPaise, long distinctValue, long[] out) {
+        int slot = moveTo(keyHash, eventMicros);
+        long saturatedMask = read(slot, out);
+        add(slot, checkpoint, amountPaise, distinctValue);
+        return saturatedMask;
+    }
+
+    /** Like {@link #readAndAdd}, but without reading, which is most of the work. For recovery. */
+    public void add(long keyHash, long eventMicros, Checkpoint checkpoint, long amountPaise, long distinctValue) {
+        add(moveTo(keyHash, eventMicros), checkpoint, amountPaise, distinctValue);
+    }
+
+    /** Finds the key's slot and moves its windows forward to this event. */
+    private int moveTo(long keyHash, long eventMicros) {
         int slot = slotFor(keyHash, eventMicros);
         if (eventMicros > lastEventMicros[slot]) {
             lastEventMicros[slot] = eventMicros;
@@ -256,7 +315,10 @@ public final class CounterTable {
                 dropped[w] = false;
             }
         }
+        return slot;
+    }
 
+    private long read(int slot, long[] out) {
         long saturatedMask = 0L;
         for (int i = 0; i < specs.length; i++) {
             if (specs[i].kind() == CounterKind.DISTINCT) {
@@ -270,7 +332,10 @@ public final class CounterTable {
                 out[i] = ringSum(rings[i], slot);
             }
         }
+        return saturatedMask;
+    }
 
+    private void add(int slot, Checkpoint checkpoint, long amountPaise, long distinctValue) {
         boolean[] adds = addsAt[checkpoint.ordinal()];
         for (int i = 0; i < specs.length; i++) {
             int w = windowOfSpec[i];
@@ -285,7 +350,6 @@ public final class CounterTable {
                 case DISTINCT -> addDistinct(i, slot, index, bucket, distinctValue);
             }
         }
-        return saturatedMask;
     }
 
     /**

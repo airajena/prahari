@@ -2,6 +2,8 @@ package io.github.airajena.prahari.core.decision;
 
 import com.dynatrace.hash4j.hashing.Hashing;
 import io.github.airajena.prahari.core.Checkpoint;
+import io.github.airajena.prahari.core.counter.EntityType;
+import io.github.airajena.prahari.core.counter.KeyHashing;
 import java.util.Map;
 import java.util.Objects;
 
@@ -82,6 +84,16 @@ public record DecisionRequest(
         if (Objects.requireNonNull(text, name).length() > MAX_TEXT_LENGTH) {
             throw new IllegalArgumentException(name + " is longer than " + MAX_TEXT_LENGTH + " characters");
         }
+    }
+
+    /** The counter key of one of this request's entities. */
+    public long keyHash(EntityType entity) {
+        return switch (entity) {
+            case USER -> KeyHashing.user(userId);
+            case DEVICE -> KeyHashing.device(deviceId);
+            case PAYEE -> KeyHashing.payee(payeeId);
+            case PAIR -> KeyHashing.pair(userId, payeeId);
+        };
     }
 
     /**

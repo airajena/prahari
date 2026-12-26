@@ -1,15 +1,10 @@
 package io.github.airajena.prahari.core.decision;
 
-import io.github.airajena.prahari.core.Checkpoint;
 import io.github.airajena.prahari.core.counter.EntityType;
-import io.github.airajena.prahari.core.counter.KeyHashing;
 import io.github.airajena.prahari.core.profile.PayeeProfile;
 import io.github.airajena.prahari.core.profile.ProfileSet;
 import io.github.airajena.prahari.core.profile.UserProfile;
-import io.github.airajena.prahari.core.rule.CompiledRule;
 import io.github.airajena.prahari.core.rule.Facts;
-import io.github.airajena.prahari.core.rule.RuleMode;
-import io.github.airajena.prahari.core.rule.RuleSetConfig;
 import io.github.airajena.prahari.core.shard.ShardGroup;
 import io.github.airajena.prahari.core.shard.ShardRequest;
 import java.util.ArrayList;
@@ -48,6 +43,7 @@ public final class PendingDecision {
     private final int[] keyIndexOf = new int[EntityType.values().length];
 
     private boolean reserved;
+    private boolean addressed;
     private Fallback fallback = Fallback.NONE;
     private long gatherMicros;
     private long latencyMicros;
@@ -55,8 +51,7 @@ public final class PendingDecision {
     private Facts facts;
     private boolean userProfileMissing;
     private boolean payeeProfileMissing;
-    private final List<String> shadowMatches = new ArrayList<>(0);
-    private final List<String> ruleErrors = new ArrayList<>(0);
+    private Verdict verdict;
 
     PendingDecision(
             DecisionRequest request,
@@ -94,30 +89,45 @@ public final class PendingDecision {
      * the attempt, and the record will say so.
      */
     public boolean scatter() {
+        while (!allSent()) {
+            if (!sendNext()) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** {@code true} if every shard has its message. */
+    public boolean allSent() {
+        return addressed && accepted == messages;
+    }
+
+    /** Sends the message for one shard. {@code false}: it had no room, so stop sending. */
+    public boolean sendNext() {
+        if (!addressed) {
+            addressMessages();
+        }
+        if (accepted < messages && !shards.shard(sentTo[accepted]).offer(sent[accepted])) {
+            fallback = Fallback.FALLBACK_OVERLOAD;
+            return false;
+        }
+        accepted = Math.min(accepted + 1, messages);
+        return true;
+    }
+
+    private void addressMessages() {
         if (!reserved) {
             throw new IllegalStateException("reserve a journal slot before touching counters");
         }
-        long payerHash = KeyHashing.user(request.userId());
+        addressed = true;
+        long payerHash = request.keyHash(EntityType.USER);
         for (EntityType entity : plan.entities()) {
-            long keyHash = switch (entity) {
-                case USER -> payerHash;
-                case DEVICE -> KeyHashing.device(request.deviceId());
-                case PAYEE -> KeyHashing.payee(request.payeeId());
-                case PAIR -> KeyHashing.pair(request.userId(), request.payeeId());
-            };
+            long keyHash = entity == EntityType.USER ? payerHash : request.keyHash(entity);
             ShardRequest message = messageTo(shards.shardOf(keyHash), payerHash);
             replyOf[entity.ordinal()] = message;
             keyIndexOf[entity.ordinal()] = message.keyCount();
             message.addKey(entity, keyHash);
         }
-        while (accepted < messages) {
-            if (!shards.shard(sentTo[accepted]).offer(sent[accepted])) {
-                fallback = Fallback.FALLBACK_OVERLOAD;
-                return false;
-            }
-            accepted++;
-        }
-        return true;
     }
 
     private ShardRequest messageTo(int shard, long payerHash) {
@@ -158,42 +168,22 @@ public final class PendingDecision {
         if (decision != null) {
             throw new IllegalStateException("already decided");
         }
-        DecisionAction action = DecisionAction.ALLOW;
-        List<String> reasons = new ArrayList<>();
         if (fallback != Fallback.NONE) {
-            action = fallbackAction();
-            reasons.add(fallback.name());
+            verdict = active.fallback(request, fallback);
         } else {
             facts = gatherFacts();
-            for (CompiledRule rule : plan.rules()) {
-                switch (rule.evaluate(facts)) {
-                    case NO_MATCH -> {}
-                    case ERROR -> ruleErrors.add(rule.id());
-                    case MATCH -> {
-                        if (rule.definition().mode() == RuleMode.SHADOW) {
-                            shadowMatches.add(rule.id());
-                        } else {
-                            if (reasons.isEmpty()) {
-                                // rules are sorted strictest first, so the first match decides
-                                action = DecisionAction.of(rule.definition().action());
-                            }
-                            reasons.add(rule.id());
-                        }
-                    }
-                }
-            }
+            verdict = active.evaluate(request.checkpoint(), facts);
         }
         decision = new Decision(
-                sequence, action, reasons, active.ruleSet().version(), profiles.version(), fallback, false);
+                sequence,
+                verdict.action(),
+                verdict.reasons(),
+                active.ruleSet().version(),
+                profiles.version(),
+                fallback,
+                false);
         latencyMicros = (System.nanoTime() - startNanos) / 1_000;
         return decision;
-    }
-
-    private DecisionAction fallbackAction() {
-        RuleSetConfig config = active.ruleSet().config();
-        boolean allow = request.checkpoint() == Checkpoint.ADD_PAYEE
-                || request.amountPaise() <= config.fallbackThresholdPaise();
-        return allow ? DecisionAction.ALLOW : DecisionAction.REVIEW;
     }
 
     private Facts gatherFacts() {
@@ -214,13 +204,10 @@ public final class PendingDecision {
         payeeProfileMissing = knownPayee == null;
         UserProfile user = knownUser == null ? UserProfile.MISSING : knownUser;
         PayeeProfile payee = knownPayee == null ? PayeeProfile.MISSING : knownPayee;
-        for (ActiveRules.FieldRead read : plan.fields()) {
+        active.setRequestFacts(request, out);
+        for (ActiveRules.FieldRead read : plan.profileFields()) {
             int slot = read.slot();
             switch (read.field()) {
-                case TXN_AMOUNT -> out.setLong(slot, request.amountPaise());
-                case TXN_MERCHANT_CATEGORY -> out.setString(slot, request.merchantCategory());
-                case DEVICE_IS_NEW -> out.setBool(slot, request.deviceIsNew());
-                case PAYEE_IS_NEW -> out.setBool(slot, request.payeeIsNew());
                 case PROFILE_USER_EXISTS -> out.setBool(slot, knownUser != null);
                 case PROFILE_USER_ACCOUNT_AGE_DAYS -> out.setLong(slot, user.accountAgeDays());
                 case PROFILE_USER_TXN_COUNT_30D -> out.setLong(slot, user.txnCount30d());
@@ -230,8 +217,7 @@ public final class PendingDecision {
                 case PROFILE_PAYEE_ACCOUNT_AGE_DAYS -> out.setLong(slot, payee.accountAgeDays());
                 case PROFILE_PAYEE_DISTINCT_PAYERS_30D -> out.setLong(slot, payee.distinctPayers30d());
                 case PROFILE_PAYEE_IS_MERCHANT -> out.setBool(slot, payee.merchant());
-                case DEVICE_BLOCKLISTED, PAYEE_BLOCKLISTED ->
-                    throw new IllegalStateException(read.field() + " is not available yet");
+                default -> throw new IllegalStateException(read.field() + " is not a profile field");
             }
         }
         return out;
@@ -285,8 +271,8 @@ public final class PendingDecision {
                 decision,
                 active.ruleSet(),
                 facts,
-                shadowMatches,
-                ruleErrors,
+                verdict.shadowMatches(),
+                verdict.ruleErrors(),
                 userProfileMissing,
                 payeeProfileMissing,
                 touches,

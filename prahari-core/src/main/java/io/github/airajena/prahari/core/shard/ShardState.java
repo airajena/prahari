@@ -3,6 +3,7 @@ package io.github.airajena.prahari.core.shard;
 import io.github.airajena.prahari.core.counter.CounterSpec;
 import io.github.airajena.prahari.core.counter.CounterTable;
 import io.github.airajena.prahari.core.counter.EntityType;
+import io.github.airajena.prahari.core.counter.KeyHashing;
 import java.util.List;
 
 /**
@@ -27,7 +28,7 @@ final class ShardState {
     private final CounterTable[] tables = new CounterTable[EntityType.values().length];
     private final int initialKeysPerTable;
     private CounterLayout layout;
-    private long layoutVersion;
+    private long layoutVersion = -1;
     private boolean updating;
     private long shardSeq;
     private long newestEventMicros = Long.MIN_VALUE;
@@ -52,9 +53,7 @@ final class ShardState {
      */
     long apply(ShardRequest request) {
         updating = true;
-        if (request.layoutVersion() > layoutVersion) {
-            switchLayout(request.layout(), request.layoutVersion());
-        }
+        switchTo(request.layout(), request.layoutVersion());
         boolean sameLayout = request.layout() == layout || request.layout().equals(layout);
         long seq = ++shardSeq;
         long micros = request.eventMicros();
@@ -66,6 +65,10 @@ final class ShardState {
             CounterTable table = tables[entity.ordinal()];
             if (table == null) {
                 request.clearValues(k);
+                continue;
+            }
+            if (!request.wantsValues()) {
+                table.add(request.keyHash(k), micros, request.checkpoint(), request.amountPaise(), request.payerHash());
                 continue;
             }
             long[] out =
@@ -90,7 +93,11 @@ final class ShardState {
         return updating;
     }
 
-    private void switchLayout(CounterLayout next, long version) {
+    /** Changes the counters kept, if {@code version} is newer. */
+    void switchTo(CounterLayout next, long version) {
+        if (version <= layoutVersion) {
+            return;
+        }
         if (!next.equals(layout)) {
             for (EntityType entity : EntityType.values()) {
                 List<CounterSpec> specs = next.specsFor(entity);
@@ -146,8 +153,49 @@ final class ShardState {
         return evicted;
     }
 
+    /** Makes the next event number {@code last + 1}. */
+    void continueAfter(long last) {
+        shardSeq = last;
+    }
+
+    /**
+     * Spreads the counters of these shards over {@code count} new ones. First every shard moves to the
+     * newest layout any of them has. The old states must not be used again.
+     */
+    static ShardState[] spread(List<ShardState> from, int count) {
+        ShardState newest = from.getFirst();
+        long lastSeq = 0;
+        long newestEvent = Long.MIN_VALUE;
+        for (ShardState state : from) {
+            newest = state.layoutVersion > newest.layoutVersion ? state : newest;
+            lastSeq = Math.max(lastSeq, state.shardSeq);
+            newestEvent = Math.max(newestEvent, state.newestEventMicros);
+        }
+        ShardState[] to = new ShardState[count];
+        for (int i = 0; i < count; i++) {
+            to[i] = new ShardState(newest.layout, newest.initialKeysPerTable);
+            to[i].layoutVersion = newest.layoutVersion;
+            to[i].shardSeq = lastSeq;
+            to[i].newestEventMicros = newestEvent;
+        }
+        for (ShardState state : from) {
+            state.switchTo(newest.layout, newest.layoutVersion);
+            for (int t = 0; t < state.tables.length; t++) {
+                int table = t;
+                if (state.tables[t] != null) {
+                    state.tables[t].copyKeysTo(key -> to[KeyHashing.shardOf(key, count)].tables[table]);
+                }
+            }
+        }
+        return to;
+    }
+
     long shardSeq() {
         return shardSeq;
+    }
+
+    long layoutVersion() {
+        return layoutVersion;
     }
 
     long newestEventMicros() {

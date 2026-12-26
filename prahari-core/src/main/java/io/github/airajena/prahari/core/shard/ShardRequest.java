@@ -43,6 +43,7 @@ public final class ShardRequest {
 
     private final long layoutVersion;
     private final CounterLayout layout;
+    private final boolean wantsValues;
     private final EntityType[] entities = new EntityType[MAX_KEYS];
     private final long[] keyHashes = new long[MAX_KEYS];
     private final long[][] values;
@@ -64,6 +65,12 @@ public final class ShardRequest {
      * @param layout the counters this request expects back
      */
     public ShardRequest(long layoutVersion, CounterLayout layout) {
+        this(layoutVersion, layout, true);
+    }
+
+    /** @param wantsValues {@code false} to only add the event. The counters in the reply are then 0 */
+    public ShardRequest(long layoutVersion, CounterLayout layout, boolean wantsValues) {
+        this.wantsValues = wantsValues;
         this.layoutVersion = layoutVersion;
         this.layout = Objects.requireNonNull(layout, "layout");
         this.values = new long[MAX_KEYS][layout.maxSpecsPerEntity()];
@@ -202,6 +209,10 @@ public final class ShardRequest {
 
     CounterLayout layout() {
         return layout;
+    }
+
+    boolean wantsValues() {
+        return wantsValues;
     }
 
     // ---- shard side ----

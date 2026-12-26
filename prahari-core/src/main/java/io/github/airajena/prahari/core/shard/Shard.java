@@ -22,13 +22,13 @@ import java.util.concurrent.TimeUnit;
 public final class Shard implements AutoCloseable {
 
     /** Default initial keys per counter table; tables grow as needed. */
-    public static final int DEFAULT_INITIAL_KEYS = 1 << 14;
+    public static final int DEFAULT_INITIAL_KEYS = 1 << 10;
 
     /** A sender ends the park early; this only bounds how long idle-key sweeps can pause. */
     private static final long MAX_PARK_NANOS = TimeUnit.MILLISECONDS.toNanos(10);
 
     private final int id;
-    private final ShardState state;
+    private ShardState state;
     private final MessageQueue<ShardRequest> queue;
     private final FaultHooks hooks;
     private final ConsumerParker parker;
@@ -59,6 +59,7 @@ public final class Shard implements AutoCloseable {
      *     fall back at once (FR-9, FM-SHD-1)
      */
     public boolean offer(ShardRequest request) {
+        hooks.beforeShardOffer(id);
         if (failure != null || closed || !queue.offer(request)) {
             return false;
         }
@@ -99,6 +100,28 @@ public final class Shard implements AutoCloseable {
         return true;
     }
 
+    /**
+     * Applies an event from the journal under the number it had when it was live, then leaves the
+     * counters as they were before the event in {@code request}. Only before {@link #start}.
+     */
+    public void replay(ShardRequest request, long shardSeq) {
+        state.continueAfter(shardSeq - 1);
+        request.complete(id, state.apply(request));
+        state.afterMessage();
+    }
+
+    ShardState state() {
+        return state;
+    }
+
+    /** Continues from another shard's state. Only before {@link #start}. */
+    synchronized void adopt(ShardState replayed) {
+        if (thread != null) {
+            throw new IllegalStateException("shard " + id + " already started");
+        }
+        state = replayed;
+    }
+
     /** Starts the owner thread. */
     public synchronized void start() {
         if (thread != null) {
@@ -109,38 +132,39 @@ public final class Shard implements AutoCloseable {
     }
 
     private void loop() {
-        try {
-            while (running) {
-                if (!processOne()) {
-                    parker.awaitWork(MAX_PARK_NANOS);
-                }
+        while (running) {
+            if (!step()) {
+                parker.awaitWork(MAX_PARK_NANOS);
             }
-            while (processOne()) {
-                // drain what was queued before close, so those callers still get answers
-            }
-        } catch (Throwable t) {
-            failure = t;
-            answerAsDead();
+        }
+        while (step()) {
+            // drain what was queued before close, so those callers still get answers
         }
     }
 
     /**
-     * The shard is dead (FM-SHD-1): its counters are never touched again. The thread stays only to
-     * tell everyone still waiting, so callers fall back at once and their records get finished.
+     * What the owner thread does over and over: {@link #processOne}, and if that throws, the shard is dead
+     * (FM-SHD-1). Its counters are then never touched again. It only tells everyone still waiting, so
+     * callers fall back at once and their records get finished.
+     *
+     * @return {@code true} if a message was answered
      */
-    private void answerAsDead() {
-        if (current != null) {
-            current.answer(id, ShardRequest.Reply.DEAD);
-        }
-        while (true) {
+    public boolean step() {
+        if (failure != null) {
             ShardRequest request = queue.poll();
             if (request != null) {
                 request.answer(id, ShardRequest.Reply.DEAD);
-            } else if (running) {
-                parker.awaitWork(MAX_PARK_NANOS);
-            } else {
-                return;
             }
+            return request != null;
+        }
+        try {
+            return processOne();
+        } catch (Throwable t) {
+            failure = t;
+            if (current != null) {
+                current.answer(id, ShardRequest.Reply.DEAD);
+            }
+            return true;
         }
     }
 
