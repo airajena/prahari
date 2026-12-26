@@ -22,3 +22,12 @@ tasks.register<JavaExec>("journalBenchmark") {
     mainClass = "io.github.airajena.prahari.bench.JournalBenchmark"
     javaLauncher = javaToolchains.launcherFor(java.toolchain)
 }
+
+tasks.register<JavaExec>("recoveryBenchmark") {
+    group = "benchmark"
+    description = "Measures recovery from a 24-hour journal of 5 million decisions (NFR-8)."
+    classpath = sourceSets["main"].runtimeClasspath
+    mainClass = "io.github.airajena.prahari.bench.RecoveryBenchmark"
+    javaLauncher = javaToolchains.launcherFor(java.toolchain)
+    maxHeapSize = "4g"
+}
