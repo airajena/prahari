@@ -44,17 +44,19 @@ The global sequence number still exists. It's used for idempotency, journal orde
 **Good**
 - Recompute reproduces the exact live counter values (FR-41), checked by a determinism test on every build.
 - No global bottleneck: shards stay independent.
-- Changing the shard count between runs still works. Each old shard's stream is ordered, and its keys don't overlap with other shards' keys, so recompute routes each old stream, in order, to the new shards.
+- Changing the shard count between runs still works. Each run is replayed with the shard count it had, then the finished counters move to the shards that own the keys now ([06 Data and storage](../06-data-and-storage.md) §3.10).
 
 **Bad**
 - **Journal file order is not shard order.** Records are written when decisions finish, which is roughly global order. Recompute needs a small per-shard reorder step to apply events in `shardSeq` order.
 - **More to explain and test.** This is the subtlest part of the design.
 
-**Gap filled here (smallest sensible choice):** the design doc doesn't say what recompute does if a shard's sequence has a hole. Holes can appear only if a record is lost in the crash window ([ADR-005](ADR-005-journal-group-commit.md)) or a record is corrupted. A late reply can't cause one: the record is written only after every accepted shard message has replied (design doc §11). The one exception is a shard thread that died: its waiting records are written with `shardSeq = -1`, which recompute flags ([07 Failure modes](../07-failure-modes.md) FM-SHD-1). We choose: recompute applies each shard's events in `shardSeq` order, **skips holes, and reports how many it skipped**. In normal runs (no crash) the determinism test must show **zero holes**. After a crash, a few holes near the end are expected and fine.
+**Gap filled here (smallest sensible choice):** the design doc doesn't say what recompute does if a shard's sequence has a hole. Holes can appear only if a record is lost in the crash window ([ADR-005](ADR-005-journal-group-commit.md)) or a record is corrupted. A late reply can't cause one: the record is written only after every accepted shard message has replied (design doc §11). The one exception is a shard thread that died: its waiting records are written with `shardSeq = -1`, which recompute flags ([07 Failure modes](../07-failure-modes.md) FM-SHD-1). We choose: recompute applies each shard's events in `shardSeq` order, **skips holes, and reports how many it skipped**. In normal runs (no crash) the determinism test must show **zero holes**. After a crash, a few holes near the end are expected and fine. An event of the same shard that comes after such a hole may have seen the lost one, so its values are marked "after a loss" and not expected to match.
 
 **What we must now do**
 - A determinism test that runs concurrent load, then recomputes and compares every recorded counter value with the live one (FR-41).
 - A focused test that recreates the A/B race (force B to reach the shard first) and shows global-order replay fails while per-shard replay passes. This is a great demo for interviews.
+
+**Result (M6, 2026-12-27):** both tests exist (`DeterminismTest`, `CounterReplayTest`). Over 400,000 decisions with up to 64 request threads, per-shard order gives 0 mismatches in 2.85 million counter values. Global order gives 335,796.
 
 ## How we'll know if this was wrong
 

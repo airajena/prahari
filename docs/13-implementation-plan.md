@@ -67,7 +67,7 @@ On top of each milestone's own list:
 | M3 | Rule language | V1 | L | ☑ |
 | M4 | Decision pipeline (in-process) | V1 | L | ☑ |
 | M5 | Journal | V1 | M | ☑ |
-| M6 | Replay, recompute and crash recovery | V1 | L | ☐ |
+| M6 | Replay, recompute and crash recovery | V1 | L | ☑ |
 | M7 | Simulator, labels and profiles | V1 | M | ☐ |
 | M8 | Postgres and admin API | V1 | L | ☐ |
 | M9 | gRPC decision server and end-to-end | V1 | M | ☐ |
@@ -343,25 +343,33 @@ flowchart TD
 **Read first:** [design §8 and §13](03-design-doc.md#8-exact-replay-the-per-shard-sequence-trick), [ADR-007](adr/ADR-007-per-shard-sequence.md).
 
 **Tasks:**
-- [ ] **Facts replay:** re-evaluate each record's recorded facts with its recorded rule set; compare with the recorded decision.
-- [ ] **Recompute:** rebuild counters by replaying each shard's events in `shardSeq` order; compare with the facts each live decision recorded.
-- [ ] Counters that weren't live: recompute in global-sequence order, marked "recomputed (not live)".
-- [ ] Shard-count change: route each old shard's ordered events to the new shards.
-- [ ] **Prove the problem is real:** a test that replays in *global* sequence order and shows it mismatches under concurrent load. This is the best evidence for the interview story.
-- [ ] Startup recovery: load rule set and profiles → replay the last 24 hours into the shards → rebuild the idempotency cache from the last 10 minutes → only then accept requests.
-- [ ] Determinism test that runs on every build: random concurrent traffic, then facts replay and recompute, zero mismatches allowed.
-- [ ] Seeded simulation harness (TS-11) with `DETERMINISTIC` and `REAL_THREADS` modes, built on the single-step shard method, the step-by-step pipeline and the fault hooks ([08 Test plan §5](08-test-plan.md#5-the-seeded-simulation-harness-ts-11)).
+- [x] **Facts replay:** re-evaluate each record's recorded facts with its recorded rule set; compare with the recorded decision.
+- [x] **Recompute:** rebuild counters by replaying each shard's events in `shardSeq` order; compare with the facts each live decision recorded.
+- [x] Counters that weren't live: recompute in global-sequence order, marked "recomputed (not live)".
+- [x] Shard-count change: replay each boot with the shard count it had, then move the finished counters to the shards that own the keys now ([06](06-data-and-storage.md) §3.10 says why events are not re-routed).
+- [x] **Prove the problem is real:** a test that replays in *global* sequence order and shows it mismatches under concurrent load. This is the best evidence for the interview story.
+- [x] Startup recovery: load rule set and profiles → replay the last 24 hours into the shards → rebuild the idempotency cache from the last 10 minutes → only then accept requests. (`Recovery` in `prahari-core`. Loading from Postgres comes with M8, opening the port last with M9.)
+- [x] Determinism test that runs on every build: random concurrent traffic, then facts replay and recompute, zero mismatches allowed.
+- [x] Seeded simulation harness (TS-11) with `DETERMINISTIC` and `REAL_THREADS` modes, built on the single-step shard method, the step-by-step pipeline and the fault hooks ([08 Test plan §5](08-test-plan.md#5-the-seeded-simulation-harness-ts-11)).
 
 **Done when:**
-- [ ] Facts replay matches 100% of recorded decisions (FR-40, NFR-4): determinism test.
-- [ ] Recompute matches 100% of recorded counter values (FR-41, NFR-4): determinism test.
-- [ ] Global-order replay is shown to mismatch (supports [ADR-007](adr/ADR-007-per-shard-sequence.md)): test.
-- [ ] After a hard kill and restart, counters equal the pre-crash state minus at most the last commit interval (FR-44): recovery test.
-- [ ] Duplicate `requestId`s from the last 10 minutes are still recognised after restart (FR-13): recovery test.
-- [ ] Recovery of a 24-hour journal of 5 million decisions takes under 60 s (NFR-8): measured (with simulated traffic once M7 exists; re-checked in M12).
-- [ ] Recompute works after changing the shard count: test.
+- [x] Facts replay matches 100% of recorded decisions (FR-40, NFR-4): determinism test.
+- [x] Recompute matches 100% of recorded counter values (FR-41, NFR-4): determinism test.
+- [x] Global-order replay is shown to mismatch (supports [ADR-007](adr/ADR-007-per-shard-sequence.md)): test.
+- [x] After a hard kill and restart, counters equal the pre-crash state minus at most the last commit interval (FR-44): recovery test.
+- [x] Duplicate `requestId`s from the last 10 minutes are still recognised after restart (FR-13): recovery test.
+- [x] Recovery of a 24-hour journal of 5 million decisions takes under 60 s (NFR-8): measured, 14 to 16 s ([09](09-benchmark-plan.md) §7) (with simulated traffic once M7 exists; re-checked in M12).
+- [x] Recompute works after changing the shard count: test.
 
 **Demo:** run traffic, kill, restart, and show counters matching; show the determinism test reporting "N decisions replayed, 0 mismatches" next to the global-order test's mismatches.
+
+**How to run it:** `./gradlew :prahari-sim:recoveryDemo`, `:prahari-core:test --tests '*DeterminismTest'`, `:prahari-core:simulate --args="--seeds 1000"`, `:prahari-bench:recoveryBenchmark`.
+
+**Found on the way:**
+- The simulator found a real bug on its eighth seed: if a crash loses the *first* event a shard handled in that boot, replay did not notice the hole.
+- Switching a shard to the new rule set's counters during recovery looks harmless, but breaks exact replay when a counter is dropped and later comes back. It now waits for the first message, as after any publish.
+- A record can be durable although an earlier event of the same shard is not. Its counters can't be repeated exactly, so replay marks it "after a loss".
+- The first requests after a start take longer than 20 ms on a cold JVM and get the fallback. M9 should warm the engine up before it opens the port.
 
 **Size:** L
 
@@ -450,6 +458,7 @@ flowchart TD
 - [ ] Map gRPC requests to engine calls and back; error codes for invalid requests and idempotency conflicts.
 - [ ] Maximum message size 64 KB.
 - [ ] Startup order: recovery (M6) finishes before the port opens; health shows `STARTING` until then.
+- [ ] Warm-up before the port opens: on a cold JVM the first requests miss the 20 ms limit (seen in M6).
 - [ ] Simulator gRPC client mode.
 - [ ] End-to-end test: Postgres (Testcontainers) + server + simulator.
 - [ ] First end-to-end latency run at a moderate rate.

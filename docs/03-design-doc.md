@@ -240,7 +240,7 @@ Each key's state depends only on the events applied to *its* shard, in *that sha
 
 **Warm-up:** a back-test over `[from, to)` starts replaying at `from − 24h`, so every 24-hour counter is fully warm when the range begins.
 
-**Changing the shard count:** if N changes between runs, recompute still works. Each old shard's stream is internally ordered and its keys are disjoint from other shards' keys. So recompute routes each old shard's events, in order, to the new shards.
+**Changing the shard count:** if N changes between runs, recompute still works. Each old shard's stream is internally ordered and its keys are disjoint from other shards' keys. So recompute replays each run with the shard count it had, then moves the finished counters to the shards that own the keys now ([06 Data and storage](06-data-and-storage.md) §3.10 says why it does not re-route the events instead).
 
 ---
 
@@ -296,7 +296,7 @@ Full language details are in [04 Rule language spec](04-rule-language-spec.md).
 
 ## 13. Crash recovery
 
-- **V1:** on startup, before opening the decision port, recovery runs. It loads the rule set and profiles, then replays the last 24 hours of journal into the shards using **recompute** (§8), then rebuilds the idempotency cache, then opens the port. Counters only cover the last 24 hours, so 24 hours of journal is enough. Target: under 60 s for a 24-hour journal of 5 million decisions (NFR-8).
+- **V1:** on startup, before opening the decision port, recovery runs. It loads the rule set and profiles, then replays the last 24 hours of journal into the shards using **recompute** (§8), then rebuilds the idempotency cache, then opens the port. Counters only cover the last 24 hours, so 24 hours of journal is enough. Target: under 60 s for a 24-hour journal of 5 million decisions (NFR-8). **Measured (M6):** 14 to 16 s. Recovery only adds events; it does not read the counters, which would double that time.
 - **V2: snapshots.** Every 5 minutes, each shard writes its counter state to a snapshot file, labelled with its `shardSeq`. It does this between messages, as one more message type, so no locking is needed. Recovery then loads the latest snapshot per shard and replays only journal events after that `shardSeq`. The benchmark compares recovery time with and without snapshots (NFR-9). The snapshot pause per shard is measured too: it shows up as tail latency.
 
 ---

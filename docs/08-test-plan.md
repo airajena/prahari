@@ -239,6 +239,8 @@ If the list has one too few, a counter is never maintained and the rule silently
 
 ### 4.3 TS-04 Determinism (FR-40, FR-41, NFR-4)
 
+**Built as:** `DeterminismTest`, on top of `ThreadedRun` and `ReplayCheck` in `core.replay`.
+
 **What it protects:** the project's headline claim. Replay must give exactly what happened live. Read [design doc §8](03-design-doc.md#8-exact-replay-the-per-shard-sequence-trick) first; this suite tests the per-shard sequence trick.
 
 **The setup of one run:**
@@ -266,7 +268,9 @@ For a record marked as fallback, rules were never evaluated. Replay instead re-a
 | **Late shard replies:** add slow-shard faults so some decisions fall back, then run TS-04-B. | Design doc §11 says recompute stays exact because a record is written only after every accepted shard message has replied, however late. Prove it: every record has every `shardSeq`, and recompute matches. A `shardSeq = -1` can only come from a dead shard thread; recompute must *flag* such a record, never silently replay it wrong (D-5). |
 | **Partial overload:** shrink one shard's queue so some requests are rejected after other shards already accepted their messages. | The accepted messages are still applied and journaled, so recompute matches (design doc §11). A request rejected before any message was queued leaves no counter change. |
 
-**How many runs:** 200 seeds per commit (about a minute). 5,000 seeds nightly. Every failing seed is printed and can be re-run alone (§5.4).
+**Result (M6, 2026-12-27):** 200 seeds, 400,000 decisions, 2.85 million counter values: **0 mismatches** in shard order. The negative control on the same journals: **335,796 mismatches** in global order, in 197 of the 200 seeds.
+
+**How many runs:** 200 seeds per commit (about 20 seconds). `-Dprahari.determinism.seeds=N` changes it. 5,000 seeds nightly. Every failing seed is printed and can be re-run alone (§5.4).
 
 ### 4.4 TS-05 Rule-set and profile hot swap (FR-5, FR-10, FR-23, FR-34)
 
@@ -358,6 +362,8 @@ There are two kinds of crash, and they lose different things:
 | **Power loss / OS crash** | Only what was fsynced. | The faulty file layer throws away all bytes after the last fsync. A real `kill -9` can't simulate this, which is why the faulty file layer exists. |
 
 NFR-5 is written for the process crash. The power-loss test checks the same bound, since the group commit interval also limits unsynced data.
+
+**Built so far (M6):** `JournalCrashTest` kills a small test process again and again on the same journal. Each new process recovers first and then decides on the recovered counters, so replaying the whole journal afterwards proves that every recovery was right. It runs on every build with 2 kills; `-Dprahari.crash.runs=40` for more. The version below, with the real server, comes with M9.
 
 **Process crash test (nightly, tag `crash`):**
 
@@ -476,7 +482,9 @@ seed ──► random choices ──► run ──► check all invariants ─�
 | Journal stall | The journal writer stops writing for a while, so its queue fills and requests get the overload fallback. |
 | Full queue | Temporarily shrinks a shard queue. |
 | Crash point | At a random step, "power loss": unsynced journal bytes are thrown away, the engine is discarded, a new one runs recovery from the journal. |
+| Disk trouble | The disk is full, or syncs fail, for a while. The writer must keep the records and write them again. |
 | Journal truncation | Cuts the last segment at a random byte before recovery. |
+| Shard-count change | Restarts with another number of shards. |
 | Duplicate request | Re-sends an earlier `requestId`, sometimes concurrently, sometimes after a crash. |
 | Rule-set publish | Publishes a new tagged rule set (TS-05 style) mid-run. |
 | Profile reload | Swaps profiles mid-run. |
@@ -491,7 +499,7 @@ seed ──► random choices ──► run ──► check all invariants ─�
 | Each `requestId` evaluated once (except records lost to a crash's unsynced tail) | TS-06 |
 | No journaled decision lost except the unsynced tail at each crash | TS-08-A |
 | Recovered counters = reference counter | TS-08-B |
-| Every request got an answer, and in simulated time no answer is later than the deadline | TS-07 |
+| Every request got an answer. (Deadlines use the real clock, so whether an answer is on *time* is checked by TS-07 itself, not here. Here the seed decides when a time limit runs out.) | TS-07 |
 | Fallback answers follow FR-8 exactly | TS-01 |
 
 ### 5.3 Two modes: fully deterministic vs real threads
@@ -503,7 +511,7 @@ Real threads are scheduled by the operating system, which no seed can control. S
 | **`DETERMINISTIC`** | One scheduler thread drives everything. Shard loops expose a "handle one message" step, and the decision pipeline is split into steps (stamp → scatter → gather → decide). The scheduler picks, using the seed, which shard or request moves next. | **Yes, exactly.** | Logic bugs in ordering, recovery, swaps and idempotency. Every failure reproduces 100% of the time. |
 | **`REAL_THREADS`** | Same seeded inputs and fault plan, but real shard threads and real request threads. | Inputs yes, thread timing no. | Real memory-visibility and race bugs that a single-threaded scheduler can never show. A failing seed may need several re-runs to fail again. |
 
-The deterministic mode needs two small things from the core: shards must expose a single-step method, and the decision pipeline must be callable step by step. Production uses the same code, called from the normal threads. This is a design-for-testing choice, not a separate code path.
+The deterministic mode needs a few small things from the core: shards and the journal writer expose a single-step method, and the decision pipeline is callable step by step, down to "check for a repeat" and "send the message for one more shard". Production uses the same code, called from the normal threads. This is a design-for-testing choice, not a separate code path.
 
 ### 5.4 When a seed fails
 
@@ -511,14 +519,13 @@ The harness prints everything needed to repeat it:
 
 ```
 SIMULATION FAILED
-  seed:       0x5EED_2C41_9A07
-  mode:       DETERMINISTIC
-  step:       18,442 of 31,005
-  invariant:  TS-04-B recompute = live
-  detail:     key PAYEE:P1043 window 1h: live saw count=7, recompute gives 8
+  seed:   0x5EED2C419A07
+  mode:   DETERMINISTIC
+  step:   8,442
+  detail: TS-04-B recompute = live: [decision 1766003266475156 (r341): count(user, 1m, PAYMENT) was 1 live, recompute gives 0]
   last 50 events written to: build/sim-failures/0x5EED2C419A07.trace
 Re-run with:
-  ./gradlew :prahari-core:simulate --args="--seed 0x5EED2C419A07 --mode DETERMINISTIC"
+  ./gradlew :prahari-core:simulate --args="--seed 0x5EED2C419A07 --mode DETERMINISTIC --requests 1000"
 ```
 
 **The workflow for a found bug:**
@@ -529,7 +536,7 @@ Re-run with:
 4. **Keep the seed.** Add it to `prahari-core/src/test/resources/sim/regression-seeds.txt` with a one-line comment:
    ```
    # 2027-02-03  late shard reply skipped shardSeq in record (fixed in a1b2c3d)
-   0x5EED2C419A07 DETERMINISTIC
+   0x5EED2C419A07 DETERMINISTIC 1000
    ```
    A JUnit test runs every seed in this file on every commit, so the bug can never come back silently.
 5. **Also write a small, direct test** at the lowest layer that shows the bug (for example a unit test for the journal writer). Why both? If the traffic generator changes later, the same seed produces different traffic and may no longer hit the bug. The small direct test doesn't depend on the generator.
@@ -543,7 +550,11 @@ Re-run with:
 | Nightly | 1,000 seeds | `REAL_THREADS` |
 | Before a release / milestone | As many as fit in a night | Both |
 
-The nightly job prints the seed range it used, so a failure from last night can be repeated today.
+The nightly job prints the seed range it used, so a failure from last night can be repeated today. By hand: `./gradlew :prahari-core:simulate --args="--seeds 10000"`, with `--mode REAL_THREADS` for the other mode. There is no nightly job yet.
+
+**Result (M6, 2026-12-27):** the eighth random seed found a real bug (see `regression-seeds.txt`). After the fix, 3,000 `DETERMINISTIC` and 400 `REAL_THREADS` seeds of 1,000 requests each passed.
+
+**Do the tests notice a broken replay?** Nine deliberate mistakes were built in, one at a time: events applied in the wrong order, answers not restored, part of a counter lost when keys move to another shard, and so on. The existing tests caught seven. For the other two (the distinct-set size after a move, and decision IDs that ran ahead of the clock) direct tests were added: `CounterTableCopyTest` and a case in `RecoveryTest`.
 
 ---
 

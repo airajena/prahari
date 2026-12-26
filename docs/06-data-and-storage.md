@@ -713,27 +713,36 @@ flowchart LR
 How it works:
 
 1. **Split.** For each record, create one small "shard event" per shard touch: `(shardSeq, keys, amount, payer hash, checkpoint, receive time, ruleSetVersion, globalSeq)`.
-2. **Buffer.** Each shard has a buffer (a ring of 131,072 slots indexed by `shardSeq − nextExpected`, enough for 15 s at 5,000 events per second per shard) and a number `nextExpected`.
+2. **Buffer.** Each shard has a buffer (a priority queue sorted by `shardSeq`, holding at most 131,072 events: enough for 15 s at 5,000 events per second per shard) and a number `nextExpected`.
 3. **Apply in order.** Whenever the buffer holds `nextExpected`, apply it, add one to `nextExpected`, and repeat. Usually events arrive almost in order and the buffer holds only a handful.
-4. **Start.** At the start of a boot (or of a back-test range), each shard's `nextExpected` is the smallest `shardSeq` seen during the first 15 seconds (the reorder horizon) of records.
+4. **Start.** At the start of a boot, nothing is applied for the first 15 seconds (the reorder horizon) of records, because a shard's first event need not come first in the file. Then `nextExpected` is the number after the shard's last one in the boot before, or the smallest `shardSeq` seen if that is lower. (It can be lower: a restart reads only the last 24 hours, so a shard that was idle for longer starts again at 1.) Starting simply at the smallest number seen would be wrong: a crash can lose a shard's very *first* event of a boot, and that hole would go unnoticed. The simulation harness found this.
 5. **Back-test facts.** When every shard touch of a request has been applied, the request's rebuilt counter values are complete, and its candidate rules can be evaluated. Requests are independent once their facts are complete, so evaluation order doesn't matter.
 
 **When a `shardSeq` is missing (a gap):**
 
 | Trigger | Meaning | What recompute does |
 |---|---|---|
-| End of a boot's segments, and `nextExpected` is still missing | Events lost in the crash window: applied in memory, never made durable (NFR-5) | Declare those numbers lost. Apply the remaining buffered events in order. Log WARN, count in `prahari_recompute_shard_gaps_total`. |
+| End of a boot's segments, and `nextExpected` is still missing | Events lost in the crash window: applied in memory, never made durable (NFR-5) | Declare those numbers lost. Apply the remaining buffered events in order. Log WARN, count in `prahari_recompute_shard_gaps_total`. The remaining events of this shard in this boot are marked "after a gap" (see below). |
+| The first event read of a shard, in the first boot read, does not have number 1 | The journal has older parts that were not read, or that retention deleted | Normal, no warning. Counters are exact once 26 hours of events have been read. |
 | The reader has moved 15 seconds (the reorder horizon) of receive time past the oldest buffered event, and `nextExpected` still hasn't appeared | A record in the middle was lost (corruption skipped in §3.9) | Same: declare the gap, move on, log ERROR. |
 | The buffer fills (131,072 events waiting) | Same as above, with a safety limit on memory | Same. |
 | A shard touch has `shardSeq = -1` | That shard's thread died before replying; the process flushed the journal and restarted ([07 Failure modes](07-failure-modes.md) FM-SHD-1) | The event is not applied in this shard's stream. Count it in `prahari_recompute_unknown_seq_total`. This happens only around a shard death, never in normal runs. |
 
-**Why crash-window gaps don't break exactness afterwards.** After a crash, live recovery itself rebuilt the counters *without* the lost events. Each shard then continued from the highest recovered `shardSeq` + 1. So every decision after the restart saw counters without the lost events. A later recompute also lacks them. **Every post-restart decision still matches exactly.** Only decisions in the lost window itself are missing, and those were never durable.
+**Why crash-window gaps don't break exactness afterwards.** After a crash, live recovery itself rebuilt the counters *without* the lost events. Each shard then continued from the highest recovered `shardSeq` + 1. So every decision after the restart saw counters without the lost events. A later recompute also lacks them. **Every post-restart decision still matches exactly.**
+
+**One exception, inside the crash window itself.** Say shard 3 applied event 100, then event 101. The record of 101 reached the disk, but the record of 100 did not, because its decision was still waiting for another shard. Decision 101 saw counters that included 100, and recompute cannot repeat that. So after a gap, the shard's remaining events of that boot are replayed but not expected to match, and a difference is reported as "after a loss", not as a bug. This affects at most the last few milliseconds before a crash.
 
 **Gaps from corruption are different:** live counters included the event, but recompute can't. Affected keys read a little low for up to 24 hours. The determinism check reports those decisions as "after a journal gap" instead of failing silently.
 
-**Boot boundaries.** All of one boot's events are applied before the next boot's. Recompute routes each event's keys by hash into its own state, so a change in shard count between boots doesn't matter ([03 Design doc](03-design-doc.md) §8).
+**Boot boundaries.** All of one boot's events are applied before the next boot's. Each boot is replayed with the number of shards it had. If the next boot has another number, the finished counters are first moved, key by key, to the shard that now owns the key. Recovery does the same when the configured shard count changed.
 
-**Counters that were never live** are built in a second stream ordered by `globalSeq`, using the same buffer idea. Gaps in `globalSeq` are normal (for example, the sequence jumps at each boot), so this stream only reorders within the 15-second reorder horizon and never reports gaps.
+Why not simply send old events to the new shards? Because shards switch counters at a publish independently (§4.4): shard 1 may have switched at its event 500 and shard 2 at its event 800. A new shard that gets keys from both can only switch once, so a new counter would count a few events too many or too few. Moving finished counters keeps every old shard's own switching point.
+
+**The layout switch after a restart** also waits for the first message, exactly as after a publish. Switching during recovery would look harmless, but the journal can't show it: if a rule set drops a counter and the next one brings it back, a shard without messages in between never noticed, and must not notice on replay either.
+
+**Known limit.** Recovery reads 24 hours, which is enough for every count and sum. A *saturated* 24-hour distinct counter is the exception: whether it was full a day ago depends on the day before that. After a restart such a counter can be more accurate than it was before, so a recompute over several days may differ from live there. The saturated flag already marks such values as a lower bound (FR-21).
+
+**Counters that were never live** are built in a second stream ordered by `globalSeq`, using the same buffer idea. Gaps in `globalSeq` are normal (for example, the sequence jumps at each boot), so this stream only reorders within the 15-second reorder horizon and never reports gaps. The class is `NeverLiveCounters`, and reports must label its values "recomputed (not live)".
 
 ---
 
@@ -1001,7 +1010,7 @@ These fill gaps the design doc left open. Each is the smallest sensible choice. 
 3. **Times are epoch microseconds UTC (`i64`)** everywhere in files.
 4. **Every boot writes a new segment file** (`.r1`, `.r2` suffix within the same hour) and stamps a `bootId` and `shardCount` in the header. This makes torn-tail detection exact: only the last segment of a boot may have one (§3.1, §3.9).
 5. **Mid-file corruption is skipped, not fatal**: the reader resyncs to the next valid record, logs an ERROR and counts it. Affected recompute results are reported as "after a journal gap" (§3.9).
-6. **Recompute uses a per-shard reorder buffer** (131,072 slots, 15-second reorder horizon, longer than the 10 s shard-hang limit) rather than a full sort. Missing sequence numbers are declared lost and counted (§3.10).
+6. **Recompute uses a per-shard reorder buffer** (up to 131,072 events, 15-second reorder horizon, longer than the 10 s shard-hang limit) rather than a full sort. Missing sequence numbers are declared lost and counted (§3.10).
 7. **Decision ID = the global sequence number.** The sequencer starts each boot at the larger of (last journal sequence + 1) and (current time in microseconds), so IDs stay unique across restarts without extra storage.
 8. **Shard touches store the exact key hashes updated.** A record is written only after every accepted shard message has replied; `shardSeq = -1` is used only when a shard thread died (§3.5).
 9. **Key hash function is 64-bit XXH3, seed 0**, frozen as part of the file format. Shard = `Long.remainderUnsigned(hash, N)` (§3.5).
