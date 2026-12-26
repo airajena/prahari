@@ -254,7 +254,11 @@ Every log line is one JSON object, not free text. For example:
 
 **Prahari never writes a log line per decision.** At 5,000 decisions per second that would be 5,000 log lines per second. Logging is slow (string formatting, allocation, sometimes locks and disk I/O). It would wreck latency, break the allocation-free hot path (NFR-7), and fill the disk.
 
-The **journal** already records every decision with all its facts, rules and timing (FR-38), in a compact binary form, written in batches off the request path. **If you need to know what happened to one request, look it up in the journal**, not the logs. The journal inspect command (built in M5, see [13 Implementation plan](13-implementation-plan.md)) prints a decision by `requestId` or sequence number.
+The **journal** already records every decision with all its facts, rules and timing (FR-38), in a compact binary form, written in batches off the request path. **If you need to know what happened to one request, look it up in the journal**, not the logs. The journal inspect command (built in M5, see [13 Implementation plan](13-implementation-plan.md)) prints a decision by `requestId` or sequence number:
+
+```
+./gradlew :prahari-core:journalInspect --args="data/journal request <requestId>"
+```
 
 Specific rules:
 

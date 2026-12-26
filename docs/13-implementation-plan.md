@@ -66,7 +66,7 @@ On top of each milestone's own list:
 | M2 | Shards and queues | V1 | L | ☑ |
 | M3 | Rule language | V1 | L | ☑ |
 | M4 | Decision pipeline (in-process) | V1 | L | ☑ |
-| M5 | Journal | V1 | M | ☐ |
+| M5 | Journal | V1 | M | ☑ |
 | M6 | Replay, recompute and crash recovery | V1 | L | ☐ |
 | M7 | Simulator, labels and profiles | V1 | M | ☐ |
 | M8 | Postgres and admin API | V1 | L | ☐ |
@@ -311,22 +311,22 @@ flowchart TD
 **Read first:** [design §9](03-design-doc.md#9-the-journal), [06 Data and storage](06-data-and-storage.md), [ADR-005](adr/ADR-005-journal-group-commit.md), [07 Failure modes](07-failure-modes.md).
 
 **Tasks:**
-- [ ] Binary record format: length, type, payload, CRC32C (exact layout in [06](06-data-and-storage.md)).
-- [ ] Encoder and decoder for `DECISION` records (all fields listed in [design §9](03-design-doc.md#9-the-journal)).
-- [ ] Journal writer thread: bounded queue in, batch writes, fsync every 5 ms or 256 records, whichever comes first.
-- [ ] The record is written after every accepted shard message has replied, however late; `shardSeq = -1` only for a shard that died, after which the journal is flushed and the engine restarts ([design §11](03-design-doc.md#11-time-limit-fallback-and-load-shedding), [07](07-failure-modes.md) FM-SHD-1).
-- [ ] Bounded writer queue: the M4 slot reservation now reserves a real journal slot. A full queue means `FALLBACK_OVERLOAD`; a record is never silently dropped.
-- [ ] Hourly segment files and retention (delete segments older than 7 days).
-- [ ] Reader: sequential iteration, length and CRC checks; stop cleanly at a torn record at the end of the last segment; report a bad record in the middle as corruption.
-- [ ] Journal inspect command: print a decision by `requestId` or sequence number (used by the runbook in [11 Observability](11-observability.md)).
-- [ ] Crash test harness: start a process writing decisions, kill it hard (`kill -9` / `taskkill /F`), then read the journal.
-- [ ] Fault injection: truncate a segment at a random byte; flip a random bit.
+- [x] Binary record format: length, type, payload, CRC32C (exact layout in [06](06-data-and-storage.md)).
+- [x] Encoder and decoder for `DECISION` records (all fields listed in [design §9](03-design-doc.md#9-the-journal)).
+- [x] Journal writer thread: bounded queue in, batch writes, fsync every 5 ms or 256 records, whichever comes first.
+- [x] The record is written after every accepted shard message has replied, however late; `shardSeq = -1` only for a shard that died, after which the journal is flushed and the engine restarts (the restart itself comes with the server, M9) ([design §11](03-design-doc.md#11-time-limit-fallback-and-load-shedding), [07](07-failure-modes.md) FM-SHD-1).
+- [x] Bounded writer queue: the M4 slot reservation now reserves a real journal slot. A full queue means `FALLBACK_OVERLOAD`; a record is never silently dropped.
+- [x] Hourly segment files and retention (delete segments older than 7 days).
+- [x] Reader: sequential iteration, length and CRC checks; stop cleanly at a torn record at the end of the last segment; report a bad record in the middle as corruption.
+- [x] Journal inspect command: print a decision by `requestId` or sequence number (used by the runbook in [11 Observability](11-observability.md)).
+- [x] Crash test harness: start a process writing decisions, kill it hard (`kill -9` / `taskkill /F`), then read the journal.
+- [x] Fault injection: truncate a segment at a random byte; flip a random bit.
 
 **Done when:**
-- [ ] Every decision appears in the journal with all required fields (FR-38): integration test.
-- [ ] Truncated last record is skipped; mid-file damage is reported (FR-39): fault-injection tests.
-- [ ] After a hard kill, at most the last group-commit interval of decisions is missing (NFR-5): crash test, repeated many times.
-- [ ] Journal write throughput and fsync timings recorded in the benchmark plan.
+- [x] Every decision appears in the journal with all required fields (FR-38): integration test.
+- [x] Truncated last record is skipped; mid-file damage is reported (FR-39): fault-injection tests.
+- [x] After a hard kill, at most the last group-commit interval of decisions is missing (NFR-5): crash test, repeated many times.
+- [x] Journal write throughput and fsync timings recorded in the benchmark plan.
 
 **Demo:** run the in-process engine, kill it hard mid-run, then use the inspect command to show the last decisions that made it to disk.
 

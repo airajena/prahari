@@ -284,7 +284,7 @@ A rule set is the frozen bundle of rules that was live at one moment. Each publi
 | `time_limit_ms` | The decision time limit for this rule set. Default 20 ms (FR-7, FR-10). |
 | `fallback_threshold_paise` | Fallback answer is `ALLOW` at or below this amount, else `REVIEW`. Default 200,000 paise = ₹2,000 (FR-8, FR-10). |
 | `rollback_of` | If this publish was a rollback, the older version it copied. Otherwise NULL (FR-35). |
-| `feature_table` | A JSON list of feature names, in a fixed order, for example `["count(user,1h,PAYMENT)", "profile.user.max_amount_30d", ...]`. Journal records store a feature's *position* in this list instead of its name, to save space. This column lets anyone decode old journal records without recompiling. |
+| `feature_table` | A JSON list of feature names: all counters, then all profile fields, for example `["count(user, 1h, PAYMENT)", "profile.user.max_amount_30d", ...]`. Compiling the same rules again gives the same order. Journal records store a feature's *position* in this list instead of its name, to save space. This column lets anyone decode old journal records without recompiling. |
 | `language_version` | The rule-language version the rules were compiled with ([04 Rule language spec](04-rule-language-spec.md) §15). Shown as `languageVersion` in the API. |
 | `compiler_version` | Which compiler build produced it. Helps explain any difference if old rules are recompiled later. |
 | `note` | Optional publish message (the API's `comment`). |
@@ -296,7 +296,7 @@ A rule set is the frozen bundle of rules that was live at one moment. Each publi
 | Column | Meaning |
 |---|---|
 | `rule_set_version` | The rule set. |
-| `position` | The rule's index inside this rule set: 0, 1, 2… The journal stores this small number for reasons and shadow matches. |
+| `position` | The rule's index inside this rule set, with all its rules sorted by ID: 0, 1, 2… The journal stores this small number for reasons and shadow matches. |
 | `rule_version_id` | The exact rule version included. |
 | `mode` | `SHADOW` or `LIVE`: the rule's mode at publish time, which says how it runs in this rule set. |
 
@@ -487,13 +487,13 @@ We had to choose how to turn a decision record into bytes. The two real options:
 | | **Hand-written binary layout** (chosen) | **Protocol Buffers** |
 |---|---|---|
 | How it works | We write each field at a known position with `ByteBuffer.putLong(...)` and friends. | Define a `.proto` message; generated code encodes it. |
-| Speed and garbage | Writes straight into one reused buffer. No objects created. | The generated Java classes create objects for each message. |
+| Speed and garbage | Writes straight into one reused buffer. A few small objects per record, on the journal thread only. | The generated Java classes create objects for each message. |
 | Reading only some fields | Easy. The fixed part has known offsets, so a reader can check the receive time and skip the rest. | Must decode the message to find a field. |
 | Changing the format later | Manual. We follow two rules (below). | Built in. Fields can be added freely. |
 | Learning value | High. You see every byte. | Lower; the library hides it. |
-| Tools | We write a small `journal-dump` command. | `protoc --decode` works out of the box. |
+| Tools | We write a small command, `journalInspect`. | `protoc --decode` works out of the box. |
 
-**Why we chose the hand-written layout:** the journal is the most important file Prahari writes, and it is written thousands of times a second. A simple layout we fully understand is fast, creates no garbage, and is easy to explain in an interview byte by byte. Protobuf still runs the gRPC API, where its strengths matter more ([ADR-008](adr/ADR-008-grpc-for-decisions.md)).
+**Why we chose the hand-written layout:** the journal is the most important file Prahari writes, and it is written thousands of times a second. A simple layout we fully understand is fast and is easy to explain in an interview byte by byte. Protobuf still runs the gRPC API, where its strengths matter more ([ADR-008](adr/ADR-008-grpc-for-decisions.md)).
 
 **The two rules that make the format safe to change:**
 
@@ -508,7 +508,7 @@ We had to choose how to turn a decision record into bytes. The two real options:
 |---|---|---|
 | `u8`, `u16`, `u32` | 1, 2, 4 bytes | Unsigned whole numbers. |
 | `i64` | 8 bytes | Signed 64-bit number (Java `long`). |
-| `str16` | 2 + n bytes | A `u16` byte count, then n bytes of UTF-8 text. Max 256 bytes (the API rejects longer IDs). |
+| `str16` | 2 + n bytes | A `u16` byte count, then n bytes of UTF-8 text. The engine rejects texts over 256 characters (the API's limits are tighter), so every request fits in one record. |
 | Time | `i64` | Microseconds since 1970-01-01 UTC ("epoch micros"). |
 | Money | `i64` | Paise. |
 
@@ -580,9 +580,9 @@ A `DECISION` record holds everything needed to (a) explain the decision, (b) re-
 | 4 | `deviceId` | `str16` | Device. |
 | 5 | `merchantCategory` | `str16` | Empty if not given. |
 | 6 | `shardTouches` | `u8` count, then per touch: `shardId u16`, `shardSeq i64`, `keyCount u8`, then per key: `entityType u8` + `keyHash i64` | **The list of `(shardId, shardSeq)` pairs** (§8 of the design doc), plus the exact keys updated in that shard. The record is written only after **every** shard that accepted a message has replied, even if the caller already got a fallback ([03 Design doc](03-design-doc.md) §3 step 10). `shardSeq = -1` is used only when a shard thread died before replying (flag bit 2 is then set). For an overload fallback, only shards that actually accepted the message are listed. |
-| 7 | `facts` | `u16` count, then per fact: `featureId u16`, `valueType u8`, value | Every feature the rules used, except plain request fields (those are already above). `featureId` is the position in the rule set's `feature_table`. |
-| 8 | `reasons` | `u8` count, then `rulePosition u16` each | Live rules that matched (FR-2). Position = index in `rule_set_rules`. |
-| 9 | `shadowMatches` | `u8` count, then `rulePosition u16` each | Shadow rules that matched (FR-6). |
+| 7 | `facts` | `u16` count, then per fact: `featureId u16`, `valueType u8`, value | Every counter and profile field that rules at this checkpoint read. Request fields are already above. Empty for a fallback, because no rule ran. `featureId` is the position in the rule set's `feature_table`. |
+| 8 | `reasons` | `u16` count, then `rulePosition u16` each | Live rules that matched (FR-2). Position = index in `rule_set_rules`. |
+| 9 | `shadowMatches` | `u16` count, then `rulePosition u16` each | Shadow rules that matched (FR-6). |
 | 10 | `clientTimeMicros` | `i64` | The caller's `client_time`, or `0` if not sent. Debugging only; never used for counters. |
 | 11 | `metadata` | `u8` count, then per entry: key `str16` + value `str16` | The caller's free-form tags (at most 16). Journaled but never visible to rules ([05 API spec](05-api-spec.md) §2.1). |
 | — | (future fields) | | Added here, at the end, only. |
@@ -641,8 +641,8 @@ Notes:
 
 ### 3.8 Retention
 
-- A sweeper runs every hour. It deletes segments whose hour ended more than **7 days** ago (`prahari.journal.retention`).
-- A segment being read by a running back-test is skipped until the job finishes (each open reader holds a reference count on its files).
+- The journal writer sweeps each time it starts a new file, so about once an hour. It deletes segments whose hour ended more than **7 days** ago (`prahari.journal.retention`).
+- A segment being read by a running back-test is skipped until the job finishes (each open reader holds a reference count on its files). Built with back-tests in M11.
 - **Low-disk emergency mode:** if free disk space drops below a threshold (default 10% or 5 GB, whichever is larger), the sweeper deletes the oldest segments early, but **never anything from the last 48 hours**. Recovery needs 24 hours; the extra 24 hours are a safety margin. This trades back-test history for keeping the journal alive. See [07 Failure modes](07-failure-modes.md).
 - If a back-test's warm-up start (`from − 24h`) is older than the oldest remaining segment, the job still runs, and its result carries a `COUNTERS_NOT_WARM` warning ([05 API spec](05-api-spec.md) B1).
 - **A full disk never blocks decisions and never silently drops records.** If writes fail, the writer keeps retrying, its bounded queue fills, and new requests get `FALLBACK_OVERLOAD` before any counter is touched ([03 Design doc](03-design-doc.md) §11, [07 Failure modes](07-failure-modes.md) FM-JRN-1).
@@ -686,6 +686,8 @@ for each segment, in name order:
 | Unknown `payloadVersion` or `formatVersion` | Stop with a clear error (this build is too old for this file) | none: startup fails |
 
 The forward scan checks a CRC at many positions, but it runs only when something is already wrong, so its cost doesn't matter. The chance of random bytes passing a 32-bit CRC, a length check *and* a type check is about one in billions per position.
+
+**After a power cut, a torn end can look like corruption.** The operating system may have saved a later part of the last batch but not an earlier part. The reader then finds a valid record after a bad one and reports corruption. Nothing durable was lost, but the report can't know that, so check whether the machine lost power first. Killing the process can't cause this.
 
 After corruption, recompute can't be exact for the affected shards. The skipped records show up as gaps in shard sequence numbers (next section), and those gaps are reported.
 
