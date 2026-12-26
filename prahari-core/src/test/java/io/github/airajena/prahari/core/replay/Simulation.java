@@ -1,0 +1,735 @@
+package io.github.airajena.prahari.core.replay;
+
+import io.github.airajena.prahari.core.Checkpoint;
+import io.github.airajena.prahari.core.FaultHooks;
+import io.github.airajena.prahari.core.counter.CounterKind;
+import io.github.airajena.prahari.core.counter.CounterSpec;
+import io.github.airajena.prahari.core.counter.EntityType;
+import io.github.airajena.prahari.core.counter.KeyHashing;
+import io.github.airajena.prahari.core.counter.Window;
+import io.github.airajena.prahari.core.decision.Decision;
+import io.github.airajena.prahari.core.decision.DecisionAction;
+import io.github.airajena.prahari.core.decision.DecisionEngine;
+import io.github.airajena.prahari.core.decision.DecisionRequest;
+import io.github.airajena.prahari.core.decision.EngineConfig;
+import io.github.airajena.prahari.core.decision.Fallback;
+import io.github.airajena.prahari.core.decision.PendingDecision;
+import io.github.airajena.prahari.core.decision.ReceiveClock;
+import io.github.airajena.prahari.core.decision.ShardTouch;
+import io.github.airajena.prahari.core.journal.JournalReader;
+import io.github.airajena.prahari.core.journal.JournaledDecision;
+import io.github.airajena.prahari.core.journal.TestJournal;
+import io.github.airajena.prahari.core.profile.ProfileSet;
+import io.github.airajena.prahari.core.queue.QueueType;
+import io.github.airajena.prahari.core.rule.RuleSet;
+import io.github.airajena.prahari.core.shard.CounterLayout;
+import io.github.airajena.prahari.core.shard.ShardGroup;
+import io.github.airajena.prahari.core.shard.ShardRequest;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Deque;
+import java.util.EnumSet;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Random;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicLong;
+
+/**
+ * One seeded run of the whole engine on a single thread, with faults, checked against every invariant of
+ * 08 §5.2 (TS-11, mode {@code DETERMINISTIC}).
+ *
+ * <p>The seed picks everything: traffic, rules, faults, and at every step which request, shard or journal
+ * writer moves next. Threads and the wall clock play no part, so the same seed always gives exactly the
+ * same run. The code being moved is the production code, not a model of it.
+ */
+final class Simulation {
+
+    enum Fault {
+        SLOW_SHARD,
+        SHARD_DEATH,
+        JOURNAL_STALL,
+        DISK_TROUBLE,
+        FULL_QUEUE,
+        POWER_LOSS,
+        TRUNCATION,
+        DUPLICATE_REQUEST,
+        RULE_PUBLISH,
+        PROFILE_RELOAD,
+        SHARD_COUNT_CHANGE
+    }
+
+    /** What happened in a run. {@code fingerprint} is equal for two runs that did the same steps. */
+    record Stats(
+            long steps,
+            long evaluated,
+            long repeats,
+            long fallbacks,
+            long restarts,
+            long crashes,
+            long lostRecords,
+            long counterValues,
+            long gaps,
+            long fingerprint) {}
+
+    private static final long TEN_MINUTES = 600_000_000L;
+    private static final int MAX_ACTIVE = 24;
+    private static final int TRACE_EVENTS = 50;
+
+    private enum Step {
+        RESERVE,
+        SEND,
+        GATHER,
+        DECIDE,
+        RECORD
+    }
+
+    private static final class Active {
+        final DecisionRequest request;
+        final PendingDecision pending;
+        final CompletableFuture<Decision> answer;
+        final long ruleSetVersion;
+        final long profileVersion;
+        boolean reserved;
+        Step next = Step.RESERVE;
+
+        Active(DecisionRequest request, DecisionEngine.Admission admission, long ruleSetVersion, long profileVersion) {
+            this.request = request;
+            this.pending = admission.pending();
+            this.answer = admission.answer();
+            this.ruleSetVersion = ruleSetVersion;
+            this.profileVersion = profileVersion;
+        }
+    }
+
+    private record Known(DecisionRequest request, CompletableFuture<Decision> answer, long micros) {}
+
+    private final long seed;
+    private final int requests;
+    private final Set<Fault> faults;
+    private final Path dir;
+    private final Random random;
+    private final List<RuleSet> versions;
+    private final RuleSetHistory history;
+
+    // the simulated world
+    private final AtomicLong clock;
+    private long nanos = 1;
+    private DecisionEngine engine;
+    private TestJournal journal;
+    private int shardCount;
+    private RuleSet rules;
+    private ProfileSet profiles = SimRules.profiles(1);
+    private final List<Active> active = new ArrayList<>();
+    private int slowShard = -1;
+    private long slowUntil;
+    private long stalledUntil;
+    private boolean diskTrouble;
+    private int doomedShard = -1;
+
+    // what the checks expect
+    private final Map<String, Known> known = new HashMap<>();
+    private final List<String> knownIds = new ArrayList<>();
+    private final List<Long> published = new ArrayList<>();
+    private final Set<Long> journaledBefore = new HashSet<>();
+    private final Map<Long, Decision> decided = new HashMap<>();
+
+    // the story so far
+    private final Deque<String> trace = new ArrayDeque<>();
+    private long fingerprint = 1_125_899_906_842_597L;
+    private long step;
+    private int admitted;
+    private long evaluated;
+    private long repeats;
+    private long fallbacks;
+    private long restarts;
+    private long crashes;
+    private long lostRecords;
+    private ReplayCheck.Report lastCheck;
+
+    Simulation(long seed, int requests, Set<Fault> faults, Path dir) {
+        this.seed = seed;
+        this.requests = requests;
+        this.faults = faults;
+        this.dir = dir;
+        this.random = new Random(seed);
+        this.versions = SimRules.versions(random);
+        this.history = new RuleSetHistory(versions);
+        this.rules = versions.getFirst();
+        this.shardCount = 1 + random.nextInt(8);
+        this.clock = new AtomicLong(1_766_000_000_000_000L + random.nextInt(2_000_000_000));
+    }
+
+    static Stats run(long seed, int requests, Set<Fault> faults, Path dir) {
+        Simulation simulation = new Simulation(seed, requests, faults, dir);
+        try {
+            return simulation.run();
+        } catch (Throwable t) {
+            throw simulation.failure(t);
+        }
+    }
+
+    private AssertionError failure(Throwable cause) {
+        Path file = Path.of("build", "sim-failures", "0x%X.trace".formatted(seed));
+        try {
+            Files.createDirectories(file.getParent());
+            Files.write(file, trace);
+        } catch (IOException e) {
+            cause.addSuppressed(e);
+        }
+        return new AssertionError(
+                """
+                SIMULATION FAILED
+                  seed:   0x%X
+                  mode:   DETERMINISTIC
+                  step:   %,d
+                  detail: %s
+                  last %d events written to: %s
+                Re-run with:
+                  ./gradlew :prahari-core:simulate --args="--seed 0x%X --mode DETERMINISTIC --requests %d"
+                """.formatted(seed, step, cause.getMessage(), trace.size(), file.toAbsolutePath(), seed, requests),
+                cause);
+    }
+
+    private void log(String event) {
+        String line = step + ": " + event;
+        fingerprint = fingerprint * 31 + line.hashCode();
+        trace.addLast(line);
+        if (trace.size() > TRACE_EVENTS) {
+            trace.removeFirst();
+        }
+    }
+
+    // ---- the run ----
+
+    private Stats run() throws IOException {
+        boot(Recovery.run(dir, history));
+        while (admitted < requests || !active.isEmpty()) {
+            step++;
+            clock.addAndGet(random.nextInt(200));
+            nanos += random.nextInt(200_000);
+            int choice = random.nextInt(1_000);
+            if (choice < 150) {
+                admitOne();
+            } else if (choice < 550) {
+                moveOne();
+            } else if (choice < 850) {
+                stepShard(random.nextInt(shardCount));
+            } else if (choice < 990) {
+                stepJournal();
+            } else if (choice < 996) {
+                injectFault();
+            } else if (choice < 997) {
+                quiet();
+                long jump = random.nextInt(4) == 0 ? random.nextLong(3 * 3_600_000_000L) : random.nextLong(90_000_000);
+                clock.addAndGet(jump);
+                log("time jumps by " + jump + " µs");
+            }
+        }
+        quiet();
+        shutDown();
+        check();
+        return new Stats(
+                step,
+                evaluated,
+                repeats,
+                fallbacks,
+                restarts,
+                crashes,
+                lostRecords,
+                lastCheck.counterValues(),
+                lastCheck.gaps().size(),
+                fingerprint);
+    }
+
+    private boolean has(Fault fault) {
+        return faults.contains(fault);
+    }
+
+    private void boot(Recovery recovery) throws IOException {
+        int shardQueue = has(Fault.FULL_QUEUE) && random.nextInt(4) == 0 ? 2 << random.nextInt(3) : 1_024;
+        int journalQueue = has(Fault.FULL_QUEUE) && random.nextInt(4) == 0 ? 8 << random.nextInt(3) : 1_024;
+        FaultHooks hooks = new FaultHooks() {
+            @Override
+            public void beforeShardApply(int shardId) {
+                if (shardId == doomedShard) {
+                    throw new StackOverflowError("injected shard death");
+                }
+            }
+        };
+        doomedShard = -1;
+        slowUntil = 0;
+        stalledUntil = 0;
+        diskTrouble = false;
+        ReceiveClock receiveClock = clock::get;
+        engine = recovery.engine(
+                new EngineConfig(shardCount, QueueType.DEFAULT, shardQueue, journalQueue),
+                rules,
+                profiles,
+                hooks,
+                newest -> {
+                    clock.set(Math.max(clock.get(), newest + 1));
+                    return receiveClock;
+                });
+        journal = new TestJournal(engine.journal(), dir, shardCount, clock.get(), () -> nanos);
+        published.clear();
+        log("boot with " + shardCount + " shards, queues " + shardQueue + "/" + journalQueue + ", rules v"
+                + rules.version() + ", " + recovery.report().decisions() + " decisions recovered");
+    }
+
+    private void admitOne() {
+        if (active.size() >= MAX_ACTIVE || admitted >= requests) {
+            return;
+        }
+        if (has(Fault.DUPLICATE_REQUEST) && !knownIds.isEmpty() && random.nextInt(8) == 0) {
+            repeatOne();
+            return;
+        }
+        DecisionRequest request = randomRequest("r" + admitted, random);
+        admitted++;
+        admit(request);
+    }
+
+    static DecisionRequest randomRequest(String id, Random random) {
+        String user = "U" + random.nextInt(SimRules.USERS);
+        String device = random.nextInt(5) == 0 ? "D-SHARED" : "D-" + user;
+        String payee = "P" + random.nextInt(SimRules.PAYEES);
+        boolean addPayee = random.nextInt(8) == 0;
+        long paise = addPayee ? 0 : random.nextInt(4) == 0 ? 100 * random.nextInt(11) : random.nextInt(3_000_000);
+        return new DecisionRequest(
+                id,
+                addPayee ? Checkpoint.ADD_PAYEE : Checkpoint.PAYMENT,
+                user,
+                device,
+                payee,
+                paise,
+                random.nextInt(3) == 0 ? "WALLET" : "P2P",
+                random.nextInt(10) == 0,
+                random.nextInt(6) == 0);
+    }
+
+    private void admit(DecisionRequest request) {
+        DecisionEngine.Admission admission = engine.admit(request);
+        expect(!admission.isRepeat(), "TS-06", request.requestId() + " is new, but was treated as a repeat");
+        evaluated++;
+        active.add(new Active(request, admission, rules.version(), profiles.version()));
+        known.put(request.requestId(), new Known(request, admission.answer(), clock.get()));
+        knownIds.add(request.requestId());
+        log("admit " + request.requestId() + " " + request.checkpoint() + " " + request.userId() + "->"
+                + request.payeeId());
+    }
+
+    /** Sends an ID again: maybe while the first is still running, maybe after a restart. */
+    private void repeatOne() {
+        String id = knownIds.get(random.nextInt(knownIds.size()));
+        Known first = known.get(id);
+        long age = clock.get() - first.micros();
+        if (Math.abs(age - TEN_MINUTES) < 1_000_000) {
+            return; // too close to the edge to say which answer is right
+        }
+        if (age > TEN_MINUTES) {
+            known.remove(id);
+            knownIds.remove(id);
+            admit(first.request());
+            return;
+        }
+        DecisionEngine.Admission again = engine.admit(first.request());
+        expect(again.isRepeat(), "TS-06", id + " was sent " + age + " µs ago, but was evaluated again");
+        repeats++;
+        log("repeat " + id);
+        if (first.answer().isDone()) {
+            expect(
+                    first.answer().join().equals(again.answer().join()),
+                    "TS-06",
+                    "the repeat of " + id + " got " + again.answer().join() + " instead of "
+                            + first.answer().join());
+        } else {
+            expect(first.answer() == again.answer(), "TS-06", "the repeat of " + id + " waits for something else");
+        }
+    }
+
+    private void moveOne() {
+        if (!active.isEmpty()) {
+            move(active.get(random.nextInt(active.size())), has(Fault.SLOW_SHARD) && random.nextInt(150) == 0);
+        }
+    }
+
+    /** Moves a request by one step, if it can move. {@code timeUp}: its deadline passes now. */
+    private void move(Active a, boolean timeUp) {
+        PendingDecision p = a.pending;
+        String id = a.request.requestId();
+        switch (a.next) {
+            case RESERVE -> {
+                a.reserved = p.reserve();
+                log("reserve " + id + " " + a.reserved);
+                a.next = a.reserved ? Step.SEND : Step.DECIDE;
+            }
+            case SEND -> {
+                boolean sent = p.sendNext();
+                log("send " + id + " " + sent);
+                a.next = !sent ? Step.DECIDE : p.allSent() ? Step.GATHER : Step.SEND;
+            }
+            case GATHER -> {
+                if (p.repliesArrived() || timeUp) {
+                    log("gather " + id + " " + p.gather(System.nanoTime()));
+                    a.next = Step.DECIDE;
+                }
+            }
+            case DECIDE -> {
+                Decision decision = p.decide();
+                a.answer.complete(decision);
+                log("decide " + id + " " + decision);
+                checkDecision(a, decision);
+                a.next = Step.RECORD;
+            }
+            case RECORD -> {
+                if (p.repliesArrived()) {
+                    p.record();
+                    if (a.reserved) {
+                        published.add(a.answer.join().decisionId());
+                    }
+                    log("record " + id);
+                    active.remove(a);
+                }
+            }
+        }
+    }
+
+    private void checkDecision(Active a, Decision d) {
+        String id = a.request.requestId();
+        decided.put(d.decisionId(), d);
+        expect(
+                d.ruleSetVersion() == a.ruleSetVersion && d.profileVersion() == a.profileVersion,
+                "TS-05-A",
+                id + " used other versions than were current when it arrived: " + d);
+        expect(
+                !d.reasons().contains(SimRules.MIXED_PROFILES),
+                "TS-05-A",
+                id + " read its two profiles from different versions");
+        if (d.fallback() != Fallback.NONE) {
+            fallbacks++;
+            checkFallback(a.request, d);
+        }
+    }
+
+    static void checkFallback(DecisionRequest request, Decision d) {
+        boolean small = request.checkpoint() == Checkpoint.ADD_PAYEE || request.amountPaise() <= 200_000;
+        expect(
+                d.action() == (small ? DecisionAction.ALLOW : DecisionAction.REVIEW)
+                        && d.reasons().equals(List.of(d.fallback().name())),
+                "TS-01",
+                request.requestId() + " got a wrong fallback: " + d);
+    }
+
+    private void stepShard(int shard) {
+        if (shard == slowShard && step < slowUntil) {
+            return;
+        }
+        if (engine.shards().shard(shard).step()) {
+            log("shard " + shard + " answers");
+        }
+    }
+
+    private void stepJournal() {
+        if (step >= stalledUntil) {
+            for (int i = random.nextInt(8); i >= 0; i--) {
+                journal.step();
+            }
+        }
+    }
+
+    // ---- faults ----
+
+    private void injectFault() throws IOException {
+        if (faults.isEmpty()) {
+            return;
+        }
+        List<Fault> possible = List.copyOf(EnumSet.copyOf(faults)); // in a fixed order
+        Fault fault = possible.get(random.nextInt(possible.size()));
+        switch (fault) {
+            case SLOW_SHARD -> {
+                slowShard = random.nextInt(shardCount);
+                slowUntil = step + random.nextInt(500);
+                log("shard " + slowShard + " is slow until step " + slowUntil);
+            }
+            case JOURNAL_STALL -> {
+                stalledUntil = step + random.nextInt(500);
+                log("journal stalls until step " + stalledUntil);
+            }
+            case DISK_TROUBLE -> {
+                diskTrouble = !diskTrouble;
+                boolean full = random.nextBoolean();
+                journal.diskFull(diskTrouble && full);
+                journal.syncFails(diskTrouble && !full);
+                nanos += 1_000_000_000L; // let the writer's retry pause pass
+                log("disk trouble: " + diskTrouble + ", full: " + full);
+            }
+            case RULE_PUBLISH -> {
+                if (rules.version() < versions.size()) {
+                    rules = versions.get((int) rules.version());
+                    engine.publish(rules);
+                    log("publish rules v" + rules.version());
+                }
+            }
+            case PROFILE_RELOAD -> {
+                profiles = SimRules.profiles(profiles.version() + 1);
+                engine.publish(profiles);
+                log("publish profiles v" + profiles.version());
+            }
+            case SHARD_DEATH -> {
+                if (random.nextInt(4) == 0) {
+                    killShard();
+                }
+            }
+            case POWER_LOSS -> {
+                if (random.nextInt(4) == 0) {
+                    cutPower();
+                }
+            }
+            case SHARD_COUNT_CHANGE -> {
+                if (random.nextInt(4) == 0) {
+                    quiet();
+                    shutDown();
+                    restart("restart");
+                }
+            }
+            case FULL_QUEUE, TRUNCATION, DUPLICATE_REQUEST -> {} // part of other steps
+        }
+    }
+
+    /** FM-SHD-1: the shard dies, waiting requests fall back, the journal is flushed, the process restarts. */
+    private void killShard() throws IOException {
+        doomedShard = random.nextInt(shardCount);
+        log("shard " + doomedShard + " will die");
+        for (int i = random.nextInt(60); i > 0; i--) {
+            step++;
+            admitOne();
+            moveOne();
+            stepShard(random.nextInt(shardCount));
+        }
+        quiet();
+        shutDown();
+        restart("restart after shard death");
+    }
+
+    private void cutPower() throws IOException {
+        long durable = journal.durable();
+        journal.cutPower();
+        crashes++;
+        active.clear();
+        boolean truncated = has(Fault.TRUNCATION) && random.nextInt(3) == 0;
+        if (truncated) {
+            TestJournal.truncateNewestFile(dir, random);
+        }
+        log("power loss" + (truncated ? ", and the newest file is cut" : ""));
+
+        // TS-08-A: exactly the synced records are there. After a truncation, some of the last may be gone too.
+        List<Long> kept = new ArrayList<>();
+        new JournalReader(dir).read(new JournalReader.Visitor() {
+            @Override
+            public void decision(JournaledDecision d) {
+                if (!journaledBefore.contains(d.sequence())) {
+                    kept.add(d.sequence());
+                }
+            }
+        });
+        expect(
+                kept.size() <= durable && (truncated || kept.size() == durable),
+                "TS-08-A",
+                durable + " records were durable, but the journal has " + kept.size());
+        expect(
+                kept.equals(published.subList(0, kept.size())),
+                "TS-08-A",
+                "the journal has other records than the first " + kept.size() + " handed over");
+        lostRecords += published.size() - kept.size();
+        restart("restart after power loss");
+    }
+
+    /** Lets everything that is under way finish. */
+    private void quiet() {
+        slowUntil = 0;
+        stalledUntil = 0;
+        diskTrouble = false;
+        journal.diskFull(false);
+        journal.syncFails(false);
+        nanos += 1_000_000_000L;
+        while (!active.isEmpty()) {
+            for (Active a : List.copyOf(active)) {
+                move(a, false);
+            }
+            for (int i = 0; i < shardCount; i++) {
+                stepShard(i);
+            }
+            journal.step();
+        }
+        for (int i = 0; engine.journal().unfinished() > 0; i++) {
+            expect(i < 1_000_000, "TS-07", "the journal does not get empty");
+            journal.step();
+        }
+        log("quiet");
+    }
+
+    private void shutDown() throws IOException {
+        engine.close();
+        journal.close();
+        expect(
+                journal.durable() == published.size(),
+                "TS-08-A",
+                published.size() + " records handed over, " + journal.durable() + " durable after a clean stop");
+    }
+
+    private void restart(String why) throws IOException {
+        restarts++;
+        check();
+        if (has(Fault.SHARD_COUNT_CHANGE) && random.nextBoolean()) {
+            shardCount = 1 + random.nextInt(8);
+        }
+        log(why);
+        checkRecoveredCounters();
+        // An answer that is not in the journal is forgotten: its request may be decided again.
+        knownIds.removeIf(id -> {
+            CompletableFuture<Decision> answer = known.get(id).answer();
+            return !answer.isDone() || !journaledBefore.contains(answer.join().decisionId());
+        });
+        known.keySet().retainAll(new HashSet<>(knownIds));
+        boot(Recovery.run(dir, history));
+    }
+
+    // ---- checks on the journal ----
+
+    private void check() throws IOException {
+        lastCheck = ReplayCheck.run(dir, history);
+        expect(
+                lastCheck.decisionMismatches() == 0,
+                "TS-04-A facts replay = live",
+                lastCheck.details().toString());
+        expect(
+                lastCheck.counterMismatches() == 0,
+                "TS-04-B recompute = live",
+                lastCheck.details().toString());
+        expect(
+                lastCheck.gaps().stream().allMatch(g -> g.cause() != CounterReplay.GapCause.DAMAGE),
+                "TS-04-B",
+                "gaps that no crash explains: " + lastCheck.gaps());
+        expect(crashes > 0 || lastCheck.gaps().isEmpty(), "TS-04-B", "gaps without a crash: " + lastCheck.gaps());
+        expect(
+                lastCheck.damage().stream().allMatch(d -> d.kind() == JournalReader.Damage.Kind.TORN_TAIL),
+                "TS-08",
+                "corruption: " + lastCheck.damage());
+
+        journaledBefore.clear();
+        Map<String, Long> lastEvaluation = new HashMap<>();
+        new JournalReader(dir).read(new JournalReader.Visitor() {
+            @Override
+            public void decision(JournaledDecision d) {
+                journaledBefore.add(d.sequence());
+                String id = d.request().requestId();
+                Long before = lastEvaluation.put(id, d.receiveMicros());
+                expect(
+                        before == null || d.receiveMicros() - before > TEN_MINUTES,
+                        "TS-06",
+                        id + " was evaluated twice within ten minutes");
+                Decision live = decided.get(d.sequence());
+                expect(
+                        live.action() == d.action() && live.fallback() == d.fallback(),
+                        "TS-08-A",
+                        id + " got " + live + ", but the journal says " + d.action());
+            }
+        });
+    }
+
+    /**
+     * TS-08-B: reads every counter of a recovered engine and compares it with a plain count over the
+     * journal's events. That count shares no code with the counters, only the rule which buckets are in a
+     * window. It covers the counters that all rule sets keep.
+     */
+    private void checkRecoveredCounters() throws IOException {
+        List<JournaledDecision> events = new ArrayList<>();
+        new JournalReader(dir).read(events::add);
+        CounterReplay replay = new CounterReplay(history, CounterReplay.Listener.NONE);
+        new JournalReader(dir).readLastDay(new JournalReader.Visitor() {
+            @Override
+            public void segment(String file, long bootId, int shards) {
+                replay.segment(file, bootId, shards);
+            }
+
+            @Override
+            public void decision(JournaledDecision d) {
+                replay.decision(d);
+            }
+        });
+        replay.finish();
+        if (events.isEmpty()) {
+            return;
+        }
+        ShardGroup shards = new ShardGroup(shardCount, new CounterLayout(List.of()), QueueType.DEFAULT, 2);
+        shards.takeOver(replay.shards());
+        long now = clock.get();
+        CounterLayout layout = new CounterLayout(SimRules.alwaysKept());
+        ShardRequest probe = new ShardRequest(0, layout);
+        for (EntityType entity : EntityType.values()) {
+            List<CounterSpec> specs = layout.specsFor(entity);
+            for (String user : names("U", entity == EntityType.PAYEE ? 1 : SimRules.USERS)) {
+                for (String payee :
+                        names("P", entity == EntityType.USER || entity == EntityType.DEVICE ? 1 : SimRules.PAYEES)) {
+                    long key = switch (entity) {
+                        case USER -> KeyHashing.user(user);
+                        case DEVICE -> KeyHashing.device("D-" + user);
+                        case PAYEE -> KeyHashing.payee(payee);
+                        case PAIR -> KeyHashing.pair(user, payee);
+                    };
+                    probe.event(now, Checkpoint.PAYMENT, 0, 0).addKey(entity, key);
+                    shards.shard(shards.shardOf(key)).replay(probe, 1);
+                    for (int i = 0; i < specs.size(); i++) {
+                        long expected = count(specs.get(i), entity, key, now, events);
+                        expect(
+                                probe.value(0, i) == expected,
+                                "TS-08-B",
+                                specs.get(i) + " of " + user + "/" + payee + " is " + probe.value(0, i)
+                                        + " after recovery, but the journal has " + expected);
+                    }
+                }
+            }
+        }
+    }
+
+    private static List<String> names(String prefix, int count) {
+        List<String> out = new ArrayList<>();
+        for (int i = 0; i < count; i++) {
+            out.add(prefix + i);
+        }
+        return out;
+    }
+
+    private static long count(CounterSpec spec, EntityType entity, long key, long now, List<JournaledDecision> events) {
+        long count = 0;
+        long sum = 0;
+        Set<String> payers = new HashSet<>();
+        long oldest = spec.window().bucketOf(now) - Window.BUCKETS + 1;
+        for (JournaledDecision d : events) {
+            boolean counted = d.shardTouches().stream()
+                    .anyMatch(t -> t.shardSeq() != ShardTouch.UNKNOWN_SEQ
+                            && t.keys().contains(new ShardTouch.Key(entity, key)));
+            if (counted
+                    && d.request().checkpoint() == spec.checkpoint()
+                    && spec.window().bucketOf(d.receiveMicros()) >= oldest) {
+                count++;
+                sum += d.request().amountPaise();
+                payers.add(d.request().userId());
+            }
+        }
+        return spec.kind() == CounterKind.COUNT ? count : spec.kind() == CounterKind.SUM ? sum : payers.size();
+    }
+
+    private static void expect(boolean ok, String invariant, String detail) {
+        if (!ok) {
+            throw new AssertionError(invariant + ": " + detail);
+        }
+    }
+}

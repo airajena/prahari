@@ -2,6 +2,9 @@ package io.github.airajena.prahari.core.journal;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import io.github.airajena.prahari.core.replay.CounterReplay;
+import io.github.airajena.prahari.core.replay.ReplayCheck;
+import io.github.airajena.prahari.core.replay.RuleSetHistory;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.nio.file.Path;
@@ -57,6 +60,11 @@ class JournalCrashTest {
                     worst = Math.max(worst, killedAt - a.micros());
                 }
             }
+            // Every run started from the counters it recovered, so if its decisions replay exactly, those
+            // counters were what the run before had made durable (FR-44).
+            ReplayCheck.Report replay = ReplayCheck.run(dir, RuleSetHistory.of(CrashChild.RULES));
+            assertThat(replay.matches()).as(replay.toString()).isTrue();
+            assertThat(replay.gaps()).noneMatch(g -> g.cause() == CounterReplay.GapCause.DAMAGE);
             answered += answers.size();
             losses.add(worst);
             assertThat(worst).as("oldest lost answer, µs before the kill").isLessThan(ALLOWED_LOSS_MICROS);

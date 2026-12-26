@@ -1,0 +1,6 @@
+# Seeds that once found a bug. SimulationTest runs all of them on every build.
+# <seed> <mode> <requests>
+#
+# 2026-12-27  recompute missed that a crash had lost the first event of a shard in that boot, because it
+#             started at the lowest shardSeq it found instead of the one after the last boot's
+0x5E7ACE9EE8AF DETERMINISTIC 1000

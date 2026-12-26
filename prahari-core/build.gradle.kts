@@ -47,6 +47,24 @@ tasks.test {
     }
 }
 
+// Seeded runs, small enough for every build. Nightly: -Dprahari.determinism.seeds=5000 -Dprahari.sim.seeds=10000.
+tasks.test {
+    for (name in listOf("prahari.determinism.seeds", "prahari.sim.seeds")) {
+        providers.systemProperty(name).orNull?.let {
+            systemProperty(name, it)
+            outputs.upToDateWhen { false }
+        }
+    }
+}
+
+tasks.register<JavaExec>("simulate") {
+    group = "verification"
+    description = "Runs simulation seeds: --args=\"--seed 0x... --mode DETERMINISTIC|REAL_THREADS --seeds <count>\""
+    classpath = sourceSets["test"].runtimeClasspath
+    mainClass = "io.github.airajena.prahari.core.replay.Simulate"
+    javaLauncher = javaToolchains.launcherFor(java.toolchain)
+}
+
 // Rule golden files: ./gradlew :prahari-core:test -PupdateGolden rewrites the .expected files.
 tasks.test {
     if (providers.gradleProperty("updateGolden").isPresent) {

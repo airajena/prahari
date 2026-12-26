@@ -19,16 +19,11 @@ import io.github.airajena.prahari.core.queue.QueueType;
 import io.github.airajena.prahari.core.rule.RuleAction;
 import io.github.airajena.prahari.core.rule.RuleSet;
 import java.io.IOException;
-import java.nio.ByteBuffer;
-import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardOpenOption;
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Random;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.LongStream;
@@ -50,59 +45,6 @@ class JournalWriterTest {
     private final List<IOException> failures = new ArrayList<>();
     private long nanos = 1_000;
     private JournalWriter writer;
-
-    /** Real files, plus faults and a memory of what was synced. */
-    private static final class FakeDisk implements JournalFile.Factory {
-        boolean full;
-        boolean syncFails;
-        final Map<Path, Long> synced = new HashMap<>();
-
-        @Override
-        public JournalFile create(Path path) throws IOException {
-            if (full) {
-                throw new IOException("disk full");
-            }
-            JournalFile real = JournalFile.onDisk(path);
-            synced.put(path, 0L);
-            return new JournalFile() {
-                @Override
-                public void write(ByteBuffer bytes) throws IOException {
-                    if (full) {
-                        real.write(bytes.limit(bytes.position() + bytes.remaining() / 2)); // half of it fits
-                        throw new IOException("disk full");
-                    }
-                    real.write(bytes);
-                }
-
-                @Override
-                public void force() throws IOException {
-                    if (syncFails) {
-                        throw new IOException("sync failed");
-                    }
-                    synced.put(path, Files.size(path));
-                }
-
-                @Override
-                public void truncate(long size) throws IOException {
-                    real.truncate(size);
-                }
-
-                @Override
-                public void close() throws IOException {
-                    real.close();
-                }
-            };
-        }
-
-        /** Throws away everything that was not synced. */
-        void cutPower() throws IOException {
-            for (Map.Entry<Path, Long> file : synced.entrySet()) {
-                try (FileChannel channel = FileChannel.open(file.getKey(), StandardOpenOption.WRITE)) {
-                    channel.truncate(file.getValue());
-                }
-            }
-        }
-    }
 
     @BeforeEach
     void open() throws IOException {

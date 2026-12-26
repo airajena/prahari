@@ -51,6 +51,8 @@ subprojects {
         useJUnitPlatform {
             includeEngines("junit-jupiter", "jqwik")
         }
+        // One test JVM per 6 cores: several tests start many busy threads themselves.
+        maxParallelForks = (Runtime.getRuntime().availableProcessors() / 6).coerceAtLeast(1)
         testLogging {
             events("failed")
             exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
