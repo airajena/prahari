@@ -54,6 +54,7 @@ class DecisionEngineThreadedTest {
     /** Stalls one shard until released. */
     private static final class StalledShard implements FaultHooks {
         final int shard;
+        final CountDownLatch reached = new CountDownLatch(1);
         final CountDownLatch release = new CountDownLatch(1);
 
         StalledShard(int shard) {
@@ -63,6 +64,7 @@ class DecisionEngineThreadedTest {
         @Override
         public void beforeShardApply(int shardId) {
             if (shardId == shard) {
+                reached.countDown();
                 try {
                     release.await();
                 } catch (InterruptedException e) {
@@ -139,14 +141,18 @@ class DecisionEngineThreadedTest {
             for (int i = 0; i < 100; i++) {
                 String id = "r" + i;
                 all.add(callers.submit(() -> engine.decide(payment(id, user, "P1", 100))));
+                if (i == 0) {
+                    stall.reached.await(); // or it could still be in the queue when the rest arrive
+                }
             }
             // The time limit is 30 s, so anything that answers now did not wait for it.
             long until = System.nanoTime() + 10_000_000_000L;
             while (all.stream().filter(Future::isDone).count() < 95 && System.nanoTime() < until) {
                 LockSupport.parkNanos(1_000_000);
             }
-            assertThat(all.stream().filter(Future::isDone)).hasSize(95); // 1 being applied, 4 queued
-            stall.release.countDown();
+            long answered = all.stream().filter(Future::isDone).count();
+            stall.release.countDown(); // before any check: closing waits for every caller
+            assertThat(answered).isEqualTo(95); // 1 being applied, 4 queued
             int overloads = 0;
             for (Future<Decision> f : all) {
                 overloads += f.get().fallback() == Fallback.FALLBACK_OVERLOAD ? 1 : 0;
