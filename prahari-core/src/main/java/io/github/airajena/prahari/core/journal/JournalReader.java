@@ -19,10 +19,23 @@ import java.util.Objects;
  */
 public final class JournalReader {
 
+    public static final long UNKNOWN_BOOT = Long.MIN_VALUE;
+
+    /** Hours of files that {@link #readLastDay} reads before the newest one. */
+    private static final int DAY_HOURS = 24;
+
     /** Receives the journal in order. */
     public interface Visitor {
 
-        /** The next file starts. {@code bootId} changes when the process was restarted. */
+        /** Reading starts at a later file, not at the beginning of the journal. Called at most once, first. */
+        default void olderFilesSkipped() {}
+
+        /**
+         * The next file starts. {@code bootId} changes when the process was restarted.
+         *
+         * @param bootId {@link #UNKNOWN_BOOT} if the file's header is damaged and its neighbours do not
+         *     tell; {@code shardCount} is then 0
+         */
         default void segment(String file, long bootId, int shardCount) {}
 
         void decision(JournaledDecision decision);
@@ -60,12 +73,46 @@ public final class JournalReader {
      * @throws JournalFormatException if a newer build wrote a file
      */
     public void read(Visitor visitor) throws IOException {
+        read(SegmentName.list(dir), 0, visitor);
+    }
+
+    /**
+     * Reads every record of the 24 hours before the newest one: all that a counter can still contain
+     * (FR-44). Whole files are read, so up to an hour more than that comes along.
+     *
+     * @throws JournalFormatException if a newer build wrote a file
+     */
+    public void readLastDay(Visitor visitor) throws IOException {
         List<SegmentName> names = SegmentName.list(dir);
+        int newest = names.size() - 1;
+        while (newest >= 0 && !hasRecords(names.get(newest))) {
+            newest--; // a crash can leave a file behind before its first record
+        }
+        int first = 0;
+        if (newest >= 0) {
+            long from = names.get(newest).hourStartMicros() - DAY_HOURS * SegmentName.HOUR_MICROS;
+            while (names.get(first).hourStartMicros() < from) {
+                first++;
+            }
+        }
+        if (first > 0) {
+            visitor.olderFilesSkipped();
+        }
+        read(names, first, visitor);
+    }
+
+    private boolean hasRecords(SegmentName name) throws IOException {
+        try (Window file = new Window(name)) {
+            return file.nextValidRecord(Math.min(SegmentHeader.BYTES, file.size)) >= 0;
+        }
+    }
+
+    private void read(List<SegmentName> names, int first, Visitor visitor) throws IOException {
         List<SegmentHeader> headers = new ArrayList<>(names.size());
         for (SegmentName name : names) {
             headers.add(header(name));
         }
-        for (int i = 0; i < names.size(); i++) {
+        for (int i = first; i < names.size(); i++) {
             SegmentHeader header = headers.get(i);
             SegmentHeader following = i + 1 < headers.size() ? headers.get(i + 1) : null;
             if (header == null) {
@@ -74,6 +121,10 @@ public final class JournalReader {
                 try (Window file = new Window(names.get(i))) {
                     boolean torn = !midBoot && file.nextValidRecord(0) < 0;
                     if (!torn) {
+                        visitor.segment(
+                                names.get(i).toString(),
+                                midBoot ? before.bootId() : UNKNOWN_BOOT,
+                                midBoot ? before.shardCount() : 0);
                         readRecords(names.get(i), file, 0, false, visitor);
                     } else {
                         visitor.damage(
