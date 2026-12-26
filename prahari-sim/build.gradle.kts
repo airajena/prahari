@@ -4,3 +4,12 @@
 dependencies {
     implementation(project(":prahari-core"))
 }
+
+tasks.register<JavaExec>("decisionDemo") {
+    group = "application"
+    description = "Runs 100,000 in-process decisions, then again with one shard stalled (M4 demo)."
+    classpath = sourceSets["main"].runtimeClasspath
+    mainClass = "io.github.airajena.prahari.sim.DecisionDemo"
+    javaLauncher = javaToolchains.launcherFor(java.toolchain)
+    jvmArgs("-Dstdout.encoding=UTF-8")
+}
