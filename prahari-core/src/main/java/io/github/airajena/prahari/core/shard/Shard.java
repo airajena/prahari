@@ -1,11 +1,10 @@
 package io.github.airajena.prahari.core.shard;
 
 import io.github.airajena.prahari.core.FaultHooks;
+import io.github.airajena.prahari.core.queue.ConsumerParker;
 import io.github.airajena.prahari.core.queue.MessageQueue;
-import java.lang.invoke.VarHandle;
 import java.util.Objects;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.locks.LockSupport;
 
 /**
  * One shard: a counter state, the bounded queue in front of it, and the single platform thread
@@ -25,9 +24,6 @@ public final class Shard implements AutoCloseable {
     /** Default initial keys per counter table; tables grow as needed. */
     public static final int DEFAULT_INITIAL_KEYS = 1 << 14;
 
-    private static final int IDLE_SPINS = 100;
-    private static final int IDLE_YIELDS = 10;
-
     /** A sender ends the park early; this only bounds how long idle-key sweeps can pause. */
     private static final long MAX_PARK_NANOS = TimeUnit.MILLISECONDS.toNanos(10);
 
@@ -35,10 +31,10 @@ public final class Shard implements AutoCloseable {
     private final ShardState state;
     private final MessageQueue<ShardRequest> queue;
     private final FaultHooks hooks;
+    private final ConsumerParker parker;
 
     private volatile boolean running;
     private volatile boolean closed;
-    private volatile boolean parked;
     private volatile Throwable failure;
     private volatile RuntimeException lastError;
     private ShardRequest current;
@@ -53,6 +49,7 @@ public final class Shard implements AutoCloseable {
         this.state = new ShardState(layout, DEFAULT_INITIAL_KEYS);
         this.queue = Objects.requireNonNull(queue, "queue");
         this.hooks = Objects.requireNonNull(hooks, "hooks");
+        this.parker = new ConsumerParker(queue);
     }
 
     /**
@@ -65,11 +62,7 @@ public final class Shard implements AutoCloseable {
         if (failure != null || closed || !queue.offer(request)) {
             return false;
         }
-        VarHandle.fullFence(); // the message must be visible before we look at the flag; see waitForWork
-        if (parked) {
-            parked = false; // one wake-up is enough
-            LockSupport.unpark(thread);
-        }
+        parker.wake();
         return true;
     }
 
@@ -119,7 +112,7 @@ public final class Shard implements AutoCloseable {
         try {
             while (running) {
                 if (!processOne()) {
-                    waitForWork();
+                    parker.awaitWork(MAX_PARK_NANOS);
                 }
             }
             while (processOne()) {
@@ -129,33 +122,6 @@ public final class Shard implements AutoCloseable {
             failure = t;
             answerAsDead();
         }
-    }
-
-    /**
-     * Spins and yields for a few microseconds, then parks until {@link #offer} wakes this thread.
-     *
-     * <p>Sleeping for a fixed short time instead would be simpler, but Windows rounds even a 1 µs park
-     * up to a millisecond or more, which every message to a quiet shard would then pay. No wake-up can
-     * be missed: this thread raises the flag and then looks at the queue, a sender fills the queue and
-     * then looks at the flag, and with a full fence in between at least one of them sees the other.
-     */
-    private void waitForWork() {
-        for (int i = 0; i < IDLE_SPINS + IDLE_YIELDS; i++) {
-            if (queue.size() > 0) {
-                return;
-            }
-            if (i < IDLE_SPINS) {
-                Thread.onSpinWait();
-            } else {
-                Thread.yield();
-            }
-        }
-        parked = true;
-        VarHandle.fullFence();
-        if (queue.size() == 0 && running) {
-            LockSupport.parkNanos(this, MAX_PARK_NANOS);
-        }
-        parked = false;
     }
 
     /**
@@ -171,7 +137,7 @@ public final class Shard implements AutoCloseable {
             if (request != null) {
                 request.answer(id, ShardRequest.Reply.DEAD);
             } else if (running) {
-                waitForWork();
+                parker.awaitWork(MAX_PARK_NANOS);
             } else {
                 return;
             }
@@ -187,7 +153,7 @@ public final class Shard implements AutoCloseable {
         closed = true;
         running = false;
         if (thread != null) {
-            LockSupport.unpark(thread);
+            parker.stop();
             try {
                 thread.join();
             } catch (InterruptedException e) {
