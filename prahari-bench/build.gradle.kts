@@ -14,3 +14,11 @@ jmh {
     jmhVersion = libs.versions.jmh
     resultFormat = "JSON"
 }
+
+tasks.register<JavaExec>("journalBenchmark") {
+    group = "benchmark"
+    description = "Measures journal throughput and fsync times on this machine's disk."
+    classpath = sourceSets["main"].runtimeClasspath
+    mainClass = "io.github.airajena.prahari.bench.JournalBenchmark"
+    javaLauncher = javaToolchains.launcherFor(java.toolchain)
+}

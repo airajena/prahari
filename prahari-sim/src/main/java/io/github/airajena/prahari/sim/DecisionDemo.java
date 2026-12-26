@@ -156,7 +156,7 @@ public final class DecisionDemo {
     }
 
     /** One or two rules per fraud scenario, from the rule language spec §13. */
-    private static RuleSet sampleRules() throws RuleSetException {
+    static RuleSet sampleRules() throws RuleSetException {
         return RuleSet.compile(
                 1,
                 RuleSetConfig.DEFAULTS,
@@ -207,7 +207,7 @@ public final class DecisionDemo {
     }
 
     /** Payees below 20 are young personal accounts; the rest are established merchants. */
-    private static ProfileSet profiles() {
+    static ProfileSet profiles() {
         Map<String, UserProfile> users = new HashMap<>();
         for (int i = 0; i < USERS; i++) {
             users.put("U" + i, new UserProfile(400, 25, 60_000, 500_000));
@@ -220,7 +220,7 @@ public final class DecisionDemo {
     }
 
     /** Mostly ordinary payments, with a little of each fraud scenario mixed in. */
-    private static DecisionRequest[] traffic(Random random, String prefix, int n) {
+    static DecisionRequest[] traffic(Random random, String prefix, int n) {
         DecisionRequest[] out = new DecisionRequest[n];
         for (int i = 0; i < n; i++) {
             String id = prefix + "-" + i;

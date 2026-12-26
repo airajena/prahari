@@ -13,3 +13,12 @@ tasks.register<JavaExec>("decisionDemo") {
     javaLauncher = javaToolchains.launcherFor(java.toolchain)
     jvmArgs("-Dstdout.encoding=UTF-8")
 }
+
+tasks.register<JavaExec>("crashDemo") {
+    group = "application"
+    description = "Kills a running engine and shows what its journal kept (M5 demo)."
+    classpath = sourceSets["main"].runtimeClasspath
+    mainClass = "io.github.airajena.prahari.sim.CrashDemo"
+    javaLauncher = javaToolchains.launcherFor(java.toolchain)
+    jvmArgs("-Dstdout.encoding=UTF-8")
+}
