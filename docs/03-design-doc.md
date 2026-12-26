@@ -140,7 +140,7 @@ If the deadline passes at step 7, or a shard's queue is full at step 6, Prahari 
 
 **Why virtual threads for requests but platform threads for shards?** Request handlers mostly *wait*: for shards, and for the network. Virtual threads make waiting cheap. Shards do steady CPU work in a tight loop, and they must never be descheduled at a bad moment, so they get dedicated platform threads. Java 25 also fixes the old problem of virtual threads getting stuck inside `synchronized` blocks (JEP 491, fixed in JDK 24). See [ADR-012](adr/ADR-012-virtual-threads-for-requests.md).
 
-**How shards wait for work:** each shard loop uses an idle strategy. It spins briefly, then yields, then parks. This trades a little CPU for low latency. The strategy is configurable, so benchmarks can compare options.
+**How shards wait for work:** each shard loop spins briefly, then yields, then parks. A sender that finds the shard parked wakes it. An earlier version slept for 1 to 100 µs instead and had no wake-up; on Windows each of those sleeps really took over 1 ms, and that was most of the decision latency ([09 Benchmark plan](09-benchmark-plan.md) §7.3).
 
 **Queues:** each shard has a bounded **MPSC queue** (many request threads put messages in, the shard thread takes them out). V1 builds three versions and benchmarks them against each other: `ArrayBlockingQueue` (baseline), JCTools `MpscArrayQueue` (reference), and our own hand-written bounded MPSC ring buffer. The fastest *correct* one becomes the default. See [benchmark plan](09-benchmark-plan.md).
 

@@ -65,7 +65,7 @@ On top of each milestone's own list:
 | M1 | Counters | V1 | M | ☑ |
 | M2 | Shards and queues | V1 | L | ☑ |
 | M3 | Rule language | V1 | L | ☑ |
-| M4 | Decision pipeline (in-process) | V1 | L | ☐ |
+| M4 | Decision pipeline (in-process) | V1 | L | ☑ |
 | M5 | Journal | V1 | M | ☐ |
 | M6 | Replay, recompute and crash recovery | V1 | L | ☐ |
 | M7 | Simulator, labels and profiles | V1 | M | ☐ |
@@ -204,7 +204,7 @@ flowchart TD
 - [x] Shard: owner platform thread running a loop (take message → read and update counters → reply). Nothing else touches its data.
 - [x] Key → shard routing: `hash mod N`. N defaults to half the CPU cores, at least 2.
 - [x] Per-shard `shardSeq`, increased by one per applied event and returned in every reply.
-- [x] Idle strategy: spin, then yield, then park. Configurable.
+- [x] Idle strategy: spin, then yield, then park. (M4 added: a sender wakes a parked shard.)
 - [x] One queue interface, three implementations: `ArrayBlockingQueue` (baseline), JCTools `MpscArrayQueue` (reference), and a **hand-written bounded MPSC ring buffer**.
 - [x] `offer` returns "full" immediately, never blocks (needed for load shedding, FR-9).
 - [x] Eviction sweep inside the shard loop, in small steps between messages: remove keys with no events for 26 hours of event time (FR-20).
@@ -270,31 +270,31 @@ flowchart TD
 **Read first:** [design §3, §11, §12](03-design-doc.md#3-one-decision-step-by-step), [ADR-006](adr/ADR-006-attempt-counters.md), [ADR-012](adr/ADR-012-virtual-threads-for-requests.md).
 
 **Tasks:**
-- [ ] Sequencer: `AtomicLong` global sequence plus receive time from an injectable clock.
-- [ ] Configuration snapshot: current rule set and profile set held in `AtomicReference`s, read **once** per request.
-- [ ] Profile store: immutable map plus version, with defined defaults for missing profiles. (Loaded from test data here; Postgres comes in M8.)
-- [ ] Planner: rule set's feature plan → list of keys → grouped by shard.
-- [ ] Scatter-gather: one message per shard involved; wait for replies until the deadline (on virtual threads).
-- [ ] Decider: live rules → strictest action wins; reasons = matched live rule IDs; shadow rules evaluated and recorded only; rule-set version, profile version and decision ID on every decision.
-- [ ] Pipeline built as separate steps (stamp → reserve journal slot → scatter → gather → decide) that a test can call one at a time, as well as run normally ([08 Test plan](08-test-plan.md) D-12).
-- [ ] Journal-queue slot reserved before any shard is contacted; no free slot → `FALLBACK_OVERLOAD`, no counter touched ([design §11](03-design-doc.md#11-time-limit-fallback-and-load-shedding)). The journal writer itself comes in M5; here the slot comes from a bounded hand-off queue.
-- [ ] Fallback: `FALLBACK_TIMEOUT` when the deadline passes; `FALLBACK_OVERLOAD` when a shard queue or the journal queue is full; threshold logic per checkpoint.
-- [ ] Partial overload: if a later shard queue is full, messages already accepted by other shards are still applied and journaled.
-- [ ] Late shard replies: accepted; the record is handed to the journal only after every accepted shard message has replied, so every `shardSeq` is kept.
-- [ ] Idempotency cache (Caffeine, 10 minutes): concurrent duplicates share one future; same `requestId` with a different payload returns an error.
-- [ ] Only counters in the current rule set's plan are maintained.
-- [ ] Fault-injection hooks object passed in at construction (slow down or stall a shard, stall the journal), with a do-nothing production implementation ([08 Test plan](08-test-plan.md) D-13).
+- [x] Sequencer: `AtomicLong` global sequence plus receive time from an injectable clock.
+- [x] Configuration snapshot: current rule set and profile set held in `AtomicReference`s, read **once** per request.
+- [x] Profile store: immutable map plus version, with defined defaults for missing profiles. (Loaded from test data here; Postgres comes in M8.)
+- [x] Planner: rule set's feature plan → list of keys → grouped by shard.
+- [x] Scatter-gather: one message per shard involved; wait for replies until the deadline (on virtual threads).
+- [x] Decider: live rules → strictest action wins; reasons = matched live rule IDs; shadow rules evaluated and recorded only; rule-set version, profile version and decision ID on every decision.
+- [x] Pipeline built as separate steps (stamp → reserve journal slot → scatter → gather → decide) that a test can call one at a time, as well as run normally ([08 Test plan](08-test-plan.md) D-12).
+- [x] Journal-queue slot reserved before any shard is contacted; no free slot → `FALLBACK_OVERLOAD`, no counter touched ([design §11](03-design-doc.md#11-time-limit-fallback-and-load-shedding)). The journal writer itself comes in M5; here the slot comes from a bounded hand-off queue.
+- [x] Fallback: `FALLBACK_TIMEOUT` when the deadline passes; `FALLBACK_OVERLOAD` when a shard queue or the journal queue is full; threshold logic per checkpoint.
+- [x] Partial overload: if a later shard queue is full, messages already accepted by other shards are still applied and journaled.
+- [x] Late shard replies: accepted; the record is handed to the journal only after every accepted shard message has replied, so every `shardSeq` is kept.
+- [x] Idempotency cache (Caffeine, 10 minutes): concurrent duplicates share one future; same `requestId` with a different payload returns an error.
+- [x] Only counters in the current rule set's plan are maintained.
+- [x] Fault-injection hooks object passed in at construction (slow down or stall a shard, stall the journal), with a do-nothing production implementation ([08 Test plan](08-test-plan.md) D-13).
 
 **Done when:**
-- [ ] Returns one of the four actions for both checkpoints (FR-1); empty reasons mean `ALLOW` (FR-2); strictest wins (FR-3); version and decision ID present (FR-4): unit tests.
-- [ ] Publishing rule sets in a tight loop during load never produces a decision that mixes two rule sets (FR-5): concurrency test.
-- [ ] Shadow matches are recorded but never change the decision (FR-6): unit test.
-- [ ] A stalled shard produces `FALLBACK_TIMEOUT` within the time limit (FR-7, FR-8): fault-injection test.
-- [ ] A full shard queue or journal queue produces `FALLBACK_OVERLOAD` immediately (FR-9): load test.
-- [ ] Repeated and concurrent duplicate `requestId`s give one evaluation and one counter change (FR-11, FR-12): concurrency test.
-- [ ] Blocked attempts are still counted (FR-18); unused counters aren't kept (FR-19): unit tests.
-- [ ] Profile swap is atomic (FR-23); missing profiles use defaults (FR-25); profile version recorded (FR-24): tests.
-- [ ] A first engine-only latency number (towards NFR-2) recorded.
+- [x] Returns one of the four actions for both checkpoints (FR-1); empty reasons mean `ALLOW` (FR-2); strictest wins (FR-3); version and decision ID present (FR-4): unit tests.
+- [x] Publishing rule sets in a tight loop during load never produces a decision that mixes two rule sets (FR-5): concurrency test.
+- [x] Shadow matches are recorded but never change the decision (FR-6): unit test.
+- [x] A stalled shard produces `FALLBACK_TIMEOUT` within the time limit (FR-7, FR-8): fault-injection test.
+- [x] A full shard queue or journal queue produces `FALLBACK_OVERLOAD` immediately (FR-9): load test.
+- [x] Repeated and concurrent duplicate `requestId`s give one evaluation and one counter change (FR-11, FR-12): concurrency test.
+- [x] Blocked attempts are still counted (FR-18); unused counters aren't kept (FR-19): unit tests.
+- [x] Profile swap is atomic (FR-23); missing profiles use defaults (FR-25); profile version recorded (FR-24): tests.
+- [x] A first engine-only latency number (towards NFR-2) recorded.
 
 **Demo:** a small program that runs 100,000 in-process decisions with the sample rules and prints the action mix and p99 latency; then the same with one shard stalled, showing fallbacks.
 

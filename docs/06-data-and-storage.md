@@ -782,10 +782,10 @@ The design doc keeps **one set of payer hashes per bucket** ([03 Design doc](03-
 
 ### 4.4 When a publish changes which counters are kept
 
-Prahari keeps only counters some active rule uses (FR-19). So a publish can add or remove counter columns. Two things matter: no pause, and exact replay.
+Prahari keeps only counters some active rule uses (FR-19). So a publish can add or remove counter columns. Two things matter: a short pause, and exact replay.
 
-1. **No pause.** Before swapping the rule set, the publisher thread allocates the new counter columns, already zeroed and sized to each shard's capacity, and attaches them to the new rule set object. The shard never allocates for a publish.
-2. **Exact replay.** Every shard message carries its request's rule-set version. When a shard sees a message whose version is **higher** than its current layout version, it switches before applying that message: it attaches the new columns (new counters start at zero, the "cold start" of design doc §10) and drops columns no longer needed. Messages carrying an older version don't change the layout.
+1. **A short pause.** The shard makes the new columns itself, between two messages. Measured on the reference laptop (15 tries each): with 50,000 keys in a table, a switch takes about 1 to 2 ms; with 200,000 keys, about 3 ms to add two columns and about 9 ms (worst 21 ms) to drop a distinct counter. A publish is a rare, human action, and the time limit covers the few requests that wait. The first plan was to have the publisher build the columns in advance. That needs a hand-over between threads while tables grow, so it is kept as the next step if this pause ever matters.
+2. **Exact replay.** Every shard message carries its request's rule-set version. When a shard sees a message whose version is **higher** than its current layout version, it switches before applying that message: it attaches the new columns (new counters start at zero, the "cold start" of design doc §10) and drops columns no longer needed. Messages carrying an older version don't change the layout. Such a request (one in flight during the publish) gets its counters by name, and a counter that was just dropped reads as 0. No rule in the new rule set uses that counter, so only a rule that has just been removed or changed can see the 0, for a few milliseconds.
 
 The switch happens at a precise point in the shard's event order: the first event carrying the new version. That point is recorded in the journal (each record has `ruleSetVersion` and `shardSeq`), so recompute switches at exactly the same point. Removing a column and later adding it back starts it cold again, the same way in both.
 

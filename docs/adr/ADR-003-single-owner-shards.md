@@ -43,7 +43,7 @@ Defaults: N = half the CPU cores, at least 2. Shard threads are platform threads
 - **Every decision pays for a thread hand-off and a wait.** Scatter-gather across 4 shards could add noticeable latency. The design doc lists a fallback idea: shard by user ID, so user and pair keys share a shard while device and payee keys stay on their own (§17). Changing that would need a new ADR.
 - **Hot keys.** One giant payee sends all its traffic to one shard. V2 adds detection and key splitting (FR-56, FR-57).
 - **The queue is now critical code.** A bug in our own MPSC ring buffer would be subtle. We benchmark it against JCTools and `ArrayBlockingQueue`, and fall back to JCTools if in doubt (design doc §17).
-- **Idle CPU use.** The spin-then-yield-then-park idle strategy burns some CPU for lower latency. It's configurable.
+- **Idle CPU use.** A quiet shard spins and yields for a few microseconds before it parks, which burns a little CPU for lower latency. While it is parked, the next sender has to wake it.
 - **Full queue = shed load.** A full queue returns the fallback immediately (FR-9), so callers sometimes get a fallback instead of waiting.
 
 **What we must now do**
