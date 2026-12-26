@@ -1,12 +1,14 @@
 package io.github.airajena.prahari.core.rule;
 
 import io.github.airajena.prahari.core.Checkpoint;
+import io.github.airajena.prahari.core.counter.CounterKind;
 import io.github.airajena.prahari.core.counter.CounterSpec;
 import io.github.airajena.prahari.core.shard.CounterLayout;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.EnumMap;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -38,6 +40,9 @@ public final class RuleSet {
     private final Map<Checkpoint, CheckpointPlan> plans;
     private final List<CounterSpec> counters;
     private final FactSlots slots;
+    private final List<String> ruleIds;
+    private final Map<String, Integer> rulePositions;
+    private final FeatureTable features;
 
     private RuleSet(
             long version,
@@ -45,13 +50,21 @@ public final class RuleSet {
             Map<Checkpoint, List<CompiledRule>> rules,
             Map<Checkpoint, CheckpointPlan> plans,
             List<CounterSpec> counters,
-            FactSlots slots) {
+            FactSlots slots,
+            List<String> ruleIds) {
         this.version = version;
         this.config = config;
         this.rules = rules;
         this.plans = plans;
         this.counters = counters;
         this.slots = slots;
+        this.ruleIds = ruleIds;
+        Map<String, Integer> positions = new HashMap<>();
+        for (int i = 0; i < ruleIds.size(); i++) {
+            positions.put(ruleIds.get(i), i);
+        }
+        this.rulePositions = Map.copyOf(positions);
+        this.features = new FeatureTable(counters, plans, slots);
     }
 
     /**
@@ -106,6 +119,15 @@ public final class RuleSet {
             throw new RuleSetException(problems);
         }
 
+        // A rule may read only a distinct counter's value or only its saturated flag. The journal always
+        // records both, so both need a slot.
+        for (CounterSpec spec : all) {
+            if (spec.kind() == CounterKind.DISTINCT) {
+                slots.assign(new Fact.Counter(spec));
+                slots.assign(new Fact.Saturated(spec));
+            }
+        }
+
         Map<Checkpoint, CheckpointPlan> plans = new EnumMap<>(Checkpoint.class);
         Map<Checkpoint, List<CompiledRule>> frozen = new EnumMap<>(Checkpoint.class);
         for (Checkpoint c : Checkpoint.values()) {
@@ -121,7 +143,8 @@ public final class RuleSet {
                             union(here, FeaturePlan::profileFields, Comparator.naturalOrder()),
                             union(here, FeaturePlan::requestFields, Comparator.naturalOrder())));
         }
-        return new RuleSet(version, config, frozen, plans, List.copyOf(all), slots);
+        List<String> ruleIds = active.stream().map(RuleDefinition::id).toList();
+        return new RuleSet(version, config, frozen, plans, List.copyOf(all), slots, ruleIds);
     }
 
     private static <T> List<T> union(
@@ -155,6 +178,20 @@ public final class RuleSet {
     /** Every counter any active rule reads: exactly what the shards must keep (FR-19). */
     public CounterLayout counterLayout() {
         return new CounterLayout(counters);
+    }
+
+    /** IDs of every active rule at any checkpoint, sorted. The journal stores positions in this list. */
+    public List<String> ruleIds() {
+        return ruleIds;
+    }
+
+    /** Where a rule sits in {@link #ruleIds}. */
+    public int positionOf(String ruleId) {
+        return rulePositions.get(ruleId);
+    }
+
+    public FeatureTable features() {
+        return features;
     }
 
     public FactSlots slots() {

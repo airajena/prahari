@@ -1,6 +1,7 @@
 package io.github.airajena.prahari.core.decision;
 
 import io.github.airajena.prahari.core.FaultHooks;
+import io.github.airajena.prahari.core.queue.ConsumerParker;
 import io.github.airajena.prahari.core.queue.MessageQueue;
 import io.github.airajena.prahari.core.queue.QueueType;
 import java.util.Objects;
@@ -20,15 +21,17 @@ public final class JournalQueue {
     private final Semaphore freeSlots;
     private final AtomicInteger unfinished = new AtomicInteger();
     private final FaultHooks hooks;
+    private final ConsumerParker parker;
 
-    JournalQueue(QueueType type, int capacity, FaultHooks hooks) {
+    public JournalQueue(QueueType type, int capacity, FaultHooks hooks) {
         this.queue = type.create(capacity);
         this.freeSlots = new Semaphore(capacity);
         this.hooks = Objects.requireNonNull(hooks, "hooks");
+        this.parker = new ConsumerParker(queue);
     }
 
     /** Takes a slot without waiting. {@code false} if there is none. */
-    boolean reserve() {
+    public boolean reserve() {
         if (!freeSlots.tryAcquire()) {
             return false;
         }
@@ -37,11 +40,12 @@ public final class JournalQueue {
     }
 
     /** Fills a reserved slot. */
-    void publish(DecisionRecord record) {
+    public void publish(DecisionRecord record) {
         if (!queue.offer(record)) {
             throw new IllegalStateException("journal queue full despite a reserved slot");
         }
         unfinished.decrementAndGet();
+        parker.wake();
     }
 
     /** Gives a reserved slot back unused. */
@@ -58,6 +62,24 @@ public final class JournalQueue {
             freeSlots.release();
         }
         return record;
+    }
+
+    /**
+     * Waits until there is a record, {@link #stopWaiting} is called or the time is up. Only the journal
+     * thread may call this.
+     */
+    public void awaitRecord(long maxNanos) {
+        parker.awaitWork(maxNanos);
+    }
+
+    /** Makes {@link #awaitRecord} return at once from now on, so the journal thread can finish. */
+    public void stopWaiting() {
+        parker.stop();
+    }
+
+    /** Finished records waiting for the journal thread. */
+    public int size() {
+        return queue.size();
     }
 
     /** Slots reserved by decisions whose record is not complete yet. */

@@ -12,6 +12,9 @@ import java.util.List;
  *     rule ran
  * @param shadowMatches IDs of shadow rules that matched; they never affect the decision (FR-6)
  * @param ruleErrors IDs of rules that failed on these facts, such as by dividing by zero
+ * @param userProfileMissing the user's profile facts are defaults (FR-25)
+ * @param payeeProfileMissing the payee's profile facts are defaults
+ * @param handedOffNanos {@link System#nanoTime()} when the journal thread was given this record
  */
 public record DecisionRecord(
         DecisionRequest request,
@@ -22,9 +25,12 @@ public record DecisionRecord(
         Facts facts,
         List<String> shadowMatches,
         List<String> ruleErrors,
+        boolean userProfileMissing,
+        boolean payeeProfileMissing,
         List<ShardTouch> shardTouches,
         long latencyMicros,
-        long gatherMicros) {
+        long gatherMicros,
+        long handedOffNanos) {
 
     public DecisionRecord {
         shadowMatches = List.copyOf(shadowMatches);

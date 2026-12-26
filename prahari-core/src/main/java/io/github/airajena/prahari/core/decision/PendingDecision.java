@@ -53,6 +53,8 @@ public final class PendingDecision {
     private long latencyMicros;
     private Decision decision;
     private Facts facts;
+    private boolean userProfileMissing;
+    private boolean payeeProfileMissing;
     private final List<String> shadowMatches = new ArrayList<>(0);
     private final List<String> ruleErrors = new ArrayList<>(0);
 
@@ -208,6 +210,8 @@ public final class PendingDecision {
         }
         UserProfile knownUser = profiles.users().get(request.userId());
         PayeeProfile knownPayee = profiles.payees().get(request.payeeId());
+        userProfileMissing = knownUser == null;
+        payeeProfileMissing = knownPayee == null;
         UserProfile user = knownUser == null ? UserProfile.MISSING : knownUser;
         PayeeProfile payee = knownPayee == null ? PayeeProfile.MISSING : knownPayee;
         for (ActiveRules.FieldRead read : plan.fields()) {
@@ -283,9 +287,12 @@ public final class PendingDecision {
                 facts,
                 shadowMatches,
                 ruleErrors,
+                userProfileMissing,
+                payeeProfileMissing,
                 touches,
                 latencyMicros,
-                gatherMicros));
+                gatherMicros,
+                System.nanoTime()));
         reserved = false;
     }
 
