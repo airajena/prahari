@@ -6,6 +6,7 @@ dependencies {
     implementation(libs.agrona)
     implementation(libs.hash4j)
     implementation(libs.jctools)
+    implementation(libs.caffeine)
 }
 
 val forbiddenGroups = listOf("org.springframework", "io.micrometer", "jakarta.servlet", "io.grpc")

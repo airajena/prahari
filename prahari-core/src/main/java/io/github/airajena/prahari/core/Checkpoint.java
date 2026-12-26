@@ -3,7 +3,18 @@ package io.github.airajena.prahari.core;
 /** A moment at which a payment service asks Prahari for a decision. */
 public enum Checkpoint {
     /** The user is about to send money. */
-    PAYMENT,
+    PAYMENT(1),
     /** The user is adding a new payee. */
-    ADD_PAYEE
+    ADD_PAYEE(2);
+
+    private final byte code;
+
+    Checkpoint(int code) {
+        this.code = (byte) code;
+    }
+
+    /** The number stored in the journal. Must never change. */
+    public byte code() {
+        return code;
+    }
 }
