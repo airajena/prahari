@@ -1,0 +1,274 @@
+package io.github.airajena.prahari.core.replay;
+
+import io.github.airajena.prahari.core.counter.CounterTable;
+import io.github.airajena.prahari.core.counter.KeyHashing;
+import io.github.airajena.prahari.core.decision.ActiveRules;
+import io.github.airajena.prahari.core.decision.ShardTouch;
+import io.github.airajena.prahari.core.journal.JournalReader;
+import io.github.airajena.prahari.core.journal.JournaledDecision;
+import io.github.airajena.prahari.core.queue.QueueType;
+import io.github.airajena.prahari.core.shard.CounterLayout;
+import io.github.airajena.prahari.core.shard.ShardGroup;
+import io.github.airajena.prahari.core.shard.ShardRequest;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Objects;
+
+/**
+ * Rebuilds the counters from a journal by repeating what each shard did, in the shard's own order
+ * (ADR-007). Give it to a {@link JournalReader}, then call {@link #finish}.
+ *
+ * <p>It runs the same shard code as the live engine, on one thread. Boots are replayed one after the
+ * other, each with the number of shards it had. When that number changes, keys move to their new shard.
+ */
+public final class CounterReplay implements JournalReader.Visitor {
+
+    /** Why numbers are missing from a shard's order. */
+    public enum GapCause {
+        /** Lost in the last moments before a crash. Counters after the restart never had them either. */
+        CRASH,
+        /** Lost by damage in the middle of the journal. The live counters did include them. */
+        DAMAGE,
+        /** Before the first event that was read of a shard: normal if the journal has older parts. */
+        RANGE_START
+    }
+
+    /** {@code count} events of a shard, from {@code firstMissing} on, are not in the journal. */
+    public record Gap(GapCause cause, int shardId, long firstMissing, long count) {}
+
+    /** Follows a replay event by event. */
+    public interface Listener {
+
+        /** Only rebuilds the counters. */
+        Listener NONE = new Listener() {};
+
+        /**
+         * {@code true} to get counter values in {@link #applied}. Reading them takes most of a replay's
+         * time, so recovery does without.
+         */
+        default boolean readsCounters() {
+            return false;
+        }
+
+        /**
+         * One shard event was applied.
+         *
+         * @param rules the rule set the counters in the reply belong to
+         * @param reply the keys of the event, with their counters as they were just before it, if {@link #readsCounters}
+         * @param exact {@code false} if the live counters may have been different, because something they
+         *     included is missing from the journal
+         */
+        default void applied(JournaledDecision decision, ActiveRules rules, ShardRequest reply, boolean exact) {}
+
+        default void gap(Gap gap) {}
+    }
+
+    private final RuleSetHistory history;
+    private final Listener listener;
+    private ShardGroup shards;
+    private final List<ShardOrder> orders = new ArrayList<>();
+
+    private boolean startsMidHistory;
+    private boolean bootOpen;
+    private long bootId;
+    private long bootStartMicros;
+    private boolean firstBoot = true;
+    private boolean finishingBoot;
+    private long inexactFromMicros = Long.MAX_VALUE;
+    private long inexactUntilMicros = Long.MIN_VALUE;
+
+    private ActiveRules requestRules;
+    private ShardRequest request;
+
+    private long newestMicros;
+    private long unknownShardSeqs;
+    private long unknownRuleSets;
+    private long duplicates;
+
+    public CounterReplay(RuleSetHistory history, Listener listener) {
+        this.history = Objects.requireNonNull(history, "history");
+        this.listener = Objects.requireNonNull(listener, "listener");
+    }
+
+    @Override
+    public void olderFilesSkipped() {
+        startsMidHistory = true;
+    }
+
+    @Override
+    public void segment(String file, long bootId, int shardCount) {
+        if (bootOpen && bootId == this.bootId) {
+            return;
+        }
+        finishBoot();
+        this.bootId = bootId;
+        if (shards == null) {
+            shards = emptyShards(Math.max(1, shardCount));
+        } else if (shardCount > 0 && shardCount != shards.size()) {
+            ShardGroup resized = emptyShards(shardCount);
+            resized.takeOver(shards);
+            shards = resized;
+        }
+    }
+
+    private static ShardGroup emptyShards(int count) {
+        return new ShardGroup(count, new CounterLayout(List.of()), QueueType.DEFAULT, 2);
+    }
+
+    @Override
+    public void decision(JournaledDecision decision) {
+        long micros = decision.receiveMicros();
+        if (!bootOpen) {
+            bootOpen = true;
+            bootStartMicros = micros;
+        }
+        newestMicros = Math.max(newestMicros, micros);
+        for (ShardTouch touch : decision.shardTouches()) {
+            if (touch.shardSeq() == ShardTouch.UNKNOWN_SEQ) {
+                unknownShardSeqs++;
+                continue;
+            }
+            while (orders.size() <= touch.shardId()) {
+                orders.add(orderOf(orders.size()));
+            }
+            orders.get(touch.shardId()).add(new ShardOrder.Event(decision, touch));
+        }
+        for (ShardOrder order : orders) {
+            order.advance(newestMicros);
+        }
+    }
+
+    private ShardOrder orderOf(int id) {
+        long expectedFirst =
+                id < shards.size() ? shards.shard(id).shardSeq() + 1 : Long.MAX_VALUE; // shard count unknown
+        return new ShardOrder(bootStartMicros, expectedFirst, new Shard(id));
+    }
+
+    /** What to do with the ordered events of one shard of the current boot. */
+    private final class Shard implements ShardOrder.Sink {
+        private final int id;
+        private boolean afterCrashGap;
+        private boolean anyApplied;
+
+        Shard(int id) {
+            this.id = id;
+        }
+
+        @Override
+        public void apply(ShardOrder.Event event) {
+            anyApplied = true;
+            CounterReplay.this.apply(event, !afterCrashGap);
+        }
+
+        @Override
+        public void gap(long firstMissing, ShardOrder.Event next) {
+            long micros = next.decision().receiveMicros();
+            GapCause cause;
+            boolean rangeStart =
+                    !anyApplied || startsMidHistory && micros - bootStartMicros <= ShardOrder.HORIZON_MICROS;
+            if (firstBoot && rangeStart) {
+                cause = GapCause.RANGE_START;
+                inexactFor(micros);
+            } else if (finishingBoot) {
+                cause = GapCause.CRASH;
+                afterCrashGap = true;
+            } else {
+                cause = GapCause.DAMAGE;
+                inexactFor(micros);
+            }
+            listener.gap(new Gap(cause, id, firstMissing, next.shardSeq() - firstMissing));
+        }
+    }
+
+    /** The live counters contained something else than ours. That lasts until it leaves every window. */
+    private void inexactFor(long micros) {
+        if (micros > inexactUntilMicros) {
+            // Events of one shard are not strictly sorted by time, so start a little earlier.
+            inexactFromMicros = micros - ShardOrder.HORIZON_MICROS;
+        }
+        inexactUntilMicros = Math.max(inexactUntilMicros, micros + CounterTable.EVICT_AFTER_MICROS);
+    }
+
+    private boolean isInexact(long micros) {
+        return micros >= inexactFromMicros && micros <= inexactUntilMicros;
+    }
+
+    private void apply(ShardOrder.Event event, boolean exact) {
+        JournaledDecision decision = event.decision();
+        long micros = decision.receiveMicros();
+        ActiveRules rules = history.exactly(decision.ruleSetVersion());
+        boolean known = rules != null;
+        if (!known) {
+            unknownRuleSets++;
+            rules = history.nearest(decision.ruleSetVersion());
+            inexactFor(micros);
+        }
+        if (rules != requestRules) {
+            requestRules = rules;
+            request = new ShardRequest(rules.ruleSet().version(), rules.layout(), listener.readsCounters());
+        }
+        // All keys of the event are in one shard, unless a damaged file hid how many shards there were.
+        List<ShardTouch.Key> keys = event.touch().keys();
+        long done = 0;
+        for (int k = 0; k < keys.size(); k++) {
+            if ((done & 1L << k) != 0) {
+                continue;
+            }
+            int shard = shards.shardOf(keys.get(k).keyHash());
+            request.event(
+                    micros,
+                    decision.request().checkpoint(),
+                    decision.request().amountPaise(),
+                    KeyHashing.user(decision.request().userId()));
+            for (int other = k; other < keys.size(); other++) {
+                ShardTouch.Key key = keys.get(other);
+                if (shards.shardOf(key.keyHash()) == shard) {
+                    request.addKey(key.entity(), key.keyHash());
+                    done |= 1L << other;
+                }
+            }
+            shards.shard(shard).replay(request, event.shardSeq());
+            listener.applied(decision, rules, request, exact && known && !isInexact(micros));
+        }
+    }
+
+    private void finishBoot() {
+        if (!bootOpen) {
+            return;
+        }
+        finishingBoot = true;
+        for (ShardOrder order : orders) {
+            order.finish();
+            duplicates += order.duplicates();
+        }
+        orders.clear();
+        finishingBoot = false;
+        firstBoot = false;
+        bootOpen = false;
+    }
+
+    /** Call once, after the last record. */
+    public void finish() {
+        finishBoot();
+    }
+
+    /** The rebuilt counters, for {@link ShardGroup#takeOver}. {@code null} if the journal had no files. */
+    ShardGroup shards() {
+        return shards;
+    }
+
+    /** Events not applied because their shard died before it could number them (FM-SHD-1). */
+    public long unknownShardSeqs() {
+        return unknownShardSeqs;
+    }
+
+    /** Events replayed with an older rule set, because their own is not known (FM-REC-4). */
+    public long unknownRuleSets() {
+        return unknownRuleSets;
+    }
+
+    /** Events found twice in the journal and applied once. */
+    public long duplicates() {
+        return duplicates;
+    }
+}

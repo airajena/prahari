@@ -1,0 +1,124 @@
+package io.github.airajena.prahari.core.replay;
+
+import io.github.airajena.prahari.core.Checkpoint;
+import io.github.airajena.prahari.core.counter.CounterSpec;
+import io.github.airajena.prahari.core.counter.CounterTable;
+import io.github.airajena.prahari.core.counter.EntityType;
+import io.github.airajena.prahari.core.counter.KeyHashing;
+import io.github.airajena.prahari.core.decision.DecisionRequest;
+import io.github.airajena.prahari.core.journal.JournalReader;
+import io.github.airajena.prahari.core.journal.JournaledDecision;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+import java.util.PriorityQueue;
+
+/**
+ * Builds counters that the live engine did not keep, so that a new rule can be tried on old traffic.
+ *
+ * <p>No shard ever ordered their events, so the global sequence number does. That gives the same result
+ * every time, but no live decision ever saw these values. Reports must mark them {@link #LABEL}.
+ *
+ * <p>Never use this for counters the live engine did keep: near-simultaneous requests reach a shard in a
+ * different order than they arrived in, so the values would not match (ADR-007). {@link CounterReplay}
+ * is for those.
+ */
+public final class NeverLiveCounters implements JournalReader.Visitor {
+
+    public static final String LABEL = "recomputed (not live)";
+
+    /** Receives every decision, in global sequence order. */
+    @FunctionalInterface
+    public interface Listener {
+        void decision(JournaledDecision decision, NeverLiveCounters counters);
+    }
+
+    private final List<CounterSpec> specs;
+    private final Listener listener;
+    private final CounterTable[] tables = new CounterTable[EntityType.values().length];
+    private final long[][] values = new long[EntityType.values().length][];
+    private final long[] saturated = new long[EntityType.values().length];
+    private final PriorityQueue<JournaledDecision> waiting =
+            new PriorityQueue<>(Comparator.comparingLong(JournaledDecision::sequence));
+    private long newestMicros;
+    private long lastSequence = -1;
+    private long skipped;
+
+    public NeverLiveCounters(List<CounterSpec> specs, Listener listener) {
+        this.specs = List.copyOf(specs);
+        this.listener = listener;
+        for (EntityType entity : EntityType.values()) {
+            List<CounterSpec> mine = new ArrayList<>();
+            specs.stream().filter(s -> s.entity() == entity).forEach(mine::add);
+            if (!mine.isEmpty()) {
+                tables[entity.ordinal()] = new CounterTable(entity, mine, 1 << 12);
+                values[entity.ordinal()] = new long[mine.size()];
+            }
+        }
+    }
+
+    @Override
+    public void decision(JournaledDecision decision) {
+        waiting.add(decision);
+        newestMicros = Math.max(newestMicros, decision.receiveMicros());
+        while (newestMicros - waiting.peek().receiveMicros() > ShardOrder.HORIZON_MICROS) {
+            apply(waiting.poll());
+        }
+    }
+
+    /** Call once, after the last record. */
+    public void finish() {
+        while (!waiting.isEmpty()) {
+            apply(waiting.poll());
+        }
+    }
+
+    private void apply(JournaledDecision decision) {
+        if (decision.sequence() <= lastSequence) {
+            skipped++;
+            return;
+        }
+        lastSequence = decision.sequence();
+        DecisionRequest request = decision.request();
+        Checkpoint checkpoint = request.checkpoint();
+        long payer = KeyHashing.user(request.userId());
+        for (EntityType entity : EntityType.values()) {
+            CounterTable table = tables[entity.ordinal()];
+            if (table != null) {
+                saturated[entity.ordinal()] = table.readAndAdd(
+                        request.keyHash(entity),
+                        decision.receiveMicros(),
+                        checkpoint,
+                        request.amountPaise(),
+                        payer,
+                        values[entity.ordinal()]);
+                table.sweep(4, newestMicros);
+            }
+        }
+        listener.decision(decision, this);
+    }
+
+    /** The counter's value just before the current decision. Valid only inside the listener. */
+    public long value(CounterSpec spec) {
+        return values[spec.entity().ordinal()][indexOf(spec)];
+    }
+
+    /** Whether a distinct counter had hit its cap (FR-21). Valid only inside the listener. */
+    public boolean saturated(CounterSpec spec) {
+        return (saturated[spec.entity().ordinal()] & 1L << indexOf(spec)) != 0;
+    }
+
+    private int indexOf(CounterSpec spec) {
+        CounterTable table = tables[spec.entity().ordinal()];
+        int at = table == null ? -1 : table.specs().indexOf(spec);
+        if (at < 0) {
+            throw new IllegalArgumentException(spec + " is not one of " + specs);
+        }
+        return at;
+    }
+
+    /** Records found twice in the journal and counted once. */
+    public long skipped() {
+        return skipped;
+    }
+}
