@@ -15,10 +15,8 @@ out/
 
 # Local secrets and runtime data
 .env
-logs/
-data/
-journal/
-snapshots/
+/logs/
+/data/
 *.hprof
 *.jfr
 

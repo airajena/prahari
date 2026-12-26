@@ -39,10 +39,27 @@ tasks.test {
     }
 }
 
+// The crash test kills a real process twice by default. Pass -Dprahari.crash.runs=50 for the full run.
+tasks.test {
+    providers.systemProperty("prahari.crash.runs").orNull?.let {
+        systemProperty("prahari.crash.runs", it)
+        outputs.upToDateWhen { false }
+    }
+}
+
 // Rule golden files: ./gradlew :prahari-core:test -PupdateGolden rewrites the .expected files.
 tasks.test {
     if (providers.gradleProperty("updateGolden").isPresent) {
         systemProperty("prahari.updateGolden", "true")
         outputs.upToDateWhen { false }
     }
+}
+
+tasks.register<JavaExec>("journalInspect") {
+    group = "application"
+    description = "Prints decisions from a journal: --args=\"<dir> request <id> | decision <id> | last <count>\""
+    classpath = sourceSets["main"].runtimeClasspath
+    mainClass = "io.github.airajena.prahari.core.journal.JournalInspect"
+    javaLauncher = javaToolchains.launcherFor(java.toolchain)
+    jvmArgs("-Dstdout.encoding=UTF-8")
 }

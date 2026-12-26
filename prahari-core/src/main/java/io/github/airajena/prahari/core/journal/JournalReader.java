@@ -1,0 +1,181 @@
+package io.github.airajena.prahari.core.journal;
+
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.channels.FileChannel;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Objects;
+
+/**
+ * Reads a journal from its first record to its last (06 §3.9).
+ *
+ * <p>A half-written end is normal after a crash, and can only be at the end of a boot's last file.
+ * Damage anywhere else is corruption: the reader reports it, skips to the next valid record and goes
+ * on, so one bad sector does not cost the rest of the day.
+ */
+public final class JournalReader {
+
+    /** Receives the journal in order. */
+    public interface Visitor {
+
+        /** The next file starts. {@code bootId} changes when the process was restarted. */
+        default void segment(String file, long bootId, int shardCount) {}
+
+        void decision(JournaledDecision decision);
+
+        default void damage(Damage damage) {}
+    }
+
+    /**
+     * Bytes that are not valid records.
+     *
+     * @param offset where they start in the file
+     * @param bytes how many were skipped
+     */
+    public record Damage(Kind kind, String file, long offset, long bytes) {
+
+        public enum Kind {
+            /** The half-written end a crash leaves behind. Those decisions were never durable. */
+            TORN_TAIL,
+            /** A damaged file. Decisions that were durable are gone. */
+            CORRUPTION
+        }
+    }
+
+    private static final int WINDOW_BYTES = 1 << 20;
+
+    private final Path dir;
+
+    public JournalReader(Path dir) {
+        this.dir = Objects.requireNonNull(dir, "dir");
+    }
+
+    /**
+     * Reads everything.
+     *
+     * @throws JournalFormatException if a newer build wrote a file
+     */
+    public void read(Visitor visitor) throws IOException {
+        List<SegmentName> names = SegmentName.list(dir);
+        List<SegmentHeader> headers = new ArrayList<>(names.size());
+        for (SegmentName name : names) {
+            headers.add(header(name));
+        }
+        for (int i = 0; i < names.size(); i++) {
+            SegmentHeader header = headers.get(i);
+            SegmentHeader following = i + 1 < headers.size() ? headers.get(i + 1) : null;
+            if (header == null) {
+                SegmentHeader before = i > 0 ? headers.get(i - 1) : null;
+                boolean midBoot = before != null && following != null && before.bootId() == following.bootId();
+                try (Window file = new Window(names.get(i))) {
+                    boolean torn = !midBoot && file.nextValidRecord(0) < 0;
+                    if (!torn) {
+                        readRecords(names.get(i), file, 0, false, visitor);
+                    } else {
+                        visitor.damage(
+                                new Damage(Damage.Kind.TORN_TAIL, names.get(i).toString(), 0, file.size));
+                    }
+                }
+                continue;
+            }
+            // An unreadable header after this one means a boot died while creating a file: possibly this one's.
+            boolean lastOfBoot = following == null || following.bootId() != header.bootId();
+            visitor.segment(names.get(i).toString(), header.bootId(), header.shardCount());
+            try (Window file = new Window(names.get(i))) {
+                readRecords(names.get(i), file, SegmentHeader.BYTES, lastOfBoot, visitor);
+            }
+        }
+    }
+
+    private SegmentHeader header(SegmentName name) throws IOException {
+        try (Window file = new Window(name)) {
+            return file.load(0, SegmentHeader.BYTES) ? SegmentHeader.decode(file.view(0)) : null;
+        }
+    }
+
+    private static void readRecords(SegmentName name, Window file, long from, boolean mayBeTorn, Visitor visitor)
+            throws IOException {
+        long pos = from;
+        while (pos < file.size) {
+            int length = file.validRecordAt(pos);
+            if (length > 0) {
+                JournaledDecision decision;
+                try {
+                    decision = RecordCodec.decode(file.buffer, file.index(pos));
+                } catch (JournalFormatException e) {
+                    throw new JournalFormatException(name + " at byte " + pos + ": " + e.getMessage());
+                }
+                visitor.decision(decision);
+                pos += length;
+                continue;
+            }
+            long resume = file.nextValidRecord(pos + 1);
+            boolean torn = resume < 0 && mayBeTorn;
+            long end = resume < 0 ? file.size : resume;
+            visitor.damage(
+                    new Damage(torn ? Damage.Kind.TORN_TAIL : Damage.Kind.CORRUPTION, name.toString(), pos, end - pos));
+            pos = end;
+        }
+    }
+
+    /** A sliding view of one file, always big enough for a whole record. */
+    private final class Window implements AutoCloseable {
+
+        private final FileChannel channel;
+        private final long size;
+        private final ByteBuffer buffer =
+                ByteBuffer.allocate(WINDOW_BYTES).order(ByteOrder.LITTLE_ENDIAN).limit(0);
+        private long start;
+
+        Window(SegmentName name) throws IOException {
+            this.channel = FileChannel.open(name.in(dir), StandardOpenOption.READ);
+            this.size = channel.size();
+        }
+
+        /** Makes sure {@code bytes} bytes from {@code pos} are in the buffer, or as many as the file has. */
+        boolean load(long pos, int bytes) throws IOException {
+            long wanted = Math.min(bytes, size - pos);
+            if (pos < start || pos + wanted > start + buffer.limit()) {
+                buffer.clear();
+                start = pos;
+                while (buffer.hasRemaining() && channel.read(buffer, start + buffer.position()) > 0) {
+                    // until the buffer is full or the file ends
+                }
+                buffer.flip();
+            }
+            return pos + bytes <= start + buffer.limit();
+        }
+
+        int index(long pos) {
+            return (int) (pos - start);
+        }
+
+        ByteBuffer view(long pos) {
+            return buffer.slice(index(pos), buffer.limit() - index(pos)).order(ByteOrder.LITTLE_ENDIAN);
+        }
+
+        int validRecordAt(long pos) throws IOException {
+            load(pos, RecordCodec.MAX_RECORD_BYTES);
+            return RecordCodec.validRecordAt(buffer, index(pos));
+        }
+
+        /** Where the next valid record starts at or after {@code from}, or -1. Slow, but rarely needed. */
+        long nextValidRecord(long from) throws IOException {
+            for (long pos = from; pos < size; pos++) {
+                if (validRecordAt(pos) > 0) {
+                    return pos;
+                }
+            }
+            return -1;
+        }
+
+        @Override
+        public void close() throws IOException {
+            channel.close();
+        }
+    }
+}
