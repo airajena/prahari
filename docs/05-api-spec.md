@@ -322,6 +322,7 @@ These apply to every endpoint below.
 | **Auth** | Header `X-Api-Key: <key>` on every request except `GET /health`. Missing or wrong key → `401 UNAUTHORIZED` (FR-47). Keys are configured outside the repository as `name:SHA-256-hash` pairs, read at startup from an environment variable or an external config file (NFR-11). There is no key table in Postgres. The key's **name** is recorded as `createdBy` / `publishedBy`, so every change has an author. Key handling is detailed in [12 Security and privacy](12-security-and-privacy.md). |
 | **Format** | JSON, UTF-8. Field names in `camelCase`. Clients must ignore fields they don't recognise (§4.2). |
 | **Times** | ISO-8601 in UTC, for example `2026-12-24T10:15:00Z`. |
+| **Unknown fields** | A request with a field the server doesn't know is refused with `400`. A misspelt `timeLimitMs` must not be ignored silently. |
 | **Money** | Whole paise in fields ending `Paise`, for example `"fallbackThresholdPaise": 200000`. Rule *conditions* are written in rupees ([04 §5.2](04-rule-language-spec.md#52-money-rupees-in-paise-inside)). |
 | **Durations** | Milliseconds in fields ending `Ms`. |
 | **Startup** | The admin port opens during recovery so `/health` can report progress. Until recovery finishes, every other endpoint returns `503 NOT_READY`. |
@@ -373,6 +374,7 @@ Every error, from every endpoint, has the same JSON shape:
 | 400 | `VALIDATION_FAILED` | Bad JSON, a missing field, or a value out of range. `details` says which. |
 | 401 | `UNAUTHORIZED` | Missing or wrong `X-Api-Key`. |
 | 404 | `NOT_FOUND` | No such rule, rule-set version or job. |
+| 405 | `METHOD_NOT_ALLOWED` | The path exists, but not with this HTTP method. |
 | 409 | `ALREADY_EXISTS` | A rule with this ID already exists. |
 | 409 | `VERSION_CONFLICT` | `baseVersion` isn't the latest version: someone else changed the rule first (§3.5, R4). |
 | 409 | `INVALID_MODE_TRANSITION` | That mode change isn't allowed (§3.5, R5). |
@@ -382,12 +384,14 @@ Every error, from every endpoint, has the same JSON shape:
 | 409 | `BACKTEST_REQUIRED` | **V2:** an assistant-drafted rule needs a finished back-test before `SHADOW` (FR-59). |
 | 409 | `BACKFILL_REQUIRED` | **V2:** the rule uses a counter that is still cold and hasn't been backfilled (FR-37). |
 | 409 | `RULE_NOT_PUBLISHED` | **V2:** backfill asked for a rule that isn't in the active rule set. |
+| 415 | `UNSUPPORTED_MEDIA_TYPE` | The body isn't sent as `application/json`. |
 | 422 | `RULE_COMPILE_FAILED` | The rule's condition (or V2 segment) doesn't compile. `details` has line and column. |
 | 422 | `PUBLISH_FAILED` | At least one `SHADOW`/`LIVE` rule doesn't compile. Nothing changed (FR-33). |
+| 422 | `PROFILES_REFUSED` | The new profile version is incomplete, or there isn't enough free memory for it. The old profiles stay (P1). |
 | 422 | `ASSIST_FAILED` | **V2:** the assistant couldn't produce a rule that compiles. |
 | 429 | `JOB_QUEUE_FULL` | Too many back-test or backfill jobs are waiting. A `Retry-After` header says how many seconds to wait. |
 | 503 | `NOT_READY` | Startup recovery is still running. |
-| 503 | `DEPENDENCY_UNAVAILABLE` | Postgres (or, in V2, the LLM provider) can't be reached. Nothing changed. |
+| 503 | `DEPENDENCY_UNAVAILABLE` | Postgres (or, in V2, the LLM provider) can't be reached. Live decisions go on unchanged. If the connection broke while a change was being saved, check whether it was saved before sending it again. |
 | 500 | `INTERNAL` | A bug. Logged with the `traceId`. |
 
 **Why 422 for compile errors?** `400` means "your request is malformed". A rule that doesn't compile is well-formed JSON with a problem in its *content*. `422 Unprocessable Content` says exactly that, so clients can show compiler errors differently from typos in the JSON.
@@ -419,7 +423,7 @@ A rule's fields are defined in [04 Rule language spec §2](04-rule-language-spec
 }
 ```
 
-`rolloutPercent` and `segment` appear only in V2.
+`rolloutPercent` and `segment` appear only in V2. `createdAt` and `createdBy` belong to this version of the rule. `featurePlan` is `null` if a stored rule doesn't compile any more; such a rule can still be read and disabled. The pair functions have the entity `pair`.
 
 **Important: rule changes take effect only when you publish.** Creating, editing or changing the mode of a rule changes what's stored in Postgres. Live traffic keeps using the active rule set until the next publish (S1) builds a new one. This two-step flow (change, then publish) means several changes can go live together, atomically, and a mistake can be caught before anything is affected.
 
@@ -483,7 +487,7 @@ Errors: `404 NOT_FOUND` (no such rule, or no such version).
 
 `GET /api/v1/rules?mode=LIVE&checkpoint=PAYMENT&limit=50&cursor=...` — covers FR-46.
 
-Filters are optional. `mode` may be repeated (`?mode=LIVE&mode=SHADOW`). Each item is the latest version of a rule, without `featurePlan` to keep the list small.
+The newest *rule* comes first, however often it was edited. Filters are optional. `mode` may be repeated (`?mode=LIVE&mode=SHADOW`). Each item is the latest version of a rule, without `featurePlan` to keep the list small.
 
 Response `200 OK`:
 
@@ -602,7 +606,7 @@ Errors: `404 NOT_FOUND`.
 
 `POST /api/v1/rules/validate` — covers FR-27, FR-28, FR-29.
 
-Compiles a rule and returns the result. Nothing is saved. This is what an editor would call on every keystroke. `id` is optional and is used only in messages.
+Compiles a rule and returns the result. Nothing is saved. This is what an editor would call on every keystroke. `id` and `action` are optional and only make the messages nicer.
 
 Request:
 
@@ -755,7 +759,7 @@ Response `201 Created`: the S1 response shape, for the new version (`"version": 
 ```json
 {
   "code": "RULES_DIFFER_FROM_ACTIVE",
-  "message": "The stored rules and modes still match rule set 12. The next normal publish will build from them again unless you edit them first."
+  "message": "The stored rules and modes did not change with this rollback. The next normal publish will build from them again unless you edit them first."
 }
 ```
 
@@ -920,7 +924,9 @@ Response `200 OK`:
 }
 ```
 
-Errors: `409 RELOAD_IN_PROGRESS`, `503 DEPENDENCY_UNAVAILABLE`.
+If the newest version is already in use, nothing is loaded and `profileVersion` equals `previousVersion`.
+
+Errors: `409 RELOAD_IN_PROGRESS`, `422 PROFILES_REFUSED`, `503 DEPENDENCY_UNAVAILABLE`.
 
 #### P2. Current profile version
 
@@ -962,7 +968,9 @@ Response `200 OK` when `status` is `UP` or `DEGRADED`; `503` when `STARTING` or 
 | `STARTING` | Recovery is replaying the journal. The decision port is closed. |
 | `UP` | Everything is working. |
 | `DEGRADED` | Decisions are still served, but something needs attention: the journal writer is more than 1 second behind, or Postgres is unreachable (so admin changes fail). |
-| `DOWN` | Decisions can't be served. |
+| `DOWN` | Decisions can't be served: a shard or the journal thread has died. |
+
+`recovery.progressPercent` grows with each hourly journal file. `postgres` is checked in the background every 2 seconds, so this open endpoint never waits for the database and can't be used to flood it. `decisionPort` is `CLOSED` until the gRPC server arrives in M9.
 
 Prometheus metrics are at `/actuator/prometheus` on the same port (design doc §15). They are described in [11 Observability](11-observability.md).
 
@@ -1177,7 +1185,9 @@ These are gaps the earlier docs left open. Each is the smallest sensible choice.
 22. **Profile reload is synchronous** and returns the new version. A second reload while one is running gets `409`.
 23. **Health statuses** are `STARTING`, `UP`, `DEGRADED` and `DOWN`. `DEGRADED` means the journal is more than 1 s behind or Postgres is unreachable.
 24. **V2 rollout has its own endpoint** (`PUT /rules/{id}/rollout`) that still creates a new rule version.
-25. **V2 assistant rules** need a `SUCCEEDED` back-test of their current version before `SHADOW`. The default back-test range is the last 24 hours.
+25. **Requests with unknown fields are refused**, while clients must ignore unknown fields in answers. A typo in a publish would otherwise be ignored without a word.
+26. **"Active" means what the engine runs**, not the newest row in Postgres. The two differ only after a publish whose commit worked but whose answer got lost.
+27. **V2 assistant rules** need a `SUCCEEDED` back-test of their current version before `SHADOW`. The default back-test range is the last 24 hours.
 26. **V2 backfill gate:** moving to `LIVE` is refused while a needed counter is younger than its window and not backfilled, unless `skipBackfill: true` is sent. Backfill is only for rules already in the active rule set.
 27. **Pagination is cursor-based:** `limit` 1–200, default 50, newest first.
 28. **Reason codes are never shown to end users.** Rule IDs are descriptive (04's format), so callers keep reason codes internal (§2.7).

@@ -158,8 +158,8 @@ You may have heard that passwords need *slow* hashes (bcrypt, Argon2). That's be
 
 | Step | What happens |
 |---|---|
-| **Create** | A small command (`generate-api-key <name>`) creates a random key such as `prh_3kTq...`, prints it **once**, and prints its SHA-256 hash. The person saves the key in their password manager. Only the hash and name go into Prahari's configuration. |
-| **Configure** | Prahari reads a list of `name:hash` pairs from an environment variable or a config file outside the repo. Example names: `analyst-aira`, `ci-tests`. |
+| **Create** | A small command (`./gradlew :prahari-server:generateApiKey --args="<name>"`) creates a random key such as `prh_3kTq...`, prints it **once**, and prints its SHA-256 hash. The person saves the key in their password manager. Only the hash and name go into Prahari's configuration. |
+| **Configure** | Prahari reads a list of `name:hash` pairs, separated by commas, from the environment variable `PRAHARI_ADMIN_KEYS` (or the setting `prahari.admin-keys` in a config file outside the repo). Without any key, or with a malformed pair, it refuses to start. The same name may appear twice, which is what rotating needs. Example names: `analyst-aira`, `ci-tests`. |
 | **Use** | The client sends the key in a request header (exact header in the [API spec](05-api-spec.md)). Prahari hashes it and compares with each stored hash using a **constant-time comparison** (`MessageDigest.isEqual`), so an attacker can't learn anything from how long the comparison takes. |
 | **Rotate** | (1) Generate a new key and add its hash alongside the old one. (2) Restart Prahari (V1 reads the list at startup). (3) Move clients to the new key. (4) Remove the old hash and restart again. At every moment at least one valid key works, so clients never break. |
 | **Revoke** | Remove the hash and restart. Do this immediately if a key leaks, then check the audit log for anything done with it. |
@@ -183,7 +183,7 @@ Every admin action that changes something writes one audit event. Read-only call
 | `action` | `rule.create`, `rule.edit`, `rule.mode_change`, `ruleset.publish`, `ruleset.rollback`, `profiles.reload`, `backtest.start`, `backtest.cancel`, `assist.generate` (V2), `backfill.start` (V2) |
 | `target` | `rule MULE_FAN_IN v3`, `ruleset 42` |
 | `details` | `previousVersion: 41`, `fromMode: SHADOW, toMode: LIVE` |
-| `result` | `success` / `rejected` (with the reason, for example compile error) |
+| `result` | `success`, `rejected` (with the error code as `reason`) or `failed` (for example Postgres is down) |
 | `sourceIp` | `127.0.0.1` |
 
 **Where it goes:**
@@ -233,7 +233,7 @@ A real payment company would do all of the following. A portfolio project doesn'
 
 1. **Assumptions A1–A4 are explicit:** trusted network for gRPC, trusted machine and OS permissions for the journal, synthetic data only, plain HTTP admin API on localhost in V1.
 2. **mTLS on gRPC, TLS on the admin API, journal HMAC/hash chain, ID tokenisation, Kafka authentication and key rotation without restart are "Future"**, documented but not in any milestone.
-3. **API keys:** 32 random bytes with a `prh_` prefix, stored as SHA-256 hashes in a `name:hash` list read from an environment variable or an external config file at startup. Constant-time comparison. Rotation and revocation need a restart in V1. A small `generate-api-key` command creates keys.
+3. **API keys:** 32 random bytes with a `prh_` prefix, stored as SHA-256 hashes in a `name:hash` list read from an environment variable or an external config file at startup. Constant-time comparison. Rotation and revocation need a restart in V1. A small `generateApiKey` Gradle task creates keys. No valid key configured means no start.
 4. **Only the `prometheus` actuator endpoint is exposed.** `/actuator/prometheus` and `GET /api/v1/health` need no API key (they carry no secrets); every other admin route does.
 5. **Callers must never show reason codes to end users** ([05 API spec](05-api-spec.md) §2.7). Rule IDs use the [04 spec](04-rule-language-spec.md) format and may be descriptive (for example `MULE_FAN_IN`).
 6. **The compiler enforces size limits**, with the numbers set in the [rule language spec §11.2](04-rule-language-spec.md#112-bounded-cost) (4,000 characters, 200 nodes, depth 32, 500 active rules per rule set, and others).

@@ -6,7 +6,7 @@
 
 | | |
 |---|---|
-| **Status** | V1 built in M7, except the parts marked M8, M9 and M10 |
+| **Status** | V1 built in M7 and M8, except the parts marked M9 and M10 |
 | **Owner** | Aira Jena |
 | **Last updated** | 2026-12-28 |
 | **Related** | [01 Product requirements](01-product-requirements.md#8-fraud-scenarios-the-system-must-catch-simulated) (fraud scenarios), [02 Requirements spec](02-requirements-spec.md) (FR-42, FR-48 to FR-51), [03 Design doc](03-design-doc.md), [08 Test plan](08-test-plan.md), [09 Benchmark plan](09-benchmark-plan.md) |
@@ -313,8 +313,8 @@ Because the live amounts and the profile amounts come from the same picker, they
 ### 8.2 How profiles get into Postgres
 
 1. `prahari-sim profiles` writes two CSV files, `users.csv` and `payees.csv`. Every `run` writes them too, into `profiles/`. Their columns have the names of the table columns.
-2. **(M8)** With `--load-postgres`, it bulk-loads them using Postgres `COPY` (much faster than row-by-row inserts for 200,000+ rows) into the profile tables defined in [06 Data and storage](06-data-and-storage.md), as a new profile version.
-3. **(M8)** It then calls Prahari's admin "reload profiles" endpoint ([API spec](05-api-spec.md)), so the server swaps in the new version (FR-22, FR-23). In fast-forward mode, the in-process engine loads them at start.
+2. With `--load-postgres`, `prahari-sim profiles` bulk-loads them using Postgres `COPY` (much faster than row-by-row inserts for 200,000+ rows) into the profile tables defined in [06 Data and storage](06-data-and-storage.md), as a new profile version. All in one transaction, so a failure leaves nothing behind.
+3. With `--admin`, it then calls Prahari's admin "reload profiles" endpoint ([API spec](05-api-spec.md)), so the server swaps in the new version (FR-22, FR-23). In fast-forward mode, the in-process engine loads them at start.
 
 ---
 
@@ -504,14 +504,13 @@ Build the command-line tool once:
 
 It needs a JDK 25 in `JAVA_HOME`. `./gradlew :prahari-sim:trafficDemo` runs a day with 50,000 users without any setup.
 
-From M8 on, the admin API key is read from the `PRAHARI_API_KEY` environment variable, never from a flag or a file in the repo (NFR-11).
+Secrets are read only from the environment, never from a flag or a file in the repo (NFR-11): the admin API key from `PRAHARI_API_KEY`, the database login from `PRAHARI_DB_USER` and `PRAHARI_DB_PASSWORD`.
 
-**1. Generate profiles, and from M8 on load them into Postgres:**
+**1. Generate profiles, or generate them and load them into Postgres:**
 
 ```bash
 prahari-sim profiles --seed 42 --users 200000 --out runs/profiles-seed42
 
-# M8
 prahari-sim profiles --seed 42 --users 200000 \
   --out runs/profiles-seed42 \
   --load-postgres jdbc:postgresql://localhost:5432/prahari \

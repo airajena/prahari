@@ -61,8 +61,8 @@ flowchart LR
 | Convention | Rule | Why |
 |---|---|---|
 | **Money** | `BIGINT` paise, never `NUMERIC` or `REAL`. Column names end in `_paise`. | Same as the Java code: whole numbers, no rounding ([ADR-011](adr/ADR-011-money-as-paise.md)). ₹2,000 is stored as `200000`. |
-| **Time** | `TIMESTAMPTZ`, always written in UTC. | No time-zone surprises. Daylight-saving time can't break anything. |
-| **IDs we generate** | `BIGINT GENERATED ALWAYS AS IDENTITY` | The modern Postgres way to auto-number rows. (Older code uses `BIGSERIAL`; same idea.) |
+| **Time** | `TIMESTAMPTZ`, always written in UTC. Defaults are `clock_timestamp()`, not `now()`: `now()` is the start of the transaction, so a change that waited for a lock would look older than the change it waited for. | No time-zone surprises. Daylight-saving time can't break anything. |
+| **IDs the database generates** | `BIGINT GENERATED ALWAYS AS IDENTITY` | The modern Postgres way to auto-number rows. (Older code uses `BIGSERIAL`; same idea.) |
 | **Fixed lists of values** (modes, statuses) | `TEXT` plus a `CHECK (... IN (...))` constraint | Easier to change later than Postgres `ENUM` types, and still rejects typos. |
 | **Who did it** | `created_by` / `published_by` hold the API key's `name` | So every change can be traced to a person. API keys themselves are not in Postgres: they come from configuration ([12 Security and privacy](12-security-and-privacy.md) §6). |
 | **Migrations** | Flyway files in `prahari-server/src/main/resources/db/migration/` | Flyway runs each file once, in order, and records which ones ran. |
@@ -73,7 +73,9 @@ flowchart LR
 
 ```sql
 -- V1__init.sql : Prahari V1 schema
--- Money is BIGINT paise. Time is TIMESTAMPTZ (UTC).
+-- Money is BIGINT paise. Time is TIMESTAMPTZ (UTC). Defaults use clock_timestamp(), not now():
+-- now() is the start of the transaction, so a change that waited for a lock would look older
+-- than the change it waited for.
 
 ------------------------------------------------------------------
 -- Rules and their versions
@@ -82,7 +84,7 @@ CREATE TABLE rules (
     rule_id      TEXT        PRIMARY KEY
                  CHECK (rule_id ~ '^[A-Z][A-Z0-9_]{2,63}$'
                         AND rule_id NOT LIKE 'FALLBACK\_%'),
-    created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
     created_by   TEXT        NOT NULL
 );
 
@@ -93,11 +95,10 @@ CREATE TABLE rule_versions (
     checkpoint      TEXT        NOT NULL
                     CHECK (checkpoint IN ('PAYMENT', 'ADD_PAYEE')),
     action          TEXT        NOT NULL
-                    CHECK (action IN ('ALLOW', 'CHALLENGE', 'REVIEW', 'BLOCK')),
-    source          TEXT        NOT NULL,   -- the rule text exactly as written
+                    CHECK (action IN ('CHALLENGE', 'REVIEW', 'BLOCK')),
+    condition       TEXT        NOT NULL,   -- exactly as the analyst wrote it
     description     TEXT        NOT NULL,
-    change_note     TEXT,                   -- "why I changed this"
-    created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
     created_by      TEXT        NOT NULL,
     UNIQUE (rule_id, version_no)
 );
@@ -111,7 +112,7 @@ CREATE TABLE rule_mode_changes (
     to_mode      TEXT        NOT NULL
                  CHECK (to_mode IN ('DRAFT', 'SHADOW', 'LIVE', 'DISABLED')),
     reason       TEXT,
-    changed_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    changed_at   TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
     changed_by   TEXT        NOT NULL
 );
 CREATE INDEX rule_mode_changes_by_rule ON rule_mode_changes (rule_id, change_id);
@@ -120,8 +121,8 @@ CREATE INDEX rule_mode_changes_by_rule ON rule_mode_changes (rule_id, change_id)
 -- Published rule sets
 ------------------------------------------------------------------
 CREATE TABLE rule_sets (
-    rule_set_version         BIGINT      GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    published_at             TIMESTAMPTZ NOT NULL DEFAULT now(),
+    rule_set_version         BIGINT      PRIMARY KEY CHECK (rule_set_version >= 1),
+    published_at             TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
     published_by             TEXT        NOT NULL,
     time_limit_ms            INT         NOT NULL DEFAULT 20
                              CHECK (time_limit_ms BETWEEN 1 AND 200),
@@ -130,7 +131,6 @@ CREATE TABLE rule_sets (
     rollback_of              BIGINT      REFERENCES rule_sets (rule_set_version),
     feature_table            JSONB       NOT NULL,  -- feature names in index order
     language_version         SMALLINT    NOT NULL DEFAULT 1,  -- 04 §15
-    compiler_version         TEXT        NOT NULL,
     note                     TEXT
 );
 
@@ -155,7 +155,7 @@ CREATE TABLE profile_loads (
     as_of_date      DATE        NOT NULL,   -- facts describe data up to the end of this day
     user_count      INT,                    -- filled in when status becomes READY
     payee_count     INT,
-    created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
     ready_at        TIMESTAMPTZ,
     activated_at    TIMESTAMPTZ,
     error_message   TEXT
@@ -207,7 +207,7 @@ CREATE TABLE backtest_jobs (
     warnings                   JSONB       NOT NULL DEFAULT '[]',
     error_message              TEXT,
     requested_by               TEXT        NOT NULL,
-    created_at                 TIMESTAMPTZ NOT NULL DEFAULT now(),
+    created_at                 TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
     started_at                 TIMESTAMPTZ,
     finished_at                TIMESTAMPTZ,
     CHECK (range_to > range_from),
@@ -261,10 +261,9 @@ A rule is a named idea, like `ATO_NEW_DEVICE_BIG_AMOUNT`. This table only says "
 | `rule_version_id` | Unique number for this exact version. Rule sets point to this. |
 | `rule_id` | Which rule this is a version of. |
 | `version_no` | 1, 2, 3… within one rule. |
-| `checkpoint`, `action` | Copied out of the rule text by the compiler when the version is saved, so lists and filters don't need to parse rule text. The rule text is the truth; these are a convenience. |
-| `source` | The rule text exactly as the analyst wrote it ([04 Rule language spec](04-rule-language-spec.md)). |
+| `checkpoint`, `action` | Where the rule runs and what a match does. |
+| `condition` | The rule's condition exactly as the analyst wrote it ([04 Rule language spec](04-rule-language-spec.md)). |
 | `description` | What the rule is for, in plain words. |
-| `change_note` | Optional "why I changed it". Good habit, like a commit message. |
 | `created_at`, `created_by` | When and by whom. |
 
 A version is saved only if it compiles. The validate step runs first, so broken rule text never reaches the table (FR-27, FR-28).
@@ -275,18 +274,17 @@ A mode change (`DRAFT`, `SHADOW`, `LIVE`, `DISABLED`, FR-31) is **not** a new ve
 
 #### `rule_sets`: every publish
 
-A rule set is the frozen bundle of rules that was live at one moment. Each publish (and each rollback) adds one row. The **active** rule set is always the row with the highest `rule_set_version`.
+A rule set is the frozen bundle of rules that was live at one moment. Each publish (and each rollback) adds one row. The **active** rule set is the one the engine runs. That is the row with the highest `rule_set_version`, except if a publish was saved but its answer got lost before the swap; the next publish or restart then catches up.
 
 | Column | Meaning |
 |---|---|
-| `rule_set_version` | 1, 2, 3… This number is written into every journal record and every decision response (FR-4). |
+| `rule_set_version` | 1, 2, 3… without gaps. The server picks the number, because the compiled rule set carries it before it is saved. It is written into every journal record and every decision response (FR-4). |
 | `published_at`, `published_by` | When and by whom. |
 | `time_limit_ms` | The decision time limit for this rule set. Default 20 ms (FR-7, FR-10). |
 | `fallback_threshold_paise` | Fallback answer is `ALLOW` at or below this amount, else `REVIEW`. Default 200,000 paise = ₹2,000 (FR-8, FR-10). |
 | `rollback_of` | If this publish was a rollback, the older version it copied. Otherwise NULL (FR-35). |
-| `feature_table` | A JSON list of feature names: all counters, then all profile fields, for example `["count(user, 1h, PAYMENT)", "profile.user.max_amount_30d", ...]`. Compiling the same rules again gives the same order. Journal records store a feature's *position* in this list instead of its name, to save space. This column lets anyone decode old journal records without recompiling. |
+| `feature_table` | A JSON list of feature names: all counters, then all profile fields, for example `["count(user, 1h, PAYMENT)", "profile.user.max_amount_30d", ...]`. Compiling the same rules again gives the same order. Journal records store a feature's *position* in this list instead of its name, to save space. This column lets anyone decode old journal records without recompiling. At startup Prahari compares it with a fresh compilation: a rule set whose features would now be numbered differently is not used. |
 | `language_version` | The rule-language version the rules were compiled with ([04 Rule language spec](04-rule-language-spec.md) §15). Shown as `languageVersion` in the API. |
-| `compiler_version` | Which compiler build produced it. Helps explain any difference if old rules are recompiled later. |
 | `note` | Optional publish message (the API's `comment`). |
 
 **Rollback creates a new version.** Rolling back to version 7 inserts a new row (say version 12) with the same rules and config as 7, and `rollback_of = 7`. Versions only ever go up, so "which rule set was active at time T?" is always "the newest row published before T".
@@ -315,6 +313,8 @@ Profiles are refreshed in whole batches. Each batch is one **profile version**.
 | `user_count`, `payee_count` | How many rows were written. Prahari checks it loaded exactly this many (§4.7). |
 | `created_at`, `ready_at`, `activated_at` | When each step happened. |
 | `error_message` | Why a load failed. |
+
+At startup Prahari loads the `ACTIVE` version, even if a newer one is `READY`: only a reload switches. If there never was an active one, it takes the newest `READY`.
 
 **How a new version arrives:** the writer inserts a `profile_loads` row with status `WRITING`, bulk-inserts all profile rows with that version, then sets `READY` and the row counts in one transaction. Prahari never loads a `WRITING` version, so it never sees half a batch.
 
@@ -394,8 +394,8 @@ The rule and rule-set tables hold hundreds of rows, not millions. Their indexes 
 
 | When | Query (simplified) |
 |---|---|
-| **Startup: load the rule set** | `SELECT * FROM rule_sets ORDER BY rule_set_version DESC LIMIT 1`, then its `rule_set_rules` joined to `rule_versions`. |
-| **Publish** | In one transaction: lock with `SELECT pg_advisory_xact_lock(42)` so two publishes can't race; read every rule's latest version and current mode; keep `SHADOW` and `LIVE`; compile all of them in Java; if all compile, insert the `rule_sets` row and its `rule_set_rules` rows; commit; then swap the in-memory rule set. If anything fails, roll back and change nothing (FR-33). |
+| **Startup: load the rule sets** | Every row of `rule_sets`, oldest first, each with its `rule_set_rules` joined to `rule_versions`. The last one becomes active. Recovery needs the older ones, because the journal refers to them. If there is none at all, this is the first start: Prahari publishes an empty rule set as version 1. |
+| **Publish** | Take the publish lock, a lock inside the process. Read every rule's latest version and current mode in one statement; keep `SHADOW` and `LIVE`; compile all of them in Java. If all compile, insert the `rule_sets` row and its `rule_set_rules` rows in one transaction, commit, swap the in-memory rule set, and only then release the lock. If anything fails, nothing changes (FR-33). A lock in Postgres would end with the commit, *before* the swap, so two publishes could swap in the wrong order. |
 | **Startup: load profiles** | `SELECT ... FROM profiles_user WHERE profile_version = :active` streamed with a cursor (fetch size 10,000) so 200,000 rows never sit in one giant result list. Same for payees. |
 | **Reload profiles** | Same query for the newest `READY` version, then mark it `ACTIVE` and the old one `RETIRED` (§4.7). |
 | **Back-test worker** | `SELECT ... FROM backtest_jobs WHERE status = 'QUEUED' ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED`. |
@@ -863,8 +863,8 @@ Keys with no activity for 26 hours of event time are removed so memory doesn't g
 ### 4.7 The profile store
 
 - An immutable object holding: a primitive map `userIdHash → UserProfile`, another for payees, and the `profileVersion`.
-- **Reload** (FR-22, FR-23): a background thread streams version K from Postgres into a *new* object. It checks the row counts match `profile_loads.user_count` and `payee_count`. Only if everything succeeds is the new object swapped in with one `AtomicReference.set()`, and the version marked `ACTIVE` in Postgres. Any failure throws the half-built object away: decisions keep using the old one.
-- Before starting, the reload checks free heap is at least twice the current profile store's size. Otherwise it refuses with a clear error instead of risking running out of memory.
+- **Reload** (FR-22, FR-23): the admin request's thread streams version K from Postgres into a *new* object. It checks the row counts match `profile_loads.user_count` and `payee_count`. Only if everything succeeds is the version marked `ACTIVE` in Postgres and then the new object swapped in with one `AtomicReference.set()`. Any failure throws the half-built object away: decisions keep using the old one.
+- Before starting, the reload checks that free heap is at least twice the size of the profiles it is about to load, at 256 bytes each. (Measured with 8-character IDs: 114 bytes each, 163 at the peak of a load.) Otherwise it refuses with a clear error instead of risking running out of memory.
 - A missing profile returns a shared, immutable default object (FR-25).
 
 ---
@@ -1034,3 +1034,5 @@ These fill gaps the design doc left open. Each is the smallest sensible choice. 
 28. **Back-test jobs and V2 assistant logs are kept 90 days** (§8).
 29. **The journal `DECISION` record also stores the caller's `is_new` flags (flag bits), `client_time` and `metadata`**, so facts replay sees the request fields rules use and the API spec's "metadata is journaled" holds (§3.5).
 30. **A full or slow journal disk never blocks decisions and never silently drops records**: the writer retries, its queue fills, and new requests get `FALLBACK_OVERLOAD` (§3.8).
+31. **Rule-set versions are numbered by the server** (highest + 1, under the publish lock), not by an identity column. A refused publish leaves no gap, and the primary key still stops a second process from using the same number (§2.2, §2.5).
+32. **The first start publishes an empty rule set** as version 1, by `prahari`. If there is a journal but no rule set, Prahari refuses to start: the database and the data directory don't belong together (§2.5).

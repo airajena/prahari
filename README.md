@@ -33,12 +33,34 @@ cp .env.example .env     # then set real passwords
 docker compose --env-file .env -f deploy/docker-compose.yml up -d
 ```
 
+### Run the server
+
+So far it has the admin API; the gRPC port for decisions comes with milestone M9.
+
+```bash
+./gradlew -q :prahari-server:generateApiKey --args="me"   # put the name:hash line into .env, keep the key
+set -a; . ./.env; set +a                                  # Git Bash, Linux or macOS
+./gradlew :prahari-server:bootRun
+```
+
+In a second terminal:
+
+```bash
+export PRAHARI_API_KEY=<the key>
+curl http://localhost:8080/api/v1/health
+curl -H "X-Api-Key: $PRAHARI_API_KEY" -H "Content-Type: application/json" \
+  http://localhost:8080/api/v1/rules/validate \
+  -d '{"checkpoint": "PAYMENT", "condition": "device.is_new && txn.amount > 10000"}'
+```
+
+All endpoints: [docs/05-api-spec.md](docs/05-api-spec.md#3-admin-api-rest).
+
 ## Repository layout
 
 | Path | What lives there |
 |---|---|
 | `prahari-core/` | The engine: counters, shards, rules, journal, replay. Plain Java, no frameworks. |
-| `prahari-server/` | gRPC decision server and Spring Boot admin API |
+| `prahari-server/` | Spring Boot admin API; the gRPC decision server comes with M9 |
 | `prahari-sim/` | Traffic simulator with labelled fraud scenarios |
 | `prahari-bench/` | JMH micro-benchmarks and the load harness |
 | `proto/` | gRPC contract |

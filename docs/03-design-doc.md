@@ -268,7 +268,8 @@ Full language details are in [04 Rule language spec](04-rule-language-spec.md).
 - **Why the swap is safe:** each request reads the reference *once*, at step 4, and uses that object until it finishes. Old requests finish on the old rule set and new requests get the new one. No request can see half of each (FR-5). The concurrency test hammers publishes during load and checks every decision's rule-set version against its matched rules.
 - **New counters after publish:** if the new rule set needs a counter that wasn't being kept, it starts empty at publish time ("cold start"). The publish response warns about this. Good practice is to keep such rules in `SHADOW` for 24 hours. V2 adds **backfill**, which fills the counter from journal history before activation (FR-37).
 - **Rollback:** re-publishing an old rule-set version is just another swap (FR-35).
-- **Startup:** the latest published rule set is loaded from Postgres and compiled.
+- **Order of a publish:** one lock covers everything from reading the rules until the swap: compile, save in one transaction, swap. A database lock would end with the commit, so two publishes could swap in the wrong order.
+- **Startup:** every published rule set is loaded from Postgres and compiled, because the journal may refer to older ones. The latest becomes active. The very first start publishes an empty rule set.
 
 ---
 

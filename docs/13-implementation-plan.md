@@ -69,7 +69,7 @@ On top of each milestone's own list:
 | M5 | Journal | V1 | M | ☑ |
 | M6 | Replay, recompute and crash recovery | V1 | L | ☑ |
 | M7 | Simulator, labels and profiles | V1 | M | ☑ |
-| M8 | Postgres and admin API | V1 | L | ☐ |
+| M8 | Postgres and admin API | V1 | L | ☑ |
 | M9 | gRPC decision server and end-to-end | V1 | M | ☐ |
 | M10 | Back-testing and detection report | V1 | M | ☐ |
 | M11 | Observability | V1 | M | ☐ |
@@ -425,30 +425,39 @@ flowchart TD
 **Read first:** [05 API spec](05-api-spec.md), [06 Data and storage](06-data-and-storage.md), [design §10](03-design-doc.md#10-rules-lifecycle-and-hot-swap), [12 Security §6](12-security-and-privacy.md).
 
 **Tasks:**
-- [ ] Spring Boot app in `prahari-server`; core engine wired in as plain Java objects.
-- [ ] Flyway migrations for the tables in [06](06-data-and-storage.md) §2 (rules, rule versions, mode changes, rule sets, profiles, back-test jobs/results). No API key table.
-- [ ] Rules: create, edit (new version each time), change mode, list, history.
-- [ ] Validate endpoint (compile without publishing).
-- [ ] Publish: compile all `SHADOW` + `LIVE` rules; all or nothing; validate configuration ranges; save; swap; warn about cold-start counters.
-- [ ] Rule-set versions list and rollback.
-- [ ] Profile import (from the M7 file) and reload endpoint.
-- [ ] API key filter: `name:SHA-256-hash` pairs read at startup from an environment variable or an external config file (no Postgres table), constant-time compare; `generate-api-key` command.
-- [ ] Audit log for every state-changing action.
-- [ ] `GET /api/v1/health` with `STARTING` / `UP` / `DEGRADED` / `DOWN` ([05](05-api-spec.md#h1-health) H1). Only the `prometheus` actuator endpoint exposed.
-- [ ] On startup, load and compile the latest published rule set.
-- [ ] Integration tests with Testcontainers (real Postgres in Docker).
+- [x] Spring Boot app in `prahari-server`; core engine wired in as plain Java objects.
+- [x] Flyway migrations for the tables in [06](06-data-and-storage.md) §2 (rules, rule versions, mode changes, rule sets, profiles, back-test jobs/results). No API key table.
+- [x] Rules: create, edit (new version each time), change mode, list, history.
+- [x] Validate endpoint (compile without publishing).
+- [x] Publish: compile all `SHADOW` + `LIVE` rules; all or nothing; validate configuration ranges; save; swap; warn about cold-start counters.
+- [x] Rule-set versions list and rollback.
+- [x] Profile import (`prahari-sim profiles --load-postgres`, with `COPY`) and reload endpoint.
+- [x] API key filter: `name:SHA-256-hash` pairs read at startup from an environment variable or an external config file (no Postgres table), constant-time compare; `generateApiKey` task.
+- [x] Audit log for every state-changing action.
+- [x] `GET /api/v1/health` with `STARTING` / `UP` / `DEGRADED` / `DOWN` ([05](05-api-spec.md#h1-health) H1). Only the `prometheus` actuator endpoint exposed.
+- [x] On startup, load and compile the latest published rule set.
+- [x] Integration tests with Testcontainers (real Postgres in Docker).
 
 **Done when:**
-- [ ] All rule, publish, rollback, profile-reload and health endpoints work (FR-46): API tests.
-- [ ] Only `SHADOW` and `LIVE` rules run (FR-31); edits create versions (FR-32): API tests.
-- [ ] A publish with one broken rule changes nothing (FR-33): API test.
-- [ ] A publish takes effect for the next request with no restart (FR-34): integration test.
-- [ ] Rollback to any earlier version works (FR-35): API test.
-- [ ] Time limit and threshold change with publish and are range-checked (FR-10): API test.
-- [ ] Profiles load from Postgres at startup and on reload, atomically, with a version (FR-22, FR-23, FR-24): integration tests.
-- [ ] Every admin route returns `401` without a valid key (FR-47, NFR-11): security test.
+- [x] All rule, publish, rollback, profile-reload and health endpoints work (FR-46): API tests.
+- [x] Only `SHADOW` and `LIVE` rules run (FR-31); edits create versions (FR-32): API tests.
+- [x] A publish with one broken rule changes nothing (FR-33): API test.
+- [x] A publish takes effect for the next request with no restart (FR-34): integration test.
+- [x] Rollback to any earlier version works (FR-35): API test.
+- [x] Time limit and threshold change with publish and are range-checked (FR-10): API test.
+- [x] Profiles load from Postgres at startup and on reload, atomically, with a version (FR-22, FR-23, FR-24): integration tests.
+- [x] Every admin route returns `401` without a valid key (FR-47, NFR-11): security test.
 
 **Demo:** with `curl`: create a rule → validate → publish → see the new version used → roll back. Show the audit log lines.
+
+**How to run it:** fill in `.env` (see the [README](../README.md#run-the-server)), then `./gradlew :prahari-server:bootRun`.
+
+**Found on the way:**
+- The planned lock for publishes, a Postgres advisory lock inside the transaction, is not enough. It ends with the commit, and the swap comes after it, so the newer of two publishes could swap first. One lock in the process now covers both ([06](06-data-and-storage.md) §2.5).
+- `now()` in Postgres is the start of the transaction. A change that waited for a lock would look *older* in the history than the change it waited for. All defaults are now `clock_timestamp()`.
+- All tests passed, and still the server could not connect to the database from Docker Compose. Java on that computer used the old time zone name `Asia/Calcutta`; the `postgres:17` image refuses it, while the smaller image used in the tests accepted it. The server and the simulator now run in UTC, and the tests use the same image as Docker Compose.
+- "Prahari doesn't start without a rule set" would have made the very first start impossible. It now publishes an empty rule set.
+- Loading 421,500 profiles of 200,000 simulated users takes 0.7 s; one profile takes 114 bytes of memory.
 
 **Size:** L
 
