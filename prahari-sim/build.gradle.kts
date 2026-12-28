@@ -1,13 +1,23 @@
-// prahari-sim generates labelled traffic (honest users and fraud scenarios),
-// profile history, and hosts the open-model load sender (M7).
+// prahari-sim generates labelled traffic (honest users and fraud scenarios) and
+// profile history, and hosts the open-loop load sender.
+
+plugins {
+    application
+}
 
 dependencies {
     implementation(project(":prahari-core"))
+    implementation(libs.hdrhistogram)
+}
+
+application {
+    mainClass = "io.github.airajena.prahari.sim.SimulatorCli"
+    applicationDefaultJvmArgs = listOf("-Dstdout.encoding=UTF-8")
 }
 
 tasks.register<JavaExec>("decisionDemo") {
     group = "application"
-    description = "Runs 100,000 in-process decisions, then again with one shard stalled (M4 demo)."
+    description = "Runs 100,000 simulated requests in-process, then again with one shard stalled (M4 demo)."
     classpath = sourceSets["main"].runtimeClasspath
     mainClass = "io.github.airajena.prahari.sim.DecisionDemo"
     javaLauncher = javaToolchains.launcherFor(java.toolchain)
@@ -30,4 +40,17 @@ tasks.register<JavaExec>("recoveryDemo") {
     mainClass = "io.github.airajena.prahari.sim.RecoveryDemo"
     javaLauncher = javaToolchains.launcherFor(java.toolchain)
     jvmArgs("-Dstdout.encoding=UTF-8")
+}
+
+tasks.register<JavaExec>("trafficDemo") {
+    group = "application"
+    description = "Simulates one day of 50,000 users with fraud and prints who got which answer (M7 demo)."
+    classpath = sourceSets["main"].runtimeClasspath
+    mainClass = "io.github.airajena.prahari.sim.SimulatorCli"
+    javaLauncher = javaToolchains.launcherFor(java.toolchain)
+    jvmArgs("-Dstdout.encoding=UTF-8")
+    // The temporary folder, because the project may be in a synced one, which makes fsync slow.
+    val dir = File(System.getProperty("java.io.tmpdir"), "prahari-traffic-demo/${System.currentTimeMillis()}")
+    args("run", "--mode", "fast-forward", "--seed", "42", "--rate", "natural", "--duration", "24h")
+    args("--users", "50000", "--out", dir.path, "--labels-dir", dir.path)
 }

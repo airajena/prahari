@@ -17,6 +17,7 @@ out/
 .env
 /logs/
 /data/
+/runs/
 *.hprof
 *.jfr
 
