@@ -35,8 +35,6 @@ docker compose --env-file .env -f deploy/docker-compose.yml up -d
 
 ### Run the server
 
-So far it has the admin API; the gRPC port for decisions comes with milestone M9.
-
 ```bash
 ./gradlew -q :prahari-server:generateApiKey --args="me"   # put the name:hash line into .env, keep the key
 set -a; . ./.env; set +a                                  # Git Bash, Linux or macOS
@@ -53,17 +51,37 @@ curl -H "X-Api-Key: $PRAHARI_API_KEY" -H "Content-Type: application/json" \
   -d '{"checkpoint": "PAYMENT", "condition": "device.is_new && txn.amount > 10000"}'
 ```
 
-All endpoints: [docs/05-api-spec.md](docs/05-api-spec.md#3-admin-api-rest).
+Send it traffic with the simulator, still in the second terminal:
+
+```bash
+./gradlew :prahari-sim:installDist
+sim=prahari-sim/build/install/prahari-sim/bin/prahari-sim
+$sim rules --admin http://localhost:8080                                  # publishes ten fraud rules
+$sim run --seed 42 --rate 1000 --duration 60s --target localhost:9090     # prints what each kind of traffic got
+```
+
+Kill the server during the run and start it again: it rebuilds its counters from the journal, and the answers come back.
+
+One decision by hand, with [grpcurl](https://github.com/fullstorydev/grpcurl):
+
+```bash
+grpcurl -plaintext -import-path proto -proto prahari/v1/decision.proto \
+  -d '{"request_id": "try-1", "checkpoint": "CHECKPOINT_PAYMENT", "user_id": "u1", "device_id": "d1", "payee_id": "p1", "amount_paise": 150000}' \
+  localhost:9090 prahari.v1.DecisionService/Decide
+```
+
+Both APIs: [docs/05-api-spec.md](docs/05-api-spec.md).
 
 ## Repository layout
 
 | Path | What lives there |
 |---|---|
 | `prahari-core/` | The engine: counters, shards, rules, journal, replay. Plain Java, no frameworks. |
-| `prahari-server/` | Spring Boot admin API; the gRPC decision server comes with M9 |
+| `prahari-server/` | The gRPC decision server and the Spring Boot admin API |
 | `prahari-sim/` | Traffic simulator with labelled fraud scenarios |
 | `prahari-bench/` | JMH micro-benchmarks and the load harness |
 | `proto/` | gRPC contract |
+| `prahari-proto/` | Java code generated from the contract |
 | `deploy/` | Docker Compose and Prometheus config |
 | `docs/` | Design documents and ADRs |
 

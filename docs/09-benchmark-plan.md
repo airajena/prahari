@@ -352,7 +352,7 @@ Fill this in as results come in. Never delete an old entry; if a number turns ou
 | Disk | NVMe SSD |
 | OS | Windows 11 |
 | JDK | Java SE 25.0.2 (HotSpot, build 25.0.2+10-LTS-69) |
-| Load generator | Same machine (micro-benchmarks and stress tests only so far) |
+| Load generator | Same machine, in its own process since M9 |
 
 ### 7.2 Entries
 
@@ -372,6 +372,10 @@ Fill this in as results come in. Never delete an old entry; if a number turns ou
 | 12 | 2026-12-28 | M7 simulator, one simulated day of 200,000 users in fast-forward mode, 10 rules (`prahari-sim run --mode fast-forward --rate natural --duration 24h --seed 42`) | Console output (not archived) | 856,298 requests, 2.00% fraud, in **18.6 s** (a small second run at the same time). Not simply allowed: takeover 86%, card testing 89%, payee spree 61%, mule 26% of requests; ordinary honest traffic 37 of 833,329. On simulated traffic only. | First look. The real detection report comes with M10 |
 | 13 | 2026-12-28 | NFR-8 again, now with simulated traffic: 5,011,200 decisions, 200,000 users, 10 rules, 1,824 MB (`:prahari-bench:recoveryBenchmark`) | Console output (not archived) | **31.7 s** (158,000 decisions/s), one run. | Pass (limit 60 s), but twice as long as entry 8. The records are bigger, there are 10 times as many users, and the biggest merchants have many different payers |
 | 14 | 2026-12-28 | Entries 4 and 5 with simulated traffic, 20,000 users and 10 rules, once with each garbage collector (`:prahari-sim:decisionDemo`) | Console output (not archived) | Healthy, inside `decide`: **G1** (Java's default) p50 32 µs, p99 187 µs, p99.9 5.1 ms, max 22.1 ms, 2 timeouts. **ZGC** p50 30 µs, p99 102 µs, p99.9 0.7 ms, max 13.4 ms, no timeouts. Shard stalled: max 35.2 ms with G1, 24.7 ms with ZGC. | Explains most of the open NFR-3 maximum: see §7.3. Sender lag at p99.9 was 14 ms with G1, so by D-2 that run is not valid as a latency result. With ZGC it was 0.12 ms |
+| 15 | 2026-12-28 | M9, first end-to-end run over gRPC: 1,000/s for 20 s, 200,000 users, 10 rules, ZGC, twice | Console output (not archived) | From the planned send time: p50 **0.36 to 0.39 ms**, p99 **1.3 to 1.7 ms**, p99.9 3.4 to 4.1 ms, max 18.3 ms. Inside Prahari: p50 53 µs, p99 0.2 ms. No fallbacks, every request answered. | Quick runs; server, sender and Postgres on the same laptop |
+| 16 | 2026-12-28 | Same at 5,000/s for 12 s, four runs with each garbage collector, 4 connections | Console output (not archived) | Inside Prahari after the first 4 s: **ZGC** p50 30 to 32 µs, p99 0.11 to 1.0 ms, p99.9 0.6 to 5.6 ms, max 4.6 to 14.3 ms. **G1** p50 29 to 30 µs, p99 0.10 to 0.12 ms, p99.9 0.4 to 0.6 ms, max 6.8 to 10.2 ms. Up to 11,000 requests of the first 4 s got no answer in time. | **No end-to-end number at this rate:** the sender was more than 1 ms late at p99.9, so by D-2 these runs are not valid for NFR-1. The laptop also ran other programs |
+| 17 | 2026-12-28 | NFR-3, `DeadlineLoadTest` strict version: 5,000/s for 40 s, shards stop at random for up to 40 ms, three runs | Test output | Later than 21 ms: 49, 11 and 28 of 200,000 answers. Worst 29.8 ms. | **Fail.** 99.98% are in time, the requirement says all. Open for M12 |
+| 18 | 2026-12-28 | Server process frozen for 0.3 s and 1 s at 5,000/s, ZGC | Console output (not archived) | Requests without an answer: with 1 connection 4,174 and 7,250; with 4 connections **1,426 and 5,272**, which is just the length of the freeze. | See §7.3 |
 
 ### 7.3 Surprises
 
@@ -387,6 +391,10 @@ Things that didn't match the hypothesis. These make the best interview stories, 
 | 2026-12-27 | M6 recovery | Every run takes about as long | 68.5 s once, 26 to 30 s in three other runs with the same code | Not explained. It was not garbage collection in the runs that were logged (1 s of pauses in total). The slow run was not logged. Watch for it in M12, on a quiet machine and with a cold file cache. |
 | 2026-12-28 | Slowest answers | Something in the engine or the operating system takes 18 to 35 ms now and then (open since M4) | Garbage collection | The first run with a sender that also records its own lateness showed the *sender* being 14 ms late too, so the whole process was standing still. G1 paused it 25 times in 50 s, for up to 21.6 ms. ZGC, which does nearly all its work while the program runs, never paused it for more than 0.05 ms, and p99.9 from schedule fell from 15.1 to 1.5 ms. A maximum of 13.4 ms remains unexplained. M9 picks the collector for the server, M12 measures it. |
 | 2026-12-28 | M6 recovery with realistic traffic | About 15 s, as with made-up requests | 31.7 s | Made-up traffic was too kind: few users, few rules and no payee with many payers. While *writing* that journal, a stack trace found the engine busy counting distinct payers of a big merchant. That counter gets more expensive the more payers a merchant has. Look at it in M12 at high rates. |
+| 2026-12-28 | M9, 5,000/s over gRPC | A slow moment passes | Almost no answers any more, for the rest of the run | Every call that missed its deadline was tried three times. That tripled the load on a server that was already behind. The client now has a retry budget. |
+| 2026-12-28 | Same, with the retry budget | Fixed | In one of 13 runs 31,006 of the last 35,000 requests got no answer, while Prahari itself needed 67 µs per decision | One gRPC connection means one network thread at each end. Thread samples showed the server's at 62% in normal running, so there was little room to catch up. Four connections fixed it. |
+| 2026-12-28 | First 200 ms after a start | A warmed-up server answers in time | Up to 792 fallbacks, on requests whose shards *had* answered | Partly understood. The waiting threads were woken only by their own time limit. Giving the shard threads a higher priority ended it (0 fallbacks in 7 runs), so the shards or their wake-ups were losing the processor to the many threads that start with the first traffic. Java on Linux ignores thread priorities by default, so check there in M12. |
+| 2026-12-28 | Garbage collector for the server | ZGC clearly better, as in entry 14 | No clear winner: G1 had the better p99.9, ZGC the shorter pauses | G1 stopped the server for 5 to 10 ms at a time, with 250 MB of live data. Its pauses grow with that amount, ZGC's do not. The server uses ZGC because a pause near 20 ms breaks the time limit for everybody at once. M12 decides again with a full day of counters. |
 
 ### 7.4 Target changes
 
@@ -396,7 +404,7 @@ NFR-1 and NFR-2 (and other first targets) may be revised after the first real me
 |---|---|---|---|---|---|
 | NFR-1 | p99 ≤ 5 ms end-to-end at 5,000 req/s | (unchanged) | | | |
 | NFR-2 | p99 ≤ 500 µs engine-only at 5,000 req/s | (unchanged) | | | |
-| NFR-3 | No response after time limit + 1 ms | (unchanged) | | | |
+| NFR-3 | No response after time limit + 1 ms | (unchanged, not met) | | | Entry 17 |
 | NFR-8 | Recovery from a 24 h journal of 5M decisions < 60 s | (unchanged) | | | |
 | NFR-9 | Snapshot recovery ≥ 5x faster (V2) | (unchanged) | | | |
 

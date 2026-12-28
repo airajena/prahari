@@ -6,7 +6,7 @@
 
 | | |
 |---|---|
-| **Status** | V1 built in M7 and M8, except the parts marked M9 and M10 |
+| **Status** | V1 built in M7 to M9, except the parts marked M10 |
 | **Owner** | Aira Jena |
 | **Last updated** | 2026-12-28 |
 | **Related** | [01 Product requirements](01-product-requirements.md#8-fraud-scenarios-the-system-must-catch-simulated) (fraud scenarios), [02 Requirements spec](02-requirements-spec.md) (FR-42, FR-48 to FR-51), [03 Design doc](03-design-doc.md), [08 Test plan](08-test-plan.md), [09 Benchmark plan](09-benchmark-plan.md) |
@@ -64,7 +64,7 @@ Speed runs and detection runs need different things. A speed run needs a high re
 
 | | **`realtime`** | **`fast-forward`** |
 |---|---|---|
-| How it talks to Prahari | gRPC to a running server (port `9090`). Until M9 there is no server, so it runs the engine in the simulator process, with its real threads and time limit | Runs Prahari's engine **inside the simulator process** |
+| How it talks to Prahari | gRPC to a running server (port `9090`). Without `--target` it runs the engine in the simulator process, with its real threads and time limit | Runs Prahari's engine **inside the simulator process** |
 | Time | Real wall-clock time | Simulated time: Prahari's injectable clock ([design doc §4](03-design-doc.md#4-components)) is set to each request's planned time just before it's sent |
 | Speed | Exactly the target rate (`--rate`) | As fast as the engine can go, one request at a time, on one thread |
 | Per-user behaviour | Shapes stay realistic (who pays, amounts, payees, devices), but users are picked more often to hit the target rate | Fully realistic timing per user |
@@ -333,7 +333,7 @@ Because the live amounts and the profile amounts come from the same picker, they
 | New phones | `--new-phones` | `0.3` | Percent of users who switch phones on one day (§7). |
 | Special days | `--salary-day`, `--festival-day` | off | §7. A day of the run, from 1. |
 | Start | `--start` | §3 | Time on the engine's clock when a fast-forward run begins. |
-| Target **(M9)** | `--target` | `localhost:9090` | Prahari's gRPC address (`realtime` only). |
+| Target | `--target` | none | Prahari's gRPC address, for example `localhost:9090` (`realtime` only). Without it, the engine runs inside the simulator process. |
 | Output folder | `--out` | `runs/<runId>` | Where files go (§10). |
 | Labels folder | `--labels-dir` | `data/sim/` | Where the label file and run file go (§10). Must be the folder Prahari is configured to read labels from. |
 
@@ -364,7 +364,7 @@ At a **fixed rate**, request number *i* is due at exactly *i* ÷ rate seconds. F
 The sender delivers planned requests to Prahari **on schedule, never waiting for answers**. This avoids coordinated omission, explained in the [benchmark plan §1.1](09-benchmark-plan.md#11-no-coordinated-omission).
 
 1. The traffic generator produces planned requests in time order, each with an **intended send time**.
-2. `realtime` mode: a scheduler thread hands each request to its own virtual thread at its intended time, and never waits for one. (From M9 on, that thread makes the gRPC call.)
+2. `realtime` mode: a scheduler thread hands each request to its own virtual thread at its intended time, and never waits for one. With `--target`, that thread makes the gRPC call, the way the [API spec](05-api-spec.md) §2.7 asks for. Before the run, the client warms up for 6 seconds against a small server of its own, never against Prahari, which counts every request.
 3. Latency = answer time − **intended** send time, recorded in an HdrHistogram and saved as `latency.hlog`.
 4. Sender lag (actual − intended send time) is recorded too. If it's too high, the run is marked invalid ([benchmark plan, D-2](09-benchmark-plan.md#decisions-made-in-this-document)).
 5. `fast-forward` mode: no scheduler. For each planned request, set the engine's clock to its planned time, run every step of the decision on this thread, move on.
@@ -531,7 +531,8 @@ At the end it prints how many requests of each scenario got each action.
 ```bash
 prahari-sim run --mode realtime --seed 42 --rate 5000 --duration 10m
 
-# M9: against a running server
+# against a running server: first the ten standard rules (once), then the run
+prahari-sim rules --admin http://localhost:8080
 prahari-sim run --mode realtime --seed 42 --rate 5000 --duration 10m \
   --target localhost:9090
 ```

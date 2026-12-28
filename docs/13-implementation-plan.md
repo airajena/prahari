@@ -70,7 +70,7 @@ On top of each milestone's own list:
 | M6 | Replay, recompute and crash recovery | V1 | L | ☑ |
 | M7 | Simulator, labels and profiles | V1 | M | ☑ |
 | M8 | Postgres and admin API | V1 | L | ☑ |
-| M9 | gRPC decision server and end-to-end | V1 | M | ☐ |
+| M9 | gRPC decision server and end-to-end | V1 | M | ☑ |
 | M10 | Back-testing and detection report | V1 | M | ☐ |
 | M11 | Observability | V1 | M | ☐ |
 | M12 | Benchmarks, results and README | V1 | L | ☐ |
@@ -472,25 +472,32 @@ flowchart TD
 **Read first:** [05 API spec](05-api-spec.md), [ADR-008](adr/ADR-008-grpc-for-decisions.md), [design §5](03-design-doc.md#5-threading-model).
 
 **Tasks:**
-- [ ] `.proto` file for the decision API in `proto/`; generated Java code.
-- [ ] grpc-java server on port 9090, request handlers on virtual threads.
-- [ ] Map gRPC requests to engine calls and back; error codes for invalid requests and idempotency conflicts.
-- [ ] Maximum message size 64 KB.
-- [ ] Startup order: recovery (M6) finishes before the port opens; health shows `STARTING` until then.
-- [ ] Warm-up before the port opens: on a cold JVM the first requests miss the 20 ms limit (seen in M6).
-- [ ] Choose the garbage collector for the server: the default one paused the M7 demo for up to 22 ms, ZGC for less than 0.1 ms ([09](09-benchmark-plan.md) §7.3).
-- [ ] Simulator gRPC client mode.
-- [ ] End-to-end test: Postgres (Testcontainers) + server + simulator.
-- [ ] First end-to-end latency run at a moderate rate.
+- [x] `.proto` file for the decision API in `proto/`; generated Java code.
+- [x] grpc-java server on port 9090, request handlers on virtual threads.
+- [x] Map gRPC requests to engine calls and back; error codes for invalid requests and idempotency conflicts.
+- [x] Maximum message size 64 KB.
+- [x] Startup order: recovery (M6) finishes before the port opens; health shows `STARTING` until then.
+- [x] Warm-up before the port opens: on a cold JVM the first requests miss the 20 ms limit (seen in M6).
+- [x] Choose the garbage collector for the server: the default one paused the M7 demo for up to 22 ms, ZGC for less than 0.1 ms ([09](09-benchmark-plan.md) §7.3).
+- [x] Simulator gRPC client mode.
+- [x] End-to-end test: Postgres (Testcontainers) + server + simulator.
+- [x] First end-to-end latency run at a moderate rate.
 
 **Done when:**
-- [ ] FR-1, FR-2 and FR-4 pass as API tests over gRPC.
-- [ ] Idempotency conflicts return the documented error: API test.
-- [ ] No response is later than the time limit + 1 ms under load (NFR-3): load test.
-- [ ] Decision port stays closed until recovery finishes: integration test.
-- [ ] End-to-end test passes in CI.
+- [x] FR-1, FR-2 and FR-4 pass as API tests over gRPC.
+- [x] Idempotency conflicts return the documented error: API test.
+- [ ] No response is later than the time limit + 1 ms under load (NFR-3): load test. *The test exists, and it fails:* 11 to 49 of 200,000 answers were later, the worst after 30 ms. Moved to M12.
+- [x] Decision port stays closed until recovery finishes: integration test.
+- [x] End-to-end test passes in CI.
 
 **Demo:** `docker compose up`, start Prahari, run the simulator against it, watch decisions stream; restart Prahari mid-run and watch it recover.
+
+**Found on the way:**
+- **Retries can keep a server down.** At 5,000 requests per second, one slow moment made calls fail, each failed call was sent three times, and the server never recovered. The client now stops retrying while most calls fail ([05](05-api-spec.md) §2.7).
+- **One gRPC connection is one network thread.** At 5,000/s that thread was 62% busy while the rest of Prahari was idle, so a short pause could turn into a long outage. With 4 connections, freezing the server for 1 second costs 1 second of answers and no more.
+- **The first requests timed out although their shards had answered.** Giving the shard threads a higher priority ended that: no fallbacks in 7 of 7 runs, against 44 to 792 in 6 of 7 runs before.
+- **A dead shard ended the process with exit code 0.** The thread that calls `System.exit` was a daemon by inheritance, so Java could end first. Only a test with a real process could find this.
+- Killed in the middle of a run at 1,000 requests per second, Prahari recovered 17,487 decisions in 0.3 s.
 
 **Size:** M
 
@@ -576,7 +583,8 @@ flowchart TD
 
 **Done when:**
 - [ ] End-to-end p99 measured at 5,000 req/s (NFR-1) and engine-only p99 measured (NFR-2), against targets or with revised targets explained.
-- [ ] Zero responses later than time limit + 1 ms (NFR-3).
+- [ ] Zero responses later than time limit + 1 ms (NFR-3). Open since M9: `DeadlineLoadTest`, strict version, finds 1 to 3 in 10,000.
+- [ ] Choose the garbage collector again, with a full heap: in M9 neither was clearly better.
 - [ ] Heap under 2 GB with 200,000 users (NFR-6).
 - [ ] JFR shows no allocation on the shard path (NFR-7).
 - [ ] Recovery under 60 s (NFR-8).

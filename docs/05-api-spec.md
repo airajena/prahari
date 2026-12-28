@@ -283,18 +283,20 @@ Prahari makes its decision using **only the server time limit**. It doesn't shor
 - Prahari still finishes the decision, updates counters (the attempt happened, FR-18), journals it and caches it;
 - the caller's retry with the same `request_id` gets that cached decision (or waits for it, if it's still in progress).
 
-The same applies to `CANCELLED`. This keeps counters honest: a request is counted exactly once whether or not the caller waited for the answer.
+The same applies to `CANCELLED`. One exception: if the caller gives up before Prahari has *started* on the call, the call is dropped, because gRPC doesn't hand it over any more. Then nothing was counted or journaled, and a retry is simply the first attempt. Either way this keeps counters honest: a request is counted exactly once whether or not the caller waited for the answer.
 
 ### 2.7 Client guidance
 
 For anyone writing a caller (the simulator, Hisaab):
 
-1. **Reuse one gRPC channel** for all calls. Opening a connection per call is slow.
+1. **Keep a few gRPC channels open and spread the calls over them.** Opening a connection per call is slow. A single connection is not enough either: gRPC serves each connection with one network thread at both ends, and at 5,000 calls per second that thread was busy 62% of the time. After a pause of 0.3 s it needed 0.8 s to catch up, and now and then it never did. The simulator uses 4 ([09](09-benchmark-plan.md) §7.3). Many small callers with one connection each are fine.
 2. **Set a deadline on every call: the server time limit plus a network allowance.** Recommended: **50 ms** with the default 20 ms limit. A deadline shorter than the server time limit throws away answers Prahari was about to give.
 3. **Generate one `request_id` per real action**, for example from the payment's own ID. Reuse it on every retry of that action, and never for anything else.
 4. **Retry only on `UNAVAILABLE` and `DEADLINE_EXCEEDED`.** Send the **identical** request (same ID, same fields). At most **2 retries** (3 attempts in total). Wait about 5 ms, then 10 ms, adding random jitter (±50%) so many callers don't retry in lockstep. Stay within the payment's overall time budget, and inside the 10-minute idempotency window.
 5. **Never retry** `OK` (including fallbacks), `INVALID_ARGUMENT` or `ALREADY_EXISTS`.
+   **Stop retrying while most calls fail.** A retry helps against one lost call. When Prahari is overloaded, retries triple its load and keep it from recovering. The simulator has a budget of 100: a failed attempt costs 1, an answer gives back 0.1, and it only retries while more than half is left.
 6. **If every attempt fails, apply the same fallback rule yourself:** `ALLOW` if the amount is ≤ ₹2,000, otherwise `REVIEW`; `ALLOW` for `ADD_PAYEE` (FR-8). Log it with reason `CLIENT_FALLBACK`. A payment must never hang because the risk engine is down.
+   **Reconnect quickly.** After a failed connection, gRPC waits longer and longer before it tries again, up to minutes. The simulator resets that wait (`resetConnectBackoff`), at most once a second.
 7. **Treat an unknown `Action` value as `ACTION_REVIEW`** (§5.1), and never hard-code the list of reason codes.
 8. **Never show reason codes to end users.** Rule IDs are descriptive on purpose (for example `MULE_MANY_PAYERS`), so showing them would tell a fraudster which rule fired ([12 Security and privacy](12-security-and-privacy.md), T-4). Show a generic message instead; reason codes are for the payment service, support staff and analysts.
 
@@ -965,12 +967,12 @@ Response `200 OK` when `status` is `UP` or `DEGRADED`; `503` when `STARTING` or 
 
 | `status` | Meaning |
 |---|---|
-| `STARTING` | Recovery is replaying the journal. The decision port is closed. |
+| `STARTING` | Prahari loads its rules, replays the journal or warms up. The decision port is closed. |
 | `UP` | Everything is working. |
 | `DEGRADED` | Decisions are still served, but something needs attention: the journal writer is more than 1 second behind, or Postgres is unreachable (so admin changes fail). |
 | `DOWN` | Decisions can't be served: a shard or the journal thread has died. |
 
-`recovery.progressPercent` grows with each hourly journal file. `postgres` is checked in the background every 2 seconds, so this open endpoint never waits for the database and can't be used to flood it. `decisionPort` is `CLOSED` until the gRPC server arrives in M9.
+`recovery.progressPercent` grows with each hourly journal file. `postgres` is checked in the background every 2 seconds, so this open endpoint never waits for the database and can't be used to flood it. `decisionPort` is `OPEN` or `CLOSED`.
 
 Prometheus metrics are at `/actuator/prometheus` on the same port (design doc §15). They are described in [11 Observability](11-observability.md).
 

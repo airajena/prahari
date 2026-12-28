@@ -297,7 +297,7 @@ Full language details are in [04 Rule language spec](04-rule-language-spec.md).
 
 ## 13. Crash recovery
 
-- **V1:** on startup, before opening the decision port, recovery runs. It loads the rule set and profiles, then replays the last 24 hours of journal into the shards using **recompute** (§8), then rebuilds the idempotency cache, then opens the port. Counters only cover the last 24 hours, so 24 hours of journal is enough. Target: under 60 s for a 24-hour journal of 5 million decisions (NFR-8). **Measured (M6):** 14 to 16 s. Recovery only adds events; it does not read the counters, which would double that time.
+- **V1:** on startup, before opening the decision port, recovery runs. It loads the rule set and profiles, then replays the last 24 hours of journal into the shards using **recompute** (§8), then rebuilds the idempotency cache, then opens the port. Counters only cover the last 24 hours, so 24 hours of journal is enough. Between recovery and opening the port, Prahari sends 20,000 calls to a throwaway copy of itself (about 3 s). Java runs new code slowly at first, and without this the first real callers would run into the time limit. Target: under 60 s for a 24-hour journal of 5 million decisions (NFR-8). **Measured (M6):** 14 to 16 s. Recovery only adds events; it does not read the counters, which would double that time.
 - **V2: snapshots.** Every 5 minutes, each shard writes its counter state to a snapshot file, labelled with its `shardSeq`. It does this between messages, as one more message type, so no locking is needed. Recovery then loads the latest snapshot per shard and replays only journal events after that `shardSeq`. The benchmark compares recovery time with and without snapshots (NFR-9). The snapshot pause per shard is measured too: it shows up as tail latency.
 
 ---
@@ -355,6 +355,7 @@ prahari/
 ├── prahari-server/          ← Spring Boot app: admin REST + gRPC decision server + wiring
 ├── prahari-sim/             ← simulator: traffic, fraud scenarios, labels, profile history
 ├── prahari-bench/           ← JMH benchmarks + load harness + result scripts
+├── prahari-proto/           ← Java code generated from proto/, used by server and simulator
 ├── proto/                   ← .proto files for the decision API
 ├── deploy/                  ← docker-compose.yml, Prometheus config, Grafana dashboards
 └── build.gradle.kts
