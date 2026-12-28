@@ -100,7 +100,8 @@ message DecideRequest {
   // Optional. For example "P2P". Up to 32 chars: A-Z a-z 0-9 _. Must be empty at ADD_PAYEE.
   string merchant_category = 7;
 
-  // The caller's knowledge: has this user used this device / paid or added this payee before?
+  // The caller's knowledge. A device is new for 24 hours after this user first used it.
+  // A payee is new until this user has paid them once; adding them doesn't count.
   bool device_is_new = 8;
   bool payee_is_new  = 9;
 
@@ -403,7 +404,7 @@ A rule's fields are defined in [04 Rule language spec §2](04-rule-language-spec
   "condition": "device.is_new\n  && txn.amount > 10000",
   "action": "CHALLENGE",
   "mode": "SHADOW",
-  "description": "Payment over ₹10,000 from a device this user has never used.",
+  "description": "Payment over ₹10,000 from a device that is new for this user.",
   "source": "HUMAN",
   "createdAt": "2026-12-24T10:15:00Z",
   "createdBy": "aira",

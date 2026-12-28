@@ -68,7 +68,7 @@ On top of each milestone's own list:
 | M4 | Decision pipeline (in-process) | V1 | L | ☑ |
 | M5 | Journal | V1 | M | ☑ |
 | M6 | Replay, recompute and crash recovery | V1 | L | ☑ |
-| M7 | Simulator, labels and profiles | V1 | M | ☐ |
+| M7 | Simulator, labels and profiles | V1 | M | ☑ |
 | M8 | Postgres and admin API | V1 | L | ☐ |
 | M9 | gRPC decision server and end-to-end | V1 | M | ☐ |
 | M10 | Back-testing and detection report | V1 | M | ☐ |
@@ -358,7 +358,7 @@ flowchart TD
 - [x] Global-order replay is shown to mismatch (supports [ADR-007](adr/ADR-007-per-shard-sequence.md)): test.
 - [x] After a hard kill and restart, counters equal the pre-crash state minus at most the last commit interval (FR-44): recovery test.
 - [x] Duplicate `requestId`s from the last 10 minutes are still recognised after restart (FR-13): recovery test.
-- [x] Recovery of a 24-hour journal of 5 million decisions takes under 60 s (NFR-8): measured, 14 to 16 s ([09](09-benchmark-plan.md) §7) (with simulated traffic once M7 exists; re-checked in M12).
+- [x] Recovery of a 24-hour journal of 5 million decisions takes under 60 s (NFR-8): measured, 14 to 16 s with made-up requests, 32 s with simulated traffic ([09](09-benchmark-plan.md) §7). Re-checked in M12.
 - [x] Recompute works after changing the shard count: test.
 
 **Demo:** run traffic, kill, restart, and show counters matching; show the determinism test reporting "N decisions replayed, 0 mismatches" next to the global-order test's mismatches.
@@ -384,23 +384,33 @@ flowchart TD
 **Read first:** [10 Simulator spec](10-simulator-spec.md), [PRD §8](01-product-requirements.md#8-fraud-scenarios-the-system-must-catch-simulated).
 
 **Tasks:**
-- [ ] Population of users, devices and payees with synthetic IDs.
-- [ ] Honest behaviour model.
-- [ ] Fraud scenarios: account takeover, money mule, card testing, payee-add spree.
-- [ ] Labels file keyed by `requestId`, written separately into the labels folder with a unique name per run, and never sent to the engine ([06](06-data-and-storage.md) §7).
-- [ ] Profile history generation, written to a file (imported into Postgres in M8).
-- [ ] Seed-based randomness: same seed, same traffic.
-- [ ] Open-loop rate control: requests follow a fixed schedule and don't wait for replies (needed later to avoid coordinated omission, see [glossary](glossary.md)).
-- [ ] In-process driver that calls the M4 engine directly (gRPC comes in M9).
-- [ ] Sample rule set: at least one rule per fraud scenario.
+- [x] Population of users, devices and payees with synthetic IDs.
+- [x] Honest behaviour model.
+- [x] Fraud scenarios: account takeover, money mule, card testing, payee-add spree.
+- [x] Labels file keyed by `requestId`, written separately into the labels folder with a unique name per run, and never sent to the engine ([06](06-data-and-storage.md) §7).
+- [x] Profile history generation, written to a file (imported into Postgres in M8).
+- [x] Seed-based randomness: same seed, same traffic.
+- [x] Open-loop rate control: requests follow a fixed schedule and don't wait for replies (needed later to avoid coordinated omission, see [glossary](glossary.md)).
+- [x] In-process driver that calls the M4 engine directly (gRPC comes in M9): one in real time with threads and time limit, one that runs a simulated day on a single thread.
+- [x] Sample rule set: at least one rule per fraud scenario (`StandardRules`, the ten V1 examples from [04](04-rule-language-spec.md) §13).
+- [x] The older demos and the recovery benchmark use the simulator instead of their own made-up requests.
 
 **Done when:**
-- [ ] All four scenarios plus honest traffic are generated at a configurable rate (FR-48): tests.
-- [ ] Labels are in a separate file and absent from engine requests (FR-49): test.
-- [ ] Profiles are generated for every user and payee (FR-50): test.
-- [ ] Two runs with the same seed produce identical traffic (FR-51): test.
+- [x] All four scenarios plus honest traffic are generated at a configurable rate (FR-48): tests.
+- [x] Labels are in a separate file and absent from engine requests (FR-49): test.
+- [x] Profiles are generated for every user and payee (FR-50): test.
+- [x] Two runs with the same seed produce identical traffic (FR-51): test.
 
-**Demo:** a 10-minute simulated run with the sample rules, printing how many requests of each scenario got each action.
+**Demo:** a simulated run with the sample rules, printing how many requests of each scenario got each action. A run of 10 minutes works, but is too short for a mule to collect 20 payers, so the demo simulates a day.
+
+**How to run it:** `./gradlew :prahari-sim:trafficDemo`. All options: [10 Simulator spec §12](10-simulator-spec.md#12-cli-usage).
+
+**Found on the way:**
+- With "new device" meaning "the very first request from it", two of the example rules could never match, because they look at a *later* payment. A device is now new for 24 hours, and a payee until the first payment ([10](10-simulator-spec.md) D-13).
+- If all small shops were busy every evening, they would make up to half of all traffic. Their busy hours now have a fixed share (D-12).
+- Cutting takeover payments off at ₹1,00,000 would have made most of them exactly ₹1,00,000. A rule could then "detect" the simulator instead of the fraud.
+- The slowest answers, open since M4, come mostly from garbage collection pauses of the default collector ([09](09-benchmark-plan.md) §7.3). M9 should choose the server's collector with that in mind.
+- The planned check "median live amount close to the average in the profile" can't pass for skewed amounts. The test now compares averages with averages.
 
 **Size:** M
 
@@ -459,6 +469,7 @@ flowchart TD
 - [ ] Maximum message size 64 KB.
 - [ ] Startup order: recovery (M6) finishes before the port opens; health shows `STARTING` until then.
 - [ ] Warm-up before the port opens: on a cold JVM the first requests miss the 20 ms limit (seen in M6).
+- [ ] Choose the garbage collector for the server: the default one paused the M7 demo for up to 22 ms, ZGC for less than 0.1 ms ([09](09-benchmark-plan.md) §7.3).
 - [ ] Simulator gRPC client mode.
 - [ ] End-to-end test: Postgres (Testcontainers) + server + simulator.
 - [ ] First end-to-end latency run at a moderate rate.

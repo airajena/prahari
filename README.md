@@ -19,6 +19,13 @@ Requirements: JDK 25 and Docker. Gradle is not needed; the wrapper downloads it.
 ./gradlew spotlessApply  # auto-format the code
 ```
 
+See it work, with nothing else installed:
+
+```bash
+./gradlew :prahari-sim:trafficDemo    # one day of 50,000 simulated users with four kinds of fraud
+./gradlew :prahari-sim:recoveryDemo   # kill the engine, restart it, compare its counters
+```
+
 Local infrastructure (Postgres, Prometheus, Grafana, and Redis as a benchmark baseline), all bound to `127.0.0.1`:
 
 ```bash

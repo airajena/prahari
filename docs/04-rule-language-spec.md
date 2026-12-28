@@ -61,7 +61,7 @@ condition: |
 action: CHALLENGE
 mode: LIVE
 description: >
-  A payment over ₹10,000 from a device this user has never used before.
+  A payment over ₹10,000 from a device that is new for this user.
   Common first step of an account takeover.
 
 # V2 only (FR-36). Leave out in V1. Only matters when mode is LIVE.
@@ -370,8 +370,8 @@ Taken straight from the decision request ([05 API spec](05-api-spec.md)).
 |---|---|---|---|---|
 | `txn.amount` | Money | `PAYMENT` only | The payment amount (from `amount_paise`). | V1 |
 | `txn.merchant_category` | String | `PAYMENT` only | The category the caller sent, for example `"P2P"`. Empty string `""` if not sent. | V1 |
-| `device.is_new` | Boolean | both | The caller says this user has never used this device before. | V1 |
-| `payee.is_new` | Boolean | both | The caller says this user has never paid or added this payee before. | V1 |
+| `device.is_new` | Boolean | both | The caller says this device is new for this user: first used less than 24 hours ago. | V1 |
+| `payee.is_new` | Boolean | both | The caller says this user has never paid this payee before. Adding a payee doesn't count, so the first payment after an `ADD_PAYEE` is still to a new payee. | V1 |
 | `device.blocklisted` | Boolean | both | This device is on the blocklist (added by a `FRAUD_CONFIRMED` outcome, FR-54). | **V2** |
 | `payee.blocklisted` | Boolean | both | This payee is on the blocklist (FR-54). | **V2** |
 
@@ -845,10 +845,10 @@ condition: |
   device.is_new && txn.amount > 10000
 action: CHALLENGE
 mode: LIVE
-description: Payment over ₹10,000 from a device this user has never used.
+description: Payment over ₹10,000 from a device that is new for this user.
 ```
 
-**In plain English:** a big payment from a device the user has never used before gets an OTP challenge.
+**In plain English:** a big payment from a device the user started using today gets an OTP challenge.
 
 ```yaml
 id: ATO_NEW_DEVICE_NEW_PAYEE_BURST
@@ -1029,8 +1029,8 @@ Every name a rule can use. The compiler's name resolver and the LLM assistant's 
 |---|---|---|---|---|
 | `txn.amount` | Money | V1 | PAYMENT | Payment amount. |
 | `txn.merchant_category` | String | V1 | PAYMENT | Category sent by the caller; `""` if none. |
-| `device.is_new` | Boolean | V1 | both | First time this user uses this device (caller's flag). |
-| `payee.is_new` | Boolean | V1 | both | First time this user pays or adds this payee (caller's flag). |
+| `device.is_new` | Boolean | V1 | both | This user first used this device less than 24 hours ago (caller's flag). |
+| `payee.is_new` | Boolean | V1 | both | This user has never paid this payee before (caller's flag). |
 | `profile.user.exists` | Boolean | V1 | both | The user has a profile. |
 | `profile.user.account_age_days` | Integer | V1 | both | Account age in days. Default 0. |
 | `profile.user.txn_count_30d` | Integer | V1 | both | Payments in the last 30 days. Default 0. |

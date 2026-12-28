@@ -954,10 +954,10 @@ data/sim/
 
 ```csv
 request_id,label,scenario,actor_id,step
-r-000000001,HONEST,HONEST,,
-r-000000002,FRAUD,ACCOUNT_TAKEOVER,ato-0017,1
-r-000000003,FRAUD,ACCOUNT_TAKEOVER,ato-0017,2
-r-000000004,FRAUD,MONEY_MULE,mule-0003,1
+7f3a9c0e5b2d4e18a6c1f09b3d7e2a45,HONEST,HONEST,,
+c41e08d29a7b4f63b5e2d1a08c9f6e37,FRAUD,ACCOUNT_TAKEOVER,ato-0017,1
+05d2b7e19c3f4a6688e0c7a1f4b92d3e,FRAUD,ACCOUNT_TAKEOVER,ato-0017,2
+1b9d5f7a3c0e4d82a1f6e9c4b7d2a038,FRAUD,MONEY_MULE,mule-0003,1
 ```
 
 | Column | Meaning |
@@ -966,7 +966,7 @@ r-000000004,FRAUD,MONEY_MULE,mule-0003,1
 | `label` | `FRAUD` or `HONEST`. |
 | `scenario` | Fraud: `ACCOUNT_TAKEOVER`, `MONEY_MULE`, `CARD_TESTING` or `PAYEE_ADD_SPREE` ([01 PRD](01-product-requirements.md) §8). Honest: `HONEST` for ordinary traffic, or one of the simulator's tricky honest behaviours `SALARY_DAY`, `FESTIVAL`, `NEW_PHONE`, `SMALL_SHOP` ([10 Simulator spec](10-simulator-spec.md) §7), so reports can show which honest behaviour a rule wrongly flags. |
 | `actor_id` | Which simulated fraud incident (fraudster or campaign). Empty for honest traffic. |
-| `step` | Which step of the attack this request was (1 = first). Lets reports ask "how early did we catch it?" |
+| `step` | Which step of the attack this request was (1 = first). Empty for honest traffic. Lets reports ask "how early did we catch it?" |
 
 The run file holds the seed (FR-51), rate, scenario mix, start time, simulator version and the profile version the simulator wrote (FR-50).
 
