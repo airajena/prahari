@@ -7,13 +7,19 @@ plugins {
 
 dependencies {
     implementation(project(":prahari-core"))
+    implementation(project(":prahari-proto"))
+    implementation(libs.grpc.services)
+    implementation(libs.grpc.netty)
     implementation(libs.hdrhistogram)
     implementation(libs.postgresql)
+
+    testImplementation(libs.grpc.inprocess)
 }
 
 application {
     mainClass = "io.github.airajena.prahari.sim.SimulatorCli"
-    applicationDefaultJvmArgs = listOf("-Dstdout.encoding=UTF-8")
+    // ZGC, or the sender itself would stop for up to 22 ms now and then (09 §7.3).
+    applicationDefaultJvmArgs = listOf("-Dstdout.encoding=UTF-8", "-XX:+UseZGC")
 }
 
 tasks.register<JavaExec>("decisionDemo") {

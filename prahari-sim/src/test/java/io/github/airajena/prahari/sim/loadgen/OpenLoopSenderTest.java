@@ -3,10 +3,8 @@ package io.github.airajena.prahari.sim.loadgen;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import io.github.airajena.prahari.core.Checkpoint;
-import io.github.airajena.prahari.core.decision.Decision;
 import io.github.airajena.prahari.core.decision.DecisionAction;
 import io.github.airajena.prahari.core.decision.DecisionRequest;
-import io.github.airajena.prahari.core.decision.Fallback;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
@@ -17,7 +15,7 @@ class OpenLoopSenderTest {
 
     private static final DecisionRequest REQUEST =
             new DecisionRequest("r", Checkpoint.PAYMENT, "u", "d", "p", 100, "", false, false);
-    private static final Decision ANSWER = new Decision(1, DecisionAction.ALLOW, List.of(), 1, 1, Fallback.NONE, false);
+    private static final Answer ANSWER = new Answer(DecisionAction.ALLOW, List.of(), Answer.Source.RULES, 1, 1);
 
     @Test
     void keepsSendingWhileTheEngineIsStuckAndCountsTheWait() throws Exception {
@@ -30,7 +28,7 @@ class OpenLoopSenderTest {
             }
             return ANSWER;
         });
-        List<CompletableFuture<Decision>> answers = new ArrayList<>();
+        List<CompletableFuture<Answer>> answers = new ArrayList<>();
         // 100 requests over 99 ms, and no answer before the last one is sent.
         for (int i = 0; i < 100; i++) {
             answers.add(sender.send(i * 1_000L, REQUEST));
@@ -52,7 +50,7 @@ class OpenLoopSenderTest {
             throw new IllegalStateException("no");
         });
         long from = System.nanoTime();
-        CompletableFuture<Decision> first = sender.send(0, REQUEST);
+        CompletableFuture<Answer> first = sender.send(0, REQUEST);
         sender.send(30_000, REQUEST);
         assertThat(System.nanoTime() - from).isGreaterThanOrEqualTo(30_000_000L);
         sender.close();

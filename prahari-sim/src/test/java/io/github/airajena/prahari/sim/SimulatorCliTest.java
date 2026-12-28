@@ -27,6 +27,7 @@ class SimulatorCliTest {
         assertThat(run.config()).isEqualTo(TrafficConfig.of(42, 1_000, Duration.ofMinutes(10)));
         assertThat(run.users()).isEqualTo(200_000);
         assertThat(run.out()).isNull();
+        assertThat(run.target()).isNull();
         assertThat(run.labelsDir()).isEqualTo(Path.of("data/sim"));
     }
 
@@ -48,6 +49,11 @@ class SimulatorCliTest {
         assertThat(run.labelsDir()).isEqualTo(Path.of("b"));
     }
 
+    @Test
+    void aRunningPrahariAsTarget() {
+        assertThat(parse("run --seed 42 --target localhost:9090").target()).isEqualTo("localhost:9090");
+    }
+
     @ParameterizedTest
     @ValueSource(
             strings = {
@@ -64,6 +70,8 @@ class SimulatorCliTest {
                 "run --seed 1 --mix ato=NaN",
                 "run --seed 1 --salary-day 1",
                 "run --seed 1 --start 2027-03-31T10:00:00Z",
+                "run --seed 1 --target localhost",
+                "run --seed 1 --target localhost:9090 --mode fast-forward",
                 "run --seed 1 --tartget x"
             })
     void refusesMistakes(String line) {

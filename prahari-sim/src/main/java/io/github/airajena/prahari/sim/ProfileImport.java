@@ -3,9 +3,6 @@ package io.github.airajena.prahari.sim;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -106,17 +103,8 @@ public final class ProfileImport {
      * @throws IOException if it refuses
      */
     public static String reload(URI admin, String apiKey) throws IOException, InterruptedException {
-        try (HttpClient http = HttpClient.newHttpClient()) {
-            HttpResponse<String> answer = http.send(
-                    HttpRequest.newBuilder(admin.resolve("/api/v1/profiles/reload"))
-                            .header("X-Api-Key", apiKey)
-                            .POST(HttpRequest.BodyPublishers.noBody())
-                            .build(),
-                    HttpResponse.BodyHandlers.ofString());
-            if (answer.statusCode() != 200) {
-                throw new IOException("Prahari answered " + answer.statusCode() + ": " + answer.body());
-            }
-            return answer.body();
+        try (AdminClient client = new AdminClient(admin, apiKey)) {
+            return client.post("/api/v1/profiles/reload", "");
         }
     }
 }

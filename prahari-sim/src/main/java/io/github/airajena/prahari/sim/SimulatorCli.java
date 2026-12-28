@@ -25,6 +25,8 @@ public final class SimulatorCli {
     static final String USAGE = """
             prahari-sim run --seed <number> [options]
               --mode realtime|fast-forward   default realtime
+              --target <host:port>           a running Prahari, for example localhost:9090. Without it, the
+                                             engine runs in this process. realtime only
               --rate <per second>|natural    default 1000
               --duration <30s, 10m, 24h, 7d> default 10m
               --users <count>                default 200000
@@ -35,12 +37,16 @@ public final class SimulatorCli {
               --start <time>                 fast-forward only, for example 2027-03-31T10:00:00Z
               --out <folder>                 default runs/<run ID>
               --labels-dir <folder>          default data/sim
+            prahari-sim rules --admin <http://...>
+                                             create and publish the example rules; needs PRAHARI_API_KEY
             prahari-sim profiles --seed <number> --out <folder> [options]
               --users <count>                default 200000
               --load-postgres <jdbc:...>     also load them; needs PRAHARI_DB_USER and PRAHARI_DB_PASSWORD
               --admin <http://...>           then tell Prahari to use them; needs PRAHARI_API_KEY""";
 
     private static final Pattern DURATION = Pattern.compile("(\\d{1,6})([smhd])");
+
+    private static final Pattern TARGET = Pattern.compile("[A-Za-z0-9.-]+:\\d{1,5}");
 
     private SimulatorCli() {}
 
@@ -60,6 +66,12 @@ public final class SimulatorCli {
         Map<String, String> options = options(args);
         switch (command) {
             case "run" -> parseRun(options).execute(System.out);
+            case "rules" -> {
+                String admin = required(options, "admin");
+                refuseLeftovers(options);
+                int created = RuleImport.publish(URI.create(admin), secret("PRAHARI_API_KEY"));
+                System.out.println(created == 0 ? "all rules exist already" : "published " + created + " new rules");
+            }
             case "profiles" -> {
                 long seed = number(required(options, "seed"), "seed");
                 int users = users(options);
@@ -139,11 +151,18 @@ public final class SimulatorCli {
         if (start != null && mode == SimulatorRun.Mode.REALTIME) {
             throw new IllegalArgumentException("--start needs --mode fast-forward");
         }
+        String target = options.remove("target");
+        if (target != null
+                && (mode != SimulatorRun.Mode.REALTIME
+                        || !TARGET.matcher(target).matches())) {
+            throw new IllegalArgumentException("--target must look like localhost:9090 and needs --mode realtime");
+        }
         String out = options.remove("out");
         Path labels = Path.of(take(options, "labels-dir", "data/sim"));
         refuseLeftovers(options);
         return new SimulatorRun(
                 mode,
+                target,
                 config,
                 users,
                 start == null ? SimulatorRun.defaultStart(Instant.now(), duration) : time(start),

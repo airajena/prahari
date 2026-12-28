@@ -14,6 +14,7 @@ import io.github.airajena.prahari.core.journal.JournaledDecision;
 import io.github.airajena.prahari.core.replay.Recovery;
 import io.github.airajena.prahari.core.replay.RuleSetHistory;
 import io.github.airajena.prahari.core.rule.RuleSet;
+import io.github.airajena.prahari.sim.loadgen.Answer;
 import io.github.airajena.prahari.sim.loadgen.OpenLoopSender;
 import io.github.airajena.prahari.sim.traffic.PlannedRequest;
 import io.github.airajena.prahari.sim.traffic.Population;
@@ -123,7 +124,7 @@ public final class CrashDemo {
             writer.start();
             Traffic traffic = new Traffic(population, TrafficConfig.of(7, 2_000, Duration.ofSeconds(100)));
             System.out.println("ready");
-            OpenLoopSender sender = new OpenLoopSender(engine::decide);
+            OpenLoopSender sender = new OpenLoopSender(request -> Answer.of(engine.decide(request)));
             while (traffic.hasNext()) {
                 PlannedRequest next = traffic.next();
                 String id = next.request().requestId();

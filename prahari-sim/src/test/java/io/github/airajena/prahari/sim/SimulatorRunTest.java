@@ -48,7 +48,7 @@ class SimulatorRunTest {
     private static Result run(Mode mode, TrafficConfig config, Instant start, String name) throws Exception {
         Path dir = temp.resolve(name);
         PrintStream silent = new PrintStream(new ByteArrayOutputStream(), false, StandardCharsets.UTF_8);
-        return new SimulatorRun(mode, config, USERS, start, dir, dir.resolve("labels")).execute(silent);
+        return new SimulatorRun(mode, null, config, USERS, start, dir, dir.resolve("labels")).execute(silent);
     }
 
     private static List<JournaledDecision> journal(Result run) throws IOException {

@@ -6,6 +6,7 @@ import io.github.airajena.prahari.core.decision.EngineConfig;
 import io.github.airajena.prahari.core.decision.MonotonicClock;
 import io.github.airajena.prahari.core.decision.Sequencer;
 import io.github.airajena.prahari.core.profile.ProfileSet;
+import io.github.airajena.prahari.sim.loadgen.Answer;
 import io.github.airajena.prahari.sim.loadgen.OpenLoopSender;
 import io.github.airajena.prahari.sim.traffic.PlannedRequest;
 import io.github.airajena.prahari.sim.traffic.Population;
@@ -108,7 +109,7 @@ public final class DecisionDemo {
         OpenLoopSender sender = new OpenLoopSender(request -> {
             long from = System.nanoTime();
             try {
-                return engine.decide(request);
+                return Answer.of(engine.decide(request));
             } finally {
                 latency.recordValue(System.nanoTime() - from);
             }

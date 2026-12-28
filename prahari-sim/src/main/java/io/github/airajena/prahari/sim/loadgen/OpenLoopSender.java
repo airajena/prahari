@@ -1,6 +1,5 @@
 package io.github.airajena.prahari.sim.loadgen;
 
-import io.github.airajena.prahari.core.decision.Decision;
 import io.github.airajena.prahari.core.decision.DecisionRequest;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
@@ -24,7 +23,7 @@ public final class OpenLoopSender implements Sender {
     /** Sleeping is only this exact, so the last bit before a request is due is spent spinning. */
     private static final long SPIN_NANOS = 3_000_000;
 
-    private final Function<DecisionRequest, Decision> engine;
+    private final Function<DecisionRequest, Answer> engine;
     private final ExecutorService calls = Executors.newVirtualThreadPerTaskExecutor();
     private final Histogram latency = new ConcurrentHistogram(3);
     private final Histogram lag = new Histogram(3);
@@ -32,12 +31,12 @@ public final class OpenLoopSender implements Sender {
     private boolean started;
 
     /** @param engine answers one request; called on many threads at once */
-    public OpenLoopSender(Function<DecisionRequest, Decision> engine) {
+    public OpenLoopSender(Function<DecisionRequest, Answer> engine) {
         this.engine = engine;
     }
 
     @Override
-    public CompletableFuture<Decision> send(long offsetMicros, DecisionRequest request) {
+    public CompletableFuture<Answer> send(long offsetMicros, DecisionRequest request) {
         if (!started) {
             started = true;
             startNanos = System.nanoTime() - offsetMicros * 1_000;

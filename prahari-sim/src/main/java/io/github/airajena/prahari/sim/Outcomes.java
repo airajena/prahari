@@ -1,10 +1,10 @@
 package io.github.airajena.prahari.sim;
 
-import io.github.airajena.prahari.core.decision.Decision;
 import io.github.airajena.prahari.core.decision.DecisionAction;
-import io.github.airajena.prahari.core.decision.Fallback;
+import io.github.airajena.prahari.sim.loadgen.Answer;
 import io.github.airajena.prahari.sim.traffic.Scenario;
 import java.util.concurrent.atomic.AtomicLongArray;
+import java.util.concurrent.atomic.LongAccumulator;
 import java.util.concurrent.atomic.LongAdder;
 
 /** Counts which scenario got which answer. Safe from any thread. */
@@ -14,18 +14,27 @@ final class Outcomes {
 
     private final AtomicLongArray counts = new AtomicLongArray(Scenario.values().length * ACTIONS);
     private final LongAdder fallbacks = new LongAdder();
+    private final LongAdder unanswered = new LongAdder();
     private final LongAdder errors = new LongAdder();
+    private final LongAccumulator firstRuleSet = new LongAccumulator(Math::min, Long.MAX_VALUE);
+    private final LongAccumulator firstProfiles = new LongAccumulator(Math::min, Long.MAX_VALUE);
 
-    /** @param decision the answer, or {@code null} if the call failed */
-    void add(Scenario scenario, Decision decision) {
-        if (decision == null) {
+    /** @param answer {@code null} if the call failed */
+    void add(Scenario scenario, Answer answer) {
+        if (answer == null) {
             errors.increment();
             return;
         }
-        counts.incrementAndGet(scenario.ordinal() * ACTIONS + decision.action().ordinal());
-        if (decision.fallback() != Fallback.NONE) {
+        counts.incrementAndGet(scenario.ordinal() * ACTIONS + answer.action().ordinal());
+        if (answer.source() == Answer.Source.CLIENT_FALLBACK) {
+            unanswered.increment();
+            return;
+        }
+        if (answer.source() == Answer.Source.FALLBACK) {
             fallbacks.increment();
         }
+        firstRuleSet.accumulate(answer.ruleSetVersion());
+        firstProfiles.accumulate(answer.profileVersion());
     }
 
     long count(Scenario scenario, DecisionAction action) {
@@ -42,6 +51,21 @@ final class Outcomes {
 
     long fallbacks() {
         return fallbacks.sum();
+    }
+
+    /** Requests that Prahari did not answer, so the caller decided itself. */
+    long unanswered() {
+        return unanswered.sum();
+    }
+
+    /** The oldest rule set that an answer came from, or 0 without answers. */
+    long firstRuleSetVersion() {
+        return firstRuleSet.get() == Long.MAX_VALUE ? 0 : firstRuleSet.get();
+    }
+
+    /** The oldest profiles that an answer came from, or 0 without answers. */
+    long firstProfileVersion() {
+        return firstProfiles.get() == Long.MAX_VALUE ? 0 : firstProfiles.get();
     }
 
     long errors() {

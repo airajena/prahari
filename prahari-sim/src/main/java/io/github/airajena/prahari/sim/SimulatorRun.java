@@ -10,8 +10,10 @@ import io.github.airajena.prahari.core.journal.JournalListener;
 import io.github.airajena.prahari.core.journal.JournalWriter;
 import io.github.airajena.prahari.core.profile.ProfileSet;
 import io.github.airajena.prahari.core.rule.RuleSet;
+import io.github.airajena.prahari.sim.loadgen.Answer;
 import io.github.airajena.prahari.sim.loadgen.FastForwardSender;
 import io.github.airajena.prahari.sim.loadgen.OpenLoopSender;
+import io.github.airajena.prahari.sim.loadgen.PrahariClient;
 import io.github.airajena.prahari.sim.loadgen.Sender;
 import io.github.airajena.prahari.sim.traffic.Label;
 import io.github.airajena.prahari.sim.traffic.PlannedRequest;
@@ -37,14 +39,16 @@ import org.HdrHistogram.Histogram;
 import org.HdrHistogram.HistogramLogWriter;
 
 /**
- * One simulator run: makes the traffic, sends the requests to an engine in this process, and writes the
- * labels, the profiles and a description of the run (10 §10).
+ * One simulator run: makes the traffic, sends the requests to Prahari, and writes the labels, the profiles
+ * and a description of the run (10 §10).
  *
+ * @param target where a running Prahari takes decisions, or {@code null} for an engine in this process
  * @param start time on the engine's clock when a fast-forward run begins; ignored in real time
  * @param out folder for this run's own files, or {@code null} for {@code runs/<run ID>}
  * @param labelsDir folder for the label file and the run file
  */
-record SimulatorRun(Mode mode, TrafficConfig config, int users, Instant start, Path out, Path labelsDir) {
+record SimulatorRun(
+        Mode mode, String target, TrafficConfig config, int users, Instant start, Path out, Path labelsDir) {
 
     enum Mode {
         REALTIME,
@@ -86,20 +90,25 @@ record SimulatorRun(Mode mode, TrafficConfig config, int users, Instant start, P
 
         Population population = new Population(config.seed(), users);
         OutputFiles.writeProfiles(population, dir.resolve("profiles"));
-        ProfileSet profiles = population.profileSet(PROFILE_VERSION);
-        RuleSet rules = StandardRules.compile(RULE_SET_VERSION);
         Traffic traffic = new Traffic(population, config);
 
         Outcomes outcomes = new Outcomes();
         Instant from = mode == Mode.FAST_FORWARD ? start : Instant.now();
         long began = System.nanoTime();
         try (OutputFiles.Labels labels = new OutputFiles.Labels(labelFile)) {
-            if (mode == Mode.FAST_FORWARD) {
-                try (Sender sender = new FastForwardSender(EngineConfig.defaults(), rules, profiles, start, journal)) {
-                    send(traffic, sender, labels, outcomes);
-                }
+            if (target != null) {
+                overGrpc(traffic, labels, outcomes, dir, console);
             } else {
-                inRealTime(traffic, rules, profiles, journal, labels, outcomes, dir, console);
+                ProfileSet profiles = population.profileSet(PROFILE_VERSION);
+                RuleSet rules = StandardRules.compile(RULE_SET_VERSION);
+                if (mode == Mode.REALTIME) {
+                    inRealTime(traffic, rules, profiles, journal, labels, outcomes, dir, console);
+                } else {
+                    try (Sender sender =
+                            new FastForwardSender(EngineConfig.defaults(), rules, profiles, start, journal)) {
+                        send(traffic, sender, labels, outcomes);
+                    }
+                }
             }
         }
         double seconds = (System.nanoTime() - began) / 1e9;
@@ -121,9 +130,14 @@ record SimulatorRun(Mode mode, TrafficConfig config, int users, Instant start, P
                 config.seed());
         console.print(outcomes.table());
         console.printf("%nfallbacks %,d, errors %,d%n", outcomes.fallbacks(), outcomes.errors());
+        if (outcomes.unanswered() > 0) {
+            console.printf("without an answer from Prahari %,d%n", outcomes.unanswered());
+        }
         console.println("labels    " + labelFile);
         console.println("run file  " + runFile);
-        console.println("journal   " + journal);
+        if (target == null) {
+            console.println("journal   " + journal);
+        }
         return new Result(runId, dir, labelFile, runFile, outcomes);
     }
 
@@ -135,7 +149,42 @@ record SimulatorRun(Mode mode, TrafficConfig config, int users, Instant start, P
             Label label = planned.label();
             labels.write(planned.request().requestId(), label);
             var _ = sender.send(planned.offsetMicros(), planned.request())
-                    .whenComplete((decision, error) -> outcomes.add(label.scenario(), decision));
+                    .whenComplete((answer, error) -> outcomes.add(label.scenario(), answer));
+        }
+    }
+
+    private void overGrpc(Traffic traffic, OutputFiles.Labels labels, Outcomes outcomes, Path dir, PrintStream console)
+            throws IOException, InterruptedException {
+        try (PrahariClient prahari = new PrahariClient(target)) {
+            prahari.requireServing(Duration.ofSeconds(5));
+            PrahariClient.warmUp();
+            OpenLoopSender sender = new OpenLoopSender(prahari);
+            Thread progress = Thread.ofVirtual().start(() -> showProgress(outcomes, console));
+            try (sender) {
+                send(traffic, sender, labels, outcomes);
+            } finally {
+                progress.interrupt();
+            }
+            reportLatency(sender, dir, console);
+            console.printf("inside Prahari             %s%n", percentiles(prahari.serverLatency()));
+        }
+    }
+
+    /** Every 5 seconds one line, so that a restart of Prahari can be watched. */
+    private static void showProgress(Outcomes outcomes, PrintStream console) {
+        try {
+            for (int seconds = 5; ; seconds += 5) {
+                Thread.sleep(Duration.ofSeconds(5));
+                long answered = 0;
+                for (Scenario scenario : Scenario.values()) {
+                    answered += outcomes.count(scenario);
+                }
+                console.printf(
+                        "%5d s  %,10d requests, %,d fallbacks, %,d without an answer from Prahari%n",
+                        seconds, answered, outcomes.fallbacks(), outcomes.unanswered());
+            }
+        } catch (InterruptedException e) {
+            // the run is over
         }
     }
 
@@ -153,7 +202,7 @@ record SimulatorRun(Mode mode, TrafficConfig config, int users, Instant start, P
         MonotonicClock clock = new MonotonicClock(0);
         long bootId = clock.nowMicros();
         DecisionEngine engine = new DecisionEngine(config, rules, profiles, new Sequencer(clock, 0), FaultHooks.NONE);
-        OpenLoopSender sender = new OpenLoopSender(engine::decide);
+        OpenLoopSender sender = new OpenLoopSender(request -> Answer.of(engine.decide(request)));
         // Closed in this order: first no more calls, then no more records, then the last sync.
         try (JournalWriter journal = new JournalWriter(
                         engine.journal(),
@@ -167,6 +216,10 @@ record SimulatorRun(Mode mode, TrafficConfig config, int users, Instant start, P
             journal.start();
             send(traffic, sender, labels, outcomes);
         }
+        reportLatency(sender, dir, console);
+    }
+
+    private static void reportLatency(OpenLoopSender sender, Path dir, PrintStream console) throws IOException {
         try (PrintStream file = new PrintStream(dir.resolve("latency.hlog").toFile())) {
             HistogramLogWriter log = new HistogramLogWriter(file);
             log.outputLogFormatVersion();
@@ -220,6 +273,7 @@ record SimulatorRun(Mode mode, TrafficConfig config, int users, Instant start, P
                   "workingTreeDirty": %b,
                   "seed": %d,
                   "mode": "%s",
+                  "target": %s,
                   "config": { "rate": %s, "duration": "%s", "users": %d,
                               "mix": { %s },
                               "newPhonePercentPerDay": %s, "salaryDay": %d, "festivalDay": %d },
@@ -227,7 +281,7 @@ record SimulatorRun(Mode mode, TrafficConfig config, int users, Instant start, P
                   "simulatedEnd": "%s",
                   "ruleSetVersionAtStart": %d,
                   "profileVersion": %d,
-                  "counts": { "requests": %d, "honest": %d, "fraud": %d, "errors": %d,
+                  "counts": { "requests": %d, "honest": %d, "fraud": %d, "unanswered": %d, "errors": %d,
                               "byScenario": { %s } }
                 }
                 """.formatted(
@@ -236,6 +290,7 @@ record SimulatorRun(Mode mode, TrafficConfig config, int users, Instant start, P
                         !git("status", "--porcelain").isEmpty(),
                         config.seed(),
                         mode.cliName(),
+                        target == null ? "null" : "\"" + target + "\"",
                         config.rate() == TrafficConfig.NATURAL ? "\"natural\"" : config.rate(),
                         text(config.duration()),
                         users,
@@ -245,11 +300,12 @@ record SimulatorRun(Mode mode, TrafficConfig config, int users, Instant start, P
                         config.festivalDay(),
                         from.truncatedTo(ChronoUnit.SECONDS),
                         from.plus(config.duration()).truncatedTo(ChronoUnit.SECONDS),
-                        RULE_SET_VERSION,
-                        PROFILE_VERSION,
+                        outcomes.firstRuleSetVersion(),
+                        outcomes.firstProfileVersion(),
                         honest + fraud + outcomes.errors(),
                         honest,
                         fraud,
+                        outcomes.unanswered(),
                         outcomes.errors(),
                         byScenario);
     }

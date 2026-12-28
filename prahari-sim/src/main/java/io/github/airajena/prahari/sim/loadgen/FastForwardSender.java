@@ -44,7 +44,7 @@ public final class FastForwardSender implements Sender {
     }
 
     @Override
-    public CompletableFuture<Decision> send(long offsetMicros, DecisionRequest request) {
+    public CompletableFuture<Answer> send(long offsetMicros, DecisionRequest request) {
         nowMicros = startMicros + offsetMicros;
         PendingDecision pending = engine.begin(request);
         while (!pending.reserve()) {
@@ -63,7 +63,7 @@ public final class FastForwardSender implements Sender {
         pending.gather(System.nanoTime());
         Decision decision = pending.decide();
         pending.record();
-        return CompletableFuture.completedFuture(decision);
+        return CompletableFuture.completedFuture(Answer.of(decision));
     }
 
     @Override
