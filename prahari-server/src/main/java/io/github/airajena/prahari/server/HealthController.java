@@ -1,6 +1,7 @@
 package io.github.airajena.prahari.server;
 
 import io.github.airajena.prahari.core.decision.DecisionEngine;
+import io.github.airajena.prahari.server.decision.DecisionPort;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -33,10 +34,12 @@ class HealthController {
 
     private final EngineHost host;
     private final PostgresWatch postgres;
+    private final DecisionPort port;
 
-    HealthController(EngineHost host, PostgresWatch postgres) {
+    HealthController(EngineHost host, PostgresWatch postgres, DecisionPort port) {
         this.host = host;
         this.postgres = postgres;
+        this.port = port;
     }
 
     @GetMapping("/api/v1/health")
@@ -52,13 +55,15 @@ class HealthController {
         Status status = Status.UP;
         if (!host.isHealthy()) {
             status = Status.DOWN;
+        } else if (!port.isOpen()) {
+            status = Status.STARTING; // warming up
         } else if (lag > MAX_JOURNAL_LAG_MILLIS || !postgres.isUp()) {
             status = Status.DEGRADED;
         }
-        return ResponseEntity.status(status == Status.DOWN ? 503 : 200)
+        return ResponseEntity.status(status == Status.DOWN || status == Status.STARTING ? 503 : 200)
                 .body(new Health(
                         status,
-                        "CLOSED", // the gRPC port arrives in M9
+                        port.isOpen() ? "OPEN" : "CLOSED",
                         new RecoveryState("DONE", 100, host.recoveryTook().toMillis()),
                         engine.ruleSet().version(),
                         engine.profiles().version(),

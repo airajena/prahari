@@ -3,9 +3,11 @@ package io.github.airajena.prahari.server;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import io.github.airajena.prahari.core.Checkpoint;
+import io.github.airajena.prahari.core.FaultHooks;
 import io.github.airajena.prahari.core.decision.Decision;
 import io.github.airajena.prahari.core.decision.DecisionEngine;
 import io.github.airajena.prahari.core.decision.DecisionRequest;
+import io.github.airajena.prahari.server.decision.DecisionPort;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.net.URI;
@@ -18,12 +20,13 @@ import java.security.MessageDigest;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import org.springframework.boot.SpringApplication;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
-/** A whole Prahari on a free port, used through HTTP as a client would. */
+/** A whole Prahari on free ports, used through HTTP and gRPC as a client would. */
 public final class TestServer implements AutoCloseable {
 
     public static final String KEY = "prh_only-for-tests";
@@ -54,7 +57,15 @@ public final class TestServer implements AutoCloseable {
     }
 
     public static TestServer start(TestDatabase database, Path data, String... settings) {
-        ConfigurableApplicationContext context = PrahariServer.start(arguments(database.url(), data, settings));
+        return start(database, data, FaultHooks.NONE, settings);
+    }
+
+    /** @param hooks may slow down or break the engine */
+    public static TestServer start(TestDatabase database, Path data, FaultHooks hooks, String... settings) {
+        SpringApplication application = new SpringApplication(PrahariServer.class);
+        application.addInitializers(context -> context.getBeanFactory().registerSingleton("faultHooks", hooks));
+        ConfigurableApplicationContext context =
+                PrahariServer.start(application, arguments(database.url(), data, settings));
         return new TestServer(context, context.getEnvironment().getProperty("local.server.port", Integer.class));
     }
 
@@ -67,6 +78,8 @@ public final class TestServer implements AutoCloseable {
     static String[] arguments(String url, Path data, String... settings) {
         Map<String, String> all = new LinkedHashMap<>();
         all.put("--server.port", "0");
+        all.put("--prahari.decision-port", "0");
+        all.put("--prahari.warm-up-requests", "0"); // most tests are not about speed
         all.put("--spring.datasource.url", url);
         all.put("--spring.datasource.username", TestDatabase.POSTGRES.getUsername());
         all.put("--spring.datasource.password", TestDatabase.POSTGRES.getPassword());
@@ -130,6 +143,11 @@ public final class TestServer implements AutoCloseable {
     /** Every route of every controller. */
     RequestMappingHandlerMapping routes() {
         return context.getBean("requestMappingHandlerMapping", RequestMappingHandlerMapping.class);
+    }
+
+    /** Where it takes decisions. */
+    public String target() {
+        return "127.0.0.1:" + context.getBean(DecisionPort.class).port();
     }
 
     public DecisionEngine engine() {

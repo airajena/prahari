@@ -1,5 +1,5 @@
-// prahari-server wires the engine to the outside world: the Spring Boot admin API and,
-// from M9 on, the gRPC decision server.
+// prahari-server wires the engine to the outside world: the gRPC decision server and the Spring Boot
+// admin API.
 
 plugins {
     alias(libs.plugins.spring.boot)
@@ -7,6 +7,9 @@ plugins {
 
 dependencies {
     implementation(project(":prahari-core"))
+    implementation(project(":prahari-proto"))
+    implementation(libs.grpc.netty)
+    implementation(libs.grpc.services)
     implementation(platform(libs.spring.boot.bom))
     implementation(libs.spring.boot.webmvc)
     implementation(libs.spring.boot.jdbc)
@@ -22,9 +25,16 @@ dependencies {
     testImplementation(libs.postgresql)
 }
 
+// ZGC, because the default collector stops everything for up to 22 ms, longer than the time limit
+// (09 §7.3). After running out of memory nothing can be trusted, so the process ends (FM-JVM-3).
+val serverJvmArgs = listOf("-XX:+UseZGC", "-XX:+ExitOnOutOfMemoryError", "-XX:+HeapDumpOnOutOfMemoryError")
+
 // Settings come from the environment, see .env.example. Paths are relative to the project folder.
 tasks.bootRun {
     workingDir = rootDir
+    // By default Spring tells Java to compile quickly instead of well, which makes decisions slower.
+    optimizedLaunch = false
+    jvmArgs(serverJvmArgs)
 }
 
 tasks.register<JavaExec>("generateApiKey") {
@@ -40,4 +50,11 @@ tasks.register<JavaExec>("generateApiKey") {
 tasks.test {
     maxParallelForks = 1
     jvmArgs("-XX:TieredStopAtLevel=1")
+    // Short by default. For the full versions, see the tests that read these.
+    for (name in listOf("prahari.crash.runs", "prahari.deadline.seconds", "prahari.e2e.seconds")) {
+        providers.systemProperty(name).orNull?.let {
+            systemProperty(name, it)
+            outputs.upToDateWhen { false }
+        }
+    }
 }

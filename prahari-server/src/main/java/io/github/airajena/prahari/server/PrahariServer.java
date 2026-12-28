@@ -6,7 +6,7 @@ import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.scheduling.annotation.EnableScheduling;
 
-/** The Prahari process: the decision engine and its admin API. */
+/** The Prahari process: the decision engine, its gRPC decision API and its admin API. */
 @SpringBootApplication
 @EnableScheduling
 public class PrahariServer {
@@ -21,7 +21,12 @@ public class PrahariServer {
      * Asia/Calcutta, that Postgres refuses.
      */
     static ConfigurableApplicationContext start(String... args) {
+        return start(new SpringApplication(PrahariServer.class), args);
+    }
+
+    /** @param application lets a test add something to it first */
+    static ConfigurableApplicationContext start(SpringApplication application, String... args) {
         TimeZone.setDefault(TimeZone.getTimeZone("UTC"));
-        return SpringApplication.run(PrahariServer.class, args);
+        return application.run(args);
     }
 }

@@ -23,6 +23,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
@@ -35,12 +36,15 @@ public class EngineHost {
     private record Running(DecisionEngine engine, JournalWriter journal, Duration recoveryTook) {}
 
     private final Path dataPath;
+    private final FaultHooks hooks;
     private DataDir dataDir;
     private volatile int recoveryPercent;
     private volatile Running running;
 
-    EngineHost(@Value("${prahari.data-dir}") Path dataPath) {
+    /** @param hooks only tests have one */
+    EngineHost(@Value("${prahari.data-dir}") Path dataPath, ObjectProvider<FaultHooks> hooks) {
         this.dataPath = dataPath;
+        this.hooks = hooks.getIfAvailable(() -> FaultHooks.NONE);
     }
 
     /** Whether an earlier run left a journal. */
@@ -75,7 +79,7 @@ public class EngineHost {
                 report.unknownRuleSets());
 
         EngineConfig config = EngineConfig.defaults();
-        DecisionEngine engine = recovery.engine(config, published.getLast(), profiles, FaultHooks.NONE);
+        DecisionEngine engine = recovery.engine(config, published.getLast(), profiles, hooks);
         long bootId = TimeUnit.MILLISECONDS.toMicros(System.currentTimeMillis());
         JournalWriter journal = new JournalWriter(
                 engine.journal(), JournalConfig.in(dataDir.journal()), config.shardCount(), bootId, new JournalLog());
@@ -117,22 +121,49 @@ public class EngineHost {
 
     /** {@code false} if a shard or the journal thread has died of a bug. Only when running. */
     public boolean isHealthy() {
-        var shards = running.engine().shards();
+        return isHealthy(running);
+    }
+
+    private static boolean isHealthy(Running now) {
+        var shards = now.engine().shards();
         for (int i = 0; i < shards.size(); i++) {
             if (!shards.shard(i).isAlive()) {
                 return false;
             }
         }
-        return running.journal().failure() == null;
+        return now.journal().failure() == null;
+    }
+
+    /** Whether something died that should be running. {@code false} before the start and while stopping. */
+    boolean hasDied() {
+        Running now = running;
+        return now != null && !isHealthy(now);
+    }
+
+    /** What killed a shard or the journal thread, or {@code null}. */
+    Throwable failure() {
+        Running now = running;
+        if (now == null) {
+            return null;
+        }
+        var shards = now.engine().shards();
+        for (int i = 0; i < shards.size(); i++) {
+            if (shards.shard(i).failure() != null) {
+                return shards.shard(i).failure();
+            }
+        }
+        return now.journal().failure();
     }
 
     @PreDestroy
     synchronized void stop() throws IOException {
         // The engine first: its last records still have to reach the journal.
+        Running last = running;
+        running = null;
         try {
-            if (running != null) {
-                running.engine().close();
-                running.journal().close();
+            if (last != null) {
+                last.engine().close();
+                last.journal().close();
             }
         } finally {
             if (dataDir != null) {

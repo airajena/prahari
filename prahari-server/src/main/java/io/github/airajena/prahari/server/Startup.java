@@ -2,6 +2,8 @@ package io.github.airajena.prahari.server;
 
 import io.github.airajena.prahari.core.profile.ProfileSet;
 import io.github.airajena.prahari.core.rule.RuleSet;
+import io.github.airajena.prahari.server.decision.DecisionPort;
+import io.github.airajena.prahari.server.decision.WarmUp;
 import io.github.airajena.prahari.server.profiles.ProfileReloader;
 import io.github.airajena.prahari.server.rules.Publisher;
 import java.util.List;
@@ -12,8 +14,9 @@ import org.springframework.boot.ApplicationRunner;
 import org.springframework.stereotype.Component;
 
 /**
- * Loads rule sets and profiles, then recovers the engine. Spring runs this after the admin port is open,
- * so health can report progress. If it fails, the process ends with a non-zero exit code.
+ * Loads rule sets and profiles, recovers the engine, and opens the decision port last (FR-44). Spring runs
+ * this after the admin port is open, so health can report progress. If it fails, the process ends with a
+ * non-zero exit code.
  */
 @Component
 class Startup implements ApplicationRunner {
@@ -23,11 +26,15 @@ class Startup implements ApplicationRunner {
     private final Publisher publisher;
     private final ProfileReloader profiles;
     private final EngineHost host;
+    private final WarmUp warmUp;
+    private final DecisionPort port;
 
-    Startup(Publisher publisher, ProfileReloader profiles, EngineHost host) {
+    Startup(Publisher publisher, ProfileReloader profiles, EngineHost host, WarmUp warmUp, DecisionPort port) {
         this.publisher = publisher;
         this.profiles = profiles;
         this.host = host;
+        this.warmUp = warmUp;
+        this.port = port;
     }
 
     @Override
@@ -35,6 +42,8 @@ class Startup implements ApplicationRunner {
         List<RuleSet> published = publisher.loadForStart(host.hasJournal());
         ProfileSet current = profiles.loadForStart();
         host.start(published, current);
+        warmUp.run(host.engine());
+        port.open();
         LOG.info("started: rule set {}, profile version {}", published.getLast().version(), current.version());
     }
 }

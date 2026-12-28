@@ -3,9 +3,18 @@ package io.github.airajena.prahari.server;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import io.github.airajena.prahari.core.FaultHooks;
 import io.github.airajena.prahari.core.decision.Decision;
 import io.github.airajena.prahari.core.decision.Fallback;
+import io.grpc.Grpc;
+import io.grpc.InsecureChannelCredentials;
+import io.grpc.ManagedChannel;
+import io.grpc.Status;
+import io.grpc.StatusRuntimeException;
+import io.grpc.health.v1.HealthCheckRequest;
+import io.grpc.health.v1.HealthGrpc;
 import java.io.IOException;
+import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.file.Path;
@@ -13,10 +22,13 @@ import java.sql.Connection;
 import java.sql.Statement;
 import java.util.TimeZone;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.testcontainers.DockerClientFactory;
+import prahari.grpc.v1.DecideRequest;
+import prahari.grpc.v1.DecisionServiceGrpc;
 
 /** Starting, restarting and living without Postgres (design doc §13, 07 §6). */
 class LifecycleTest {
@@ -102,17 +114,15 @@ class LifecycleTest {
     @Test
     void whileStartingOnlyHealthAnswers() throws Exception {
         TestServer.start(database, data).close(); // creates the tables
-        int port;
-        try (ServerSocket free = new ServerSocket(0)) {
-            port = free.getLocalPort();
-        }
+        int port = freePort();
+        int decisions = freePort();
         TestServer starting = TestServer.at(port);
         try (Connection blocker = database.connect();
                 Statement statement = blocker.createStatement()) {
             blocker.setAutoCommit(false);
             statement.execute("LOCK TABLE rule_sets IN ACCESS EXCLUSIVE MODE"); // holds up the start
-            var context = CompletableFuture.supplyAsync(
-                    () -> PrahariServer.start(TestServer.arguments(database.url(), data, "--server.port=" + port)));
+            var context = CompletableFuture.supplyAsync(() -> PrahariServer.start(TestServer.arguments(
+                    database.url(), data, "--server.port=" + port, "--prahari.decision-port=" + decisions)));
             while (!isOpen(port)) {
                 assertThat(context).isNotDone();
                 Thread.sleep(20);
@@ -120,6 +130,7 @@ class LifecycleTest {
             var health = starting.send("GET", "/api/v1/health", null, null).expect(503);
             assertThat(health.get("status").asString()).isEqualTo("STARTING");
             assertThat(health.get("decisionPort").asString()).isEqualTo("CLOSED");
+            assertThat(isOpen(decisions)).isFalse();
             assertThat(health.at("/recovery/state").asString()).isEqualTo("RUNNING");
             assertThat(health.at("/ruleSetVersion").isNull()).isTrue();
             starting.get("/api/v1/rules").expectError(503, "NOT_READY");
@@ -128,6 +139,7 @@ class LifecycleTest {
             blocker.rollback();
             try (ConfigurableApplicationContext started = context.get()) {
                 assertThat(started.isRunning()).isTrue();
+                assertThat(isOpen(decisions)).isTrue();
                 assertThat(starting.get("/api/v1/health")
                                 .expect(200)
                                 .get("status")
@@ -138,7 +150,73 @@ class LifecycleTest {
         }
     }
 
-    private static boolean isOpen(int port) {
+    static int freePort() throws IOException {
+        try (ServerSocket free = new ServerSocket(0)) {
+            return free.getLocalPort();
+        }
+    }
+
+    @Test
+    void doesNotStartWhenItsDecisionPortIsTaken() throws Exception {
+        try (ServerSocket other = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
+            assertThatThrownBy(() -> TestServer.start(database, data, "--prahari.decision-port=" + other.getLocalPort())
+                            .close())
+                    .hasStackTraceContaining("Failed to bind");
+        }
+        TestServer.start(database, data).close(); // and it let go of its data directory
+    }
+
+    /** A stop must not cut off callers that are already waiting for their answer. */
+    @Test
+    void aStopLetsRunningDecisionsFinish() throws Exception {
+        CountDownLatch arrived = new CountDownLatch(1);
+        CountDownLatch goOn = new CountDownLatch(1);
+        TestServer server = TestServer.start(database, data, new FaultHooks() {
+            @Override
+            public void beforeShardOffer(int shardId) {
+                arrived.countDown();
+                try {
+                    goOn.await();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+        });
+        server.rule("FIRST", "count(user, 1h) >= 0", "REVIEW", "LIVE");
+        server.publish();
+        ManagedChannel channel = Grpc.newChannelBuilder(server.target(), InsecureChannelCredentials.create())
+                .build();
+        var stub = DecisionServiceGrpc.newBlockingStub(channel);
+        DecideRequest request = DecideRequest.newBuilder()
+                .setRequestId("r1")
+                .setCheckpoint(prahari.grpc.v1.Checkpoint.CHECKPOINT_PAYMENT)
+                .setUserId("u")
+                .setDeviceId("d")
+                .setPayeeId("p")
+                .setAmountPaise(100)
+                .build();
+        var answer = CompletableFuture.supplyAsync(() -> stub.decide(request));
+        arrived.await();
+        var stopped = CompletableFuture.runAsync(server::close);
+        // New calls are refused from now on. Each try has another ID, so none waits for the first one.
+        Status refused = null;
+        for (int i = 0; refused == null && i < 500; i++) {
+            Thread.sleep(10);
+            try {
+                HealthGrpc.newBlockingStub(channel).check(HealthCheckRequest.getDefaultInstance());
+            } catch (StatusRuntimeException e) {
+                refused = e.getStatus();
+            }
+        }
+        assertThat(refused.getCode()).isEqualTo(Status.Code.UNAVAILABLE);
+        assertThat(answer).isNotDone();
+        goOn.countDown();
+        assertThat(answer.get().getRuleSetVersion()).isEqualTo(2);
+        stopped.get();
+        channel.shutdownNow();
+    }
+
+    static boolean isOpen(int port) {
         try (Socket socket = new Socket("127.0.0.1", port)) {
             return socket.isConnected();
         } catch (IOException e) {
