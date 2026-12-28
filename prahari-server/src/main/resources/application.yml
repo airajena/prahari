@@ -1,0 +1,52 @@
+# Every secret comes from the environment (NFR-11). See .env.example.
+spring:
+  application:
+    name: prahari
+  main:
+    banner-mode: "off"
+  threads:
+    virtual:
+      enabled: true
+  datasource:
+    url: ${PRAHARI_DB_URL:jdbc:postgresql://localhost:5432/prahari}
+    username: ${PRAHARI_DB_USER:prahari}
+    password: ${PRAHARI_DB_PASSWORD:}
+    hikari:
+      # Only the admin API uses the database, so a few connections are plenty.
+      maximum-pool-size: 5
+      # A call waits this long for a connection, then answers 503 (FM-PG-3).
+      connection-timeout: 5000
+      validation-timeout: 2000
+      data-source-properties:
+        connectTimeout: 5
+        # Longest wait for one answer from the database, so a hung database cannot hang an admin call for ever.
+        socketTimeout: 30
+  flyway:
+    # Waits 1, 2, 4, ... seconds between tries: 63 s in total, then the process exits (FM-PG-1).
+    connect-retries: 6
+  jackson:
+    deserialization:
+      # A misspelt setting in a publish must be an error, not silently ignored.
+      fail-on-unknown-properties: true
+      accept-float-as-int: false
+
+server:
+  # Plain HTTP, so only this machine may connect (12 A4).
+  address: ${PRAHARI_ADMIN_ADDRESS:127.0.0.1}
+  port: ${PRAHARI_ADMIN_PORT:8080}
+  shutdown: graceful
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: prometheus
+      discovery:
+        enabled: false
+
+prahari:
+  data-dir: ${PRAHARI_DATA_DIR:data}
+  # name:hash,name:hash - made by the generateApiKey task
+  admin-keys: ${PRAHARI_ADMIN_KEYS:}
+  # How often health looks whether Postgres answers.
+  postgres-check-interval: 2s
