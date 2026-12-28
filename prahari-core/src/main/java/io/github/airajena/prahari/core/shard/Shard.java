@@ -128,7 +128,14 @@ public final class Shard implements AutoCloseable {
             throw new IllegalStateException("shard " + id + " already started");
         }
         running = true;
-        thread = Thread.ofPlatform().name("prahari-shard-" + id).daemon(true).start(this::loop);
+        // Everybody waits for the shards, so they go before other threads when the processor is short.
+        // Without this, up to 800 of the first requests after a start ran into the time limit (09 §7.3).
+        // Java on Linux ignores priorities unless it is told otherwise.
+        thread = Thread.ofPlatform()
+                .name("prahari-shard-" + id)
+                .priority(Thread.MAX_PRIORITY)
+                .daemon(true)
+                .start(this::loop);
     }
 
     private void loop() {
