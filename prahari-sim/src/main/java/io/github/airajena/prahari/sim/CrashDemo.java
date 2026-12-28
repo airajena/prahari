@@ -2,7 +2,6 @@ package io.github.airajena.prahari.sim;
 
 import io.github.airajena.prahari.core.FaultHooks;
 import io.github.airajena.prahari.core.decision.DecisionEngine;
-import io.github.airajena.prahari.core.decision.DecisionRequest;
 import io.github.airajena.prahari.core.decision.EngineConfig;
 import io.github.airajena.prahari.core.decision.MonotonicClock;
 import io.github.airajena.prahari.core.journal.DataDir;
@@ -14,13 +13,19 @@ import io.github.airajena.prahari.core.journal.JournalWriter;
 import io.github.airajena.prahari.core.journal.JournaledDecision;
 import io.github.airajena.prahari.core.replay.Recovery;
 import io.github.airajena.prahari.core.replay.RuleSetHistory;
+import io.github.airajena.prahari.core.rule.RuleSet;
+import io.github.airajena.prahari.sim.loadgen.OpenLoopSender;
+import io.github.airajena.prahari.sim.traffic.PlannedRequest;
+import io.github.airajena.prahari.sim.traffic.Population;
+import io.github.airajena.prahari.sim.traffic.Traffic;
+import io.github.airajena.prahari.sim.traffic.TrafficConfig;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.Deque;
-import java.util.Random;
 import java.util.concurrent.locks.LockSupport;
 
 /**
@@ -63,7 +68,7 @@ public final class CrashDemo {
         });
         System.out.printf("The journal has %,d decisions. The last two:%n%n", total[0]);
         for (JournaledDecision decision : last) {
-            System.out.println(JournalPrinter.print(decision, SampleTraffic.rules()));
+            System.out.println(JournalPrinter.print(decision, StandardRules.compile(1)));
         }
         System.out.println("Journal files: " + data.resolve("journal"));
     }
@@ -95,12 +100,19 @@ public final class CrashDemo {
         return lastAnswer;
     }
 
+    /** Small enough to be ready quickly. */
+    static Population population() {
+        return new Population(7, 20_000);
+    }
+
     /** The process that gets killed: about 2,000 decisions per second. */
     private static void decideForever(Path dir) throws Exception {
         try (DataDir data = DataDir.open(dir)) {
             EngineConfig config = EngineConfig.defaults();
-            DecisionEngine engine = Recovery.run(data.journal(), RuleSetHistory.of(SampleTraffic.rules()))
-                    .engine(config, SampleTraffic.rules(), SampleTraffic.profiles(), FaultHooks.NONE);
+            RuleSet rules = StandardRules.compile(1);
+            Population population = population();
+            DecisionEngine engine = Recovery.run(data.journal(), RuleSetHistory.of(rules))
+                    .engine(config, rules, population.profileSet(1), FaultHooks.NONE);
             JournalWriter writer = new JournalWriter(
                     engine.journal(),
                     JournalConfig.in(data.journal()),
@@ -109,18 +121,15 @@ public final class CrashDemo {
                     JournalListener.NONE);
             engine.start();
             writer.start();
+            Traffic traffic = new Traffic(population, TrafficConfig.of(7, 2_000, Duration.ofSeconds(100)));
             System.out.println("ready");
-            DecisionRequest[] requests = SampleTraffic.traffic(new Random(7), "crash", 200_000);
-            for (int i = 0; i < requests.length; i++) {
-                DecisionRequest request = requests[i];
-                Thread.ofVirtual().start(() -> {
-                    engine.decide(request);
-                    System.out.println(request.requestId());
-                });
-                if (i % 4 == 3) {
-                    LockSupport.parkNanos(1_000_000);
-                }
+            OpenLoopSender sender = new OpenLoopSender(engine::decide);
+            while (traffic.hasNext()) {
+                PlannedRequest next = traffic.next();
+                String id = next.request().requestId();
+                sender.send(next.offsetMicros(), next.request()).thenRun(() -> System.out.println(id));
             }
+            sender.close();
         }
     }
 }

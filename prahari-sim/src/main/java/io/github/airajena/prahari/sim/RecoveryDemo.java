@@ -13,9 +13,17 @@ import io.github.airajena.prahari.core.replay.Recovery;
 import io.github.airajena.prahari.core.replay.ReplayCheck;
 import io.github.airajena.prahari.core.replay.RuleSetHistory;
 import io.github.airajena.prahari.core.rule.RuleSet;
+import io.github.airajena.prahari.sim.traffic.Population;
+import io.github.airajena.prahari.sim.traffic.Traffic;
+import io.github.airajena.prahari.sim.traffic.TrafficConfig;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.Random;
+import java.time.Duration;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.locks.LockSupport;
 
 /**
@@ -24,26 +32,29 @@ import java.util.concurrent.locks.LockSupport;
  */
 public final class RecoveryDemo {
 
-    private static final String BUSY_DEVICE = "D-TESTER";
-
     private RecoveryDemo() {}
 
     public static void main(String[] args) throws Exception {
         Path data = Files.createTempDirectory("prahari-recovery-demo");
         Path journal = data.resolve("journal");
-        RuleSet rules = SampleTraffic.rules();
+        RuleSet rules = StandardRules.compile(1);
         RuleSetHistory history = RuleSetHistory.of(rules);
 
         CrashDemo.runAndKill(data);
         System.out.println("1. An engine ran for 3 s and was killed without warning.");
 
-        JournaledDecision[] last = new JournaledDecision[2]; // the last one, and the last from the busy device
+        JournaledDecision[] last = new JournaledDecision[1];
+        Map<String, Set<String>> payers = new HashMap<>();
         new JournalReader(journal).read((JournaledDecision d) -> {
             last[0] = d;
-            if (d.request().deviceId().equals(BUSY_DEVICE) && !d.facts().isEmpty()) {
-                last[1] = d;
+            if (d.request().checkpoint() == Checkpoint.PAYMENT) {
+                payers.computeIfAbsent(d.request().payeeId(), payee -> new HashSet<>())
+                        .add(d.request().userId());
             }
         });
+        String busiest = payers.keySet().stream()
+                .max(Comparator.comparingInt(payee -> payers.get(payee).size()))
+                .orElseThrow();
         Recovery recovery = Recovery.run(journal, history);
         System.out.printf(
                 "2. Recovery replayed %,d decisions in %d ms and remembers %,d answers.%n",
@@ -51,22 +62,25 @@ public final class RecoveryDemo {
                 recovery.report().took().toMillis(),
                 recovery.report().answersRemembered());
 
+        Population population = CrashDemo.population();
         DecisionEngine engine =
-                recovery.engine(EngineConfig.defaults(), rules, SampleTraffic.profiles(), FaultHooks.NONE);
+                recovery.engine(EngineConfig.defaults(), rules, population.profileSet(1), FaultHooks.NONE);
         engine.start();
         // On a cold JVM the first requests take longer than the 20 ms limit and get the fallback answer.
-        for (DecisionRequest warmUp : SampleTraffic.traffic(new Random(1), "warm-up", 500)) {
-            if (!warmUp.deviceId().equals(BUSY_DEVICE)) {
-                engine.decide(warmUp);
+        Traffic warmUp = new Traffic(population, TrafficConfig.of(1, 1_000, Duration.ofSeconds(1)));
+        while (warmUp.hasNext()) {
+            DecisionRequest request = warmUp.next().request();
+            if (!request.payeeId().equals(busiest)) {
+                engine.decide(request);
             }
         }
-        String counter = "count(device, 1h, PAYMENT)";
-        long before = fact(last[1], rules, counter) + 1; // the live value did not include that payment itself
+        String counter = "distinct(payee, 1h, PAYMENT)";
         engine.decide(new DecisionRequest(
-                "after-restart", Checkpoint.PAYMENT, "U1", BUSY_DEVICE, "P100", 5_000, "", false, false));
+                "after-restart", Checkpoint.PAYMENT, "someone", "a-phone", busiest, 5_000, "", false, false));
         long after = fact(recordOf("after-restart", engine), rules, counter);
         System.out.printf(
-                "3. %s of %s: %,d before the crash, %,d after the restart.%n", counter, BUSY_DEVICE, before, after);
+                "3. The journal has %,d different payers for the busiest payee. After the restart, %s is %,d.%n",
+                payers.get(busiest).size(), counter, after);
         Decision again = engine.decide(last[0].request());
         System.out.printf(
                 "4. Request %s sent again: same decision %d as before the crash: %b.%n",
@@ -77,9 +91,13 @@ public final class RecoveryDemo {
         System.out.printf(
                 "5. Replay in shard order:  %,d decisions, %,d counter values, %d mismatches.%n",
                 check.decisions(), check.counterValues(), check.decisionMismatches() + check.counterMismatches());
+        long wrong = ReplayCheck.globalOrderMismatches(journal, rules);
         System.out.printf(
-                "6. Replay in global order: %,d mismatches. That is why every shard numbers its own events.%n",
-                ReplayCheck.globalOrderMismatches(journal, rules));
+                "6. Replay in global order: %,d mismatches. %s%n",
+                wrong,
+                wrong > 0
+                        ? "That is why every shard numbers its own events."
+                        : "Lucky: no two requests raced for one counter this time. DeterminismTest makes them race.");
     }
 
     private static JournaledDecision recordOf(String requestId, DecisionEngine engine) {

@@ -1,46 +1,50 @@
 package io.github.airajena.prahari.sim;
 
 import io.github.airajena.prahari.core.FaultHooks;
-import io.github.airajena.prahari.core.decision.Decision;
 import io.github.airajena.prahari.core.decision.DecisionEngine;
-import io.github.airajena.prahari.core.decision.DecisionRequest;
 import io.github.airajena.prahari.core.decision.EngineConfig;
 import io.github.airajena.prahari.core.decision.MonotonicClock;
 import io.github.airajena.prahari.core.decision.Sequencer;
-import java.util.Arrays;
+import io.github.airajena.prahari.core.profile.ProfileSet;
+import io.github.airajena.prahari.sim.loadgen.OpenLoopSender;
+import io.github.airajena.prahari.sim.traffic.PlannedRequest;
+import io.github.airajena.prahari.sim.traffic.Population;
+import io.github.airajena.prahari.sim.traffic.Traffic;
+import io.github.airajena.prahari.sim.traffic.TrafficConfig;
+import java.time.Duration;
 import java.util.Map;
-import java.util.Random;
 import java.util.TreeMap;
-import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.LongAdder;
 import java.util.concurrent.locks.LockSupport;
+import org.HdrHistogram.ConcurrentHistogram;
+import org.HdrHistogram.Histogram;
 
 /**
- * Sends 100,000 made-up requests to an in-process engine at a fixed 5,000 per second and prints what
+ * Sends 100,000 simulated requests to an in-process engine at a fixed 5,000 per second and prints what
  * was decided and how long it took. Then does it again with one shard stalled.
  *
- * <p>Requests leave on a fixed schedule, one virtual thread each, whether or not earlier ones have
- * finished. "From schedule" latency therefore includes any queueing a slow engine causes; "engine"
- * latency covers only the {@code decide} call.
+ * <p>"From schedule" latency includes any queueing a slow engine causes; "engine" latency covers only the
+ * {@code decide} call.
  *
  * <p>Run with {@code ./gradlew :prahari-sim:decisionDemo}. This is a first look, not a benchmark: the
  * sender, the engine and everything else on the laptop share the same cores.
  */
 public final class DecisionDemo {
 
-    private static final int REQUESTS = 100_000;
-    private static final int WARM_UP = 100_000;
-    private static final int PER_SECOND = 5_000;
+    private static final TrafficConfig WARM_UP = TrafficConfig.of(1, 20_000, Duration.ofSeconds(5));
+    private static final TrafficConfig MEASURED = TrafficConfig.of(2, 5_000, Duration.ofSeconds(20));
 
     private DecisionDemo() {}
 
     public static void main(String[] args) throws Exception {
-        run("All shards healthy", false);
-        run("Shard 0 stalled", true);
+        Population population = new Population(7, 20_000);
+        run("All shards healthy", population, false);
+        run("Shard 0 stalled", population, true);
     }
 
-    private static void run(String title, boolean stallShardZero) throws Exception {
+    private static void run(String title, Population population, boolean stallShardZero) throws Exception {
         AtomicBoolean stalled = new AtomicBoolean();
         FaultHooks hooks = new FaultHooks() {
             @Override
@@ -51,12 +55,9 @@ public final class DecisionDemo {
             }
         };
         EngineConfig config = EngineConfig.defaults();
+        ProfileSet profiles = population.profileSet(1);
         DecisionEngine engine = new DecisionEngine(
-                config,
-                SampleTraffic.rules(),
-                SampleTraffic.profiles(),
-                new Sequencer(new MonotonicClock(0), 0),
-                hooks);
+                config, StandardRules.compile(1), profiles, new Sequencer(new MonotonicClock(0), 0), hooks);
         engine.start();
         AtomicBoolean running = new AtomicBoolean(true);
         LongAdder recorded = new LongAdder();
@@ -73,70 +74,70 @@ public final class DecisionDemo {
             }
         });
 
-        Random random = new Random(7);
-        send(engine, SampleTraffic.traffic(random, "warm", WARM_UP), PER_SECOND * 4);
+        Results warmUp = send(engine, new Traffic(population, WARM_UP));
         stalled.set(stallShardZero);
-        Results results = send(engine, SampleTraffic.traffic(random, "run", REQUESTS), PER_SECOND);
+        Results results = send(engine, new Traffic(population, MEASURED));
 
+        long requests = results.engine.getTotalCount();
         System.out.printf(
-                "%n== %s: %,d requests at %,d/s, %d shards ==%n", title, REQUESTS, PER_SECOND, config.shardCount());
-        Map<String, Integer> mix = new TreeMap<>();
-        for (Decision d : results.decisions) {
-            mix.merge("action    " + d.action(), 1, Integer::sum);
-            if (d.reasons().isEmpty()) {
-                mix.merge("reason    (none)", 1, Integer::sum);
-            }
-            d.reasons().forEach(r -> mix.merge("reason    " + r, 1, Integer::sum));
-        }
-        mix.forEach((what, count) -> System.out.printf("%-38s %,8d  %6.2f%%%n", what, count, 100.0 * count / REQUESTS));
-        print("engine latency", results.engineNanos);
-        print("latency from schedule", results.scheduleNanos);
+                "%n== %s: %,d requests at %,d/s, %d shards ==%n",
+                title, requests, MEASURED.rate(), config.shardCount());
+        results.mix.forEach((what, count) ->
+                System.out.printf("%-42s %,8d  %6.2f%%%n", what, count.sum(), 100.0 * count.sum() / requests));
+        print("engine latency", results.engine);
+        print("latency from schedule", results.sender.latency());
+        print("sender lag", results.sender.lag());
 
         stalled.set(false);
         engine.close();
         running.set(false);
         journal.join();
         System.out.printf(
-                "journal records %,d + unrecorded overloads %,d = %,d requests, warm-up included%n",
-                recorded.sum(), engine.unrecordedOverloads(), recorded.sum() + engine.unrecordedOverloads());
+                "journal records %,d + unrecorded overloads %,d = %,d requests, warm-up included (%,d)%n",
+                recorded.sum(),
+                engine.unrecordedOverloads(),
+                recorded.sum() + engine.unrecordedOverloads(),
+                requests + warmUp.engine.getTotalCount());
     }
 
-    private record Results(Decision[] decisions, long[] engineNanos, long[] scheduleNanos) {}
+    private record Results(Map<String, LongAdder> mix, Histogram engine, OpenLoopSender sender) {}
 
-    private static Results send(DecisionEngine engine, DecisionRequest[] requests, int perSecond) throws Exception {
-        int n = requests.length;
-        Results results = new Results(new Decision[n], new long[n], new long[n]);
-        CountDownLatch done = new CountDownLatch(n);
-        long gap = 1_000_000_000L / perSecond;
-        long start = System.nanoTime();
-        for (int i = 0; i < n; i++) {
-            int index = i;
-            long scheduled = start + i * gap;
-            while (System.nanoTime() < scheduled) {
-                Thread.onSpinWait();
+    private static Results send(DecisionEngine engine, Traffic traffic) {
+        Map<String, LongAdder> mix = new ConcurrentHashMap<>();
+        Histogram latency = new ConcurrentHistogram(3);
+        OpenLoopSender sender = new OpenLoopSender(request -> {
+            long from = System.nanoTime();
+            try {
+                return engine.decide(request);
+            } finally {
+                latency.recordValue(System.nanoTime() - from);
             }
-            Thread.ofVirtual().start(() -> {
-                long from = System.nanoTime();
-                results.decisions[index] = engine.decide(requests[index]);
-                long to = System.nanoTime();
-                results.engineNanos[index] = to - from;
-                results.scheduleNanos[index] = to - scheduled;
-                done.countDown();
+        });
+        while (traffic.hasNext()) {
+            PlannedRequest next = traffic.next();
+            sender.send(next.offsetMicros(), next.request()).thenAccept(d -> {
+                add(mix, "action    " + d.action());
+                if (d.reasons().isEmpty()) {
+                    add(mix, "reason    (none)");
+                }
+                d.reasons().forEach(r -> add(mix, "reason    " + r));
             });
         }
-        done.await();
-        return results;
+        sender.close();
+        return new Results(new TreeMap<>(mix), latency, sender);
     }
 
-    private static void print(String name, long[] nanos) {
-        long[] sorted = nanos.clone();
-        Arrays.sort(sorted);
+    private static void add(Map<String, LongAdder> mix, String what) {
+        mix.computeIfAbsent(what, w -> new LongAdder()).increment();
+    }
+
+    private static void print(String name, Histogram nanos) {
         System.out.printf(
                 "%-22s p50 %,8.0f µs   p99 %,8.0f µs   p99.9 %,8.0f µs   max %,8.0f µs%n",
-                name, at(sorted, 0.50), at(sorted, 0.99), at(sorted, 0.999), at(sorted, 1));
+                name, at(nanos, 50), at(nanos, 99), at(nanos, 99.9), at(nanos, 100));
     }
 
-    private static double at(long[] sorted, double quantile) {
-        return sorted[(int) Math.min(sorted.length - 1L, (long) (quantile * sorted.length))] / 1_000.0;
+    private static double at(Histogram nanos, double percentile) {
+        return nanos.getValueAtPercentile(percentile) / 1_000.0;
     }
 }

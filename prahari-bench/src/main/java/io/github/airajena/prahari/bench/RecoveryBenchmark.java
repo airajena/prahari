@@ -2,58 +2,58 @@ package io.github.airajena.prahari.bench;
 
 import io.github.airajena.prahari.core.FaultHooks;
 import io.github.airajena.prahari.core.decision.DecisionEngine;
-import io.github.airajena.prahari.core.decision.DecisionRequest;
 import io.github.airajena.prahari.core.decision.EngineConfig;
-import io.github.airajena.prahari.core.decision.PendingDecision;
-import io.github.airajena.prahari.core.decision.Sequencer;
-import io.github.airajena.prahari.core.journal.JournalConfig;
-import io.github.airajena.prahari.core.journal.JournalListener;
-import io.github.airajena.prahari.core.journal.JournalWriter;
+import io.github.airajena.prahari.core.profile.ProfileSet;
 import io.github.airajena.prahari.core.queue.QueueType;
 import io.github.airajena.prahari.core.replay.Recovery;
 import io.github.airajena.prahari.core.replay.RuleSetHistory;
 import io.github.airajena.prahari.core.rule.RuleSet;
-import io.github.airajena.prahari.sim.SampleTraffic;
+import io.github.airajena.prahari.sim.StandardRules;
+import io.github.airajena.prahari.sim.loadgen.FastForwardSender;
+import io.github.airajena.prahari.sim.traffic.PlannedRequest;
+import io.github.airajena.prahari.sim.traffic.Population;
+import io.github.airajena.prahari.sim.traffic.Traffic;
+import io.github.airajena.prahari.sim.traffic.TrafficConfig;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
-import java.util.Random;
-import java.util.concurrent.atomic.AtomicLong;
-import java.util.concurrent.locks.LockSupport;
+import java.time.Instant;
 import java.util.stream.Stream;
 
 /**
- * How long a restart takes: writes a journal of 5 million decisions spread over 24 hours, then recovers
- * from it (NFR-8: under 60 s).
+ * How long a restart takes: writes a journal of 5 million simulated decisions spread over 24 hours, then
+ * recovers from it (NFR-8: under 60 s).
  *
- * <p>Run with {@code ./gradlew :prahari-bench:recoveryBenchmark}, or give another number of decisions as
- * argument. Needs about 1.3 GB in the temporary directory, which it deletes afterwards. With a directory as
- * second argument it keeps the journal there and uses it again next time.
+ * <p>Run with {@code ./gradlew :prahari-bench:recoveryBenchmark}, or give another number of decisions per
+ * second as argument (default 58). Needs about 1.5 GB in the temporary directory, which it deletes
+ * afterwards. With a directory as second argument it keeps the journal there and uses it again next time.
  *
  * <p>The journal was just written, so the operating system probably still has it in memory: a cold start
  * also has to read it from disk.
  */
 public final class RecoveryBenchmark {
 
-    private static final int BATCH = 100_000;
+    private static final int USERS = 200_000;
 
     private RecoveryBenchmark() {}
 
     public static void main(String[] args) throws Exception {
-        int decisions = args.length > 0 ? Integer.parseInt(args[0]) : 5_000_000;
+        int perSecond = args.length > 0 ? Integer.parseInt(args[0]) : 58;
         boolean keep = args.length > 1;
         Path dir =
                 keep ? Files.createDirectories(Path.of(args[1])) : Files.createTempDirectory("prahari-recovery-bench");
         try {
             EngineConfig config = new EngineConfig(6, QueueType.DEFAULT, 1_024, 65_536);
+            Population population = new Population(7, USERS);
+            ProfileSet profiles = population.profileSet(1);
+            RuleSet rules = StandardRules.compile(1);
             if (isEmpty(dir)) {
-                writeAndReport(dir, config, decisions);
+                write(dir, config, rules, profiles, population, perSecond);
             }
             long from = System.nanoTime();
-            Recovery recovery = Recovery.run(dir, RuleSetHistory.of(SampleTraffic.rules()));
-            DecisionEngine engine =
-                    recovery.engine(config, SampleTraffic.rules(), SampleTraffic.profiles(), FaultHooks.NONE);
+            Recovery recovery = Recovery.run(dir, RuleSetHistory.of(rules));
+            DecisionEngine engine = recovery.engine(config, rules, profiles, FaultHooks.NONE);
             engine.start();
             double seconds = (System.nanoTime() - from) / 1e9;
             engine.close();
@@ -83,9 +83,20 @@ public final class RecoveryBenchmark {
         }
     }
 
-    private static void writeAndReport(Path dir, EngineConfig config, int decisions) throws IOException {
+    private static void write(
+            Path dir, EngineConfig config, RuleSet rules, ProfileSet profiles, Population population, int perSecond)
+            throws IOException {
         long from = System.nanoTime();
-        write(dir, config, decisions);
+        Traffic traffic = new Traffic(population, TrafficConfig.of(7, perSecond, Duration.ofHours(24)));
+        long decisions = 0;
+        try (FastForwardSender sender =
+                new FastForwardSender(config, rules, profiles, Instant.parse("2026-12-01T00:00:00Z"), dir)) {
+            while (traffic.hasNext()) {
+                PlannedRequest next = traffic.next();
+                sender.send(next.offsetMicros(), next.request());
+                decisions++;
+            }
+        }
         long bytes = 0;
         try (Stream<Path> files = Files.list(dir)) {
             for (Path file : files.toList()) {
@@ -95,42 +106,5 @@ public final class RecoveryBenchmark {
         System.out.printf(
                 "wrote %,d decisions over 24 h, %,d MB, in %.1f s%n",
                 decisions, bytes >> 20, (System.nanoTime() - from) / 1e9);
-    }
-
-    /** Runs the engine on this thread, with a clock that covers 24 hours in a minute or so. */
-    private static void write(Path dir, EngineConfig config, int decisions) throws IOException {
-        long gapMicros = Duration.ofHours(24).toNanos() / 1_000 / decisions;
-        AtomicLong clock = new AtomicLong(1_766_000_000_000_000L);
-        RuleSet rules = SampleTraffic.rules();
-        DecisionEngine engine = new DecisionEngine(
-                config, rules, SampleTraffic.profiles(), new Sequencer(clock::get, 0), FaultHooks.NONE);
-        try (JournalWriter writer = new JournalWriter(
-                engine.journal(), JournalConfig.in(dir), config.shardCount(), 1, JournalListener.NONE)) {
-            writer.start();
-            Random random = new Random(7);
-            for (int done = 0; done < decisions; done += BATCH) {
-                for (DecisionRequest request :
-                        SampleTraffic.traffic(random, "b" + done, Math.min(BATCH, decisions - done))) {
-                    clock.addAndGet(gapMicros);
-                    decide(engine, request);
-                }
-            }
-        }
-    }
-
-    private static void decide(DecisionEngine engine, DecisionRequest request) {
-        PendingDecision pending = engine.begin(request);
-        while (!pending.reserve()) {
-            LockSupport.parkNanos(100_000); // the journal is catching up
-        }
-        pending.scatter();
-        for (int i = 0; i < engine.shards().size(); i++) {
-            while (engine.shards().shard(i).step()) {
-                // until this shard has answered
-            }
-        }
-        pending.gather(System.nanoTime());
-        pending.decide();
-        pending.record();
     }
 }
