@@ -27,6 +27,7 @@ import java.util.function.LongSupplier;
  */
 public final class JournalWriter implements AutoCloseable {
 
+    private static final long NOTHING_WAITS = Long.MIN_VALUE;
     private static final int BUFFER_BYTES = 1 << 20;
     private static final long RETRY_NANOS = TimeUnit.SECONDS.toNanos(1);
     private static final long MAX_PARK_NANOS = TimeUnit.MILLISECONDS.toNanos(100);
@@ -54,6 +55,9 @@ public final class JournalWriter implements AutoCloseable {
     private DecisionRecord next;
     private boolean failed;
     private long retryAt;
+
+    /** When the oldest record that is not on disk yet was handed over, or {@link #NOTHING_WAITS}. */
+    private volatile long waitingSince = NOTHING_WAITS;
 
     private volatile boolean running;
     private volatile Throwable failure;
@@ -164,6 +168,7 @@ public final class JournalWriter implements AutoCloseable {
         }
         if (unsynced == 0 || next.handedOffNanos() - oldestHandedOff < 0) {
             oldestHandedOff = next.handedOffNanos();
+            waitingSince = oldestHandedOff;
         }
         RecordCodec.encode(JournaledDecision.of(next), buffer);
         next = null;
@@ -231,6 +236,7 @@ public final class JournalWriter implements AutoCloseable {
         buffer.clear();
         written = 0;
         unsynced = 0;
+        waitingSince = NOTHING_WAITS;
         listener.committed(records, bytes, now - from, now - oldestHandedOff);
         return true;
     }
@@ -274,6 +280,12 @@ public final class JournalWriter implements AutoCloseable {
             listener.writeFailed(e); // everything that matters is already synced
         }
         file = null;
+    }
+
+    /** How long the oldest record that is not on disk yet has waited, or 0. Any thread may ask. */
+    public long lagNanos() {
+        long since = waitingSince;
+        return since == NOTHING_WAITS ? 0 : Math.max(0, nanoTime.getAsLong() - since);
     }
 
     /** Why the journal thread stopped, or {@code null}. Set only by a bug, never by a disk problem. */

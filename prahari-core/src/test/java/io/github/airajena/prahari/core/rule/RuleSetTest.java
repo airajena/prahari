@@ -119,7 +119,10 @@ class RuleSetTest {
                                 "GOOD: the rule ID appears more than once",
                                 "TYPO:1:1: error: unknown field 'txn.amout'. Did you mean 'txn.amount'?\n"
                                         + "  1 | txn.amout > 1\n"
-                                        + "    | ^^^^^^^^^"));
+                                        + "    | ^^^^^^^^^"))
+                .satisfies(e -> assertThat(((RuleSetException) e).failedRules())
+                        .extracting(failed -> failed.rule().id())
+                        .containsExactly("TYPO"));
     }
 
     @Test

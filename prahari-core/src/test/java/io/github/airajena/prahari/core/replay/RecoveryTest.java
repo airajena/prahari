@@ -23,6 +23,8 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -176,6 +178,19 @@ class RecoveryTest {
     }
 
     /** What a crash leaves behind if it comes between creating a file and writing its first record. */
+    @Test
+    void reportsProgressPerHourlyFile() throws IOException {
+        start(RULES, 4);
+        for (int hour = 0; hour < 4; hour++) {
+            send("r" + hour, "U1", "P1");
+            clock.advance(Duration.ofHours(1));
+        }
+        stop();
+        List<Integer> percent = new ArrayList<>();
+        Recovery.run(dir, RuleSetHistory.of(RULES), percent::add);
+        assertThat(percent).containsExactly(0, 25, 50, 75, 100);
+    }
+
     @Test
     void aNewestFileWithoutRecordsDoesNotHideTheDayBeforeTheLastRecord() throws IOException {
         start(RULES, 4);

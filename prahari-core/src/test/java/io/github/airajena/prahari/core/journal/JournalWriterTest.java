@@ -119,6 +119,18 @@ class JournalWriterTest {
     }
 
     @Test
+    void theLagIsTheAgeOfTheOldestRecordThatIsNotOnDisk() {
+        assertThat(writer.lagNanos()).isZero();
+        handOver(0, 2);
+        runUntilIdle();
+        passMillis(3);
+        assertThat(writer.lagNanos()).isEqualTo(TimeUnit.MILLISECONDS.toNanos(3));
+        passMillis(2);
+        runUntilIdle();
+        assertThat(writer.lagNanos()).isZero();
+    }
+
+    @Test
     void syncsEarlyAt256Records() {
         handOver(0, 600);
         runUntilIdle();

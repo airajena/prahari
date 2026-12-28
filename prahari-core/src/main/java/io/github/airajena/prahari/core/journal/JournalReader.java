@@ -30,6 +30,9 @@ public final class JournalReader {
         /** Reading starts at a later file, not at the beginning of the journal. Called at most once, first. */
         default void olderFilesSkipped() {}
 
+        /** How many files will be read. Called once, before the first {@link #segment}. */
+        default void files(int count) {}
+
         /**
          * The next file starts. {@code bootId} changes when the process was restarted.
          *
@@ -108,6 +111,7 @@ public final class JournalReader {
     }
 
     private void read(List<SegmentName> names, int first, Visitor visitor) throws IOException {
+        visitor.files(names.size() - first);
         List<SegmentHeader> headers = new ArrayList<>(names.size());
         for (SegmentName name : names) {
             headers.add(header(name));

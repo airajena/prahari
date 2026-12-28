@@ -81,15 +81,16 @@ public final class RuleSet {
                 .sorted(Comparator.comparing(RuleDefinition::id, Comparator.nullsFirst(Comparator.naturalOrder())))
                 .toList();
 
-        List<String> problems = new ArrayList<>();
+        List<String> limits = new ArrayList<>();
+        List<CompileResult> failed = new ArrayList<>();
         if (active.size() > MAX_ACTIVE_RULES) {
-            problems.add(
+            limits.add(
                     "rule set has " + active.size() + " SHADOW and LIVE rules (the limit is " + MAX_ACTIVE_RULES + ")");
         }
         Set<String> seen = new HashSet<>();
         for (RuleDefinition d : active) {
             if (d.id() != null && !seen.add(d.id())) {
-                problems.add(d.id() + ": the rule ID appears more than once");
+                limits.add(d.id() + ": the rule ID appears more than once");
             }
         }
 
@@ -104,7 +105,7 @@ public final class RuleSet {
             if (result.isSuccess()) {
                 byCheckpoint.get(d.checkpoint()).add(result.compiled());
             } else {
-                problems.add(result.format());
+                failed.add(result);
             }
         }
 
@@ -113,10 +114,10 @@ public final class RuleSet {
                 .values()
                 .forEach(list -> list.forEach(r -> all.addAll(r.plan().counters())));
         if (all.size() > MAX_COUNTERS) {
-            problems.add("rule set uses " + all.size() + " different counters (the limit is " + MAX_COUNTERS + ")");
+            limits.add("rule set uses " + all.size() + " different counters (the limit is " + MAX_COUNTERS + ")");
         }
-        if (!problems.isEmpty()) {
-            throw new RuleSetException(problems);
+        if (!limits.isEmpty() || !failed.isEmpty()) {
+            throw new RuleSetException(limits, failed);
         }
 
         // A rule may read only a distinct counter's value or only its saturated flag. The journal always

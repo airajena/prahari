@@ -208,6 +208,16 @@ public final class DecisionEngine implements AutoCloseable {
         shards.close();
     }
 
+    /** What requests that start now use. */
+    public RuleSet ruleSet() {
+        return rules.get().ruleSet();
+    }
+
+    /** What requests that start now use. */
+    public ProfileSet profiles() {
+        return profiles.get();
+    }
+
     public JournalQueue journal() {
         return journal;
     }

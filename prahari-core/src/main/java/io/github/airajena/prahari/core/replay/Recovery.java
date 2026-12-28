@@ -22,6 +22,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
 import java.util.List;
+import java.util.function.IntConsumer;
 import java.util.function.LongFunction;
 
 /**
@@ -65,12 +66,17 @@ public final class Recovery {
      * @param history every rule set the journal may refer to
      */
     public static Recovery run(Path journalDir, RuleSetHistory history) throws IOException {
+        return run(journalDir, history, percent -> {});
+    }
+
+    /** @param progress hears how much of the journal is read, in percent, after each hourly file */
+    public static Recovery run(Path journalDir, RuleSetHistory history, IntConsumer progress) throws IOException {
         Recovery recovery = new Recovery(history);
-        recovery.read(new JournalReader(journalDir));
+        recovery.read(new JournalReader(journalDir), progress);
         return recovery;
     }
 
-    private void read(JournalReader journal) throws IOException {
+    private void read(JournalReader journal, IntConsumer progress) throws IOException {
         long from = System.nanoTime();
         List<CounterReplay.Gap> gaps = new ArrayList<>();
         List<JournalReader.Damage> damage = new ArrayList<>();
@@ -83,6 +89,14 @@ public final class Recovery {
             }
         });
         journal.readLastDay(new JournalReader.Visitor() {
+            private int files;
+            private int started;
+
+            @Override
+            public void files(int count) {
+                files = count;
+            }
+
             @Override
             public void olderFilesSkipped() {
                 replay.olderFilesSkipped();
@@ -90,6 +104,7 @@ public final class Recovery {
 
             @Override
             public void segment(String file, long bootId, int shardCount) {
+                progress.accept(100 * started++ / files);
                 replay.segment(file, bootId, shardCount);
             }
 
@@ -108,6 +123,7 @@ public final class Recovery {
             }
         });
         replay.finish();
+        progress.accept(100);
         counters = replay.shards();
         report = new Report(
                 decisions,
