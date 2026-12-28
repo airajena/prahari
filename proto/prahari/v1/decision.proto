@@ -1,0 +1,100 @@
+syntax = "proto3";
+
+package prahari.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option java_multiple_files = true;
+option java_package = "prahari.grpc.v1";
+option java_outer_classname = "DecisionProto";
+
+// The decision door. One call: "should this action go ahead?"
+service DecisionService {
+  // Returns a decision within the server time limit (default 20 ms), every time.
+  // Overload and timeouts are answered with a fallback decision and status OK,
+  // never with an error status. See section 2.4 of the API spec.
+  rpc Decide(DecideRequest) returns (DecideResponse);
+}
+
+// The moment at which Prahari is asked. Called "checkpoints".
+enum Checkpoint {
+  CHECKPOINT_UNSPECIFIED = 0;  // Never valid. Rejected with INVALID_ARGUMENT.
+  CHECKPOINT_PAYMENT     = 1;  // The user is about to send money.
+  CHECKPOINT_ADD_PAYEE   = 2;  // The user is about to add a new payee.
+}
+
+enum Action {
+  ACTION_UNSPECIFIED = 0;  // Never sent by Prahari.
+  ACTION_ALLOW       = 1;  // Let it go through.
+  ACTION_CHALLENGE   = 2;  // Ask the user to prove it's them (for example an OTP).
+  ACTION_REVIEW      = 3;  // Hold it for a human analyst.
+  ACTION_BLOCK       = 4;  // Stop it.
+}
+
+enum FallbackReason {
+  FALLBACK_REASON_UNSPECIFIED = 0;  // Not a fallback: rules decided normally.
+  FALLBACK_REASON_TIMEOUT     = 1;  // Facts weren't gathered within the time limit (FR-7).
+  FALLBACK_REASON_OVERLOAD    = 2;  // A shard queue or the journal queue was full; answered at once (FR-9).
+}
+
+message DecideRequest {
+  // Caller-chosen ID for this request. Reusing it within 10 minutes returns the
+  // same decision and changes no counters (FR-11). 1-64 chars: A-Z a-z 0-9 . _ : -
+  string request_id = 1;
+
+  Checkpoint checkpoint = 2;
+
+  // Who is paying, from which device, to whom. 1-64 chars each, same characters as request_id.
+  // At CHECKPOINT_ADD_PAYEE, payee_id is the payee being added.
+  string user_id   = 3;
+  string device_id = 4;
+  string payee_id  = 5;
+
+  // Amount in paise (1 rupee = 100 paise). Never a float.
+  // CHECKPOINT_PAYMENT: 1 to 1,000,000,000,000. CHECKPOINT_ADD_PAYEE: must be 0.
+  int64 amount_paise = 6;
+
+  // Optional. For example "P2P". Up to 32 chars: A-Z a-z 0-9 _. Must be empty at ADD_PAYEE.
+  string merchant_category = 7;
+
+  // The caller's knowledge. A device is new for 24 hours after this user first used it.
+  // A payee is new until this user has paid them once; adding them doesn't count.
+  bool device_is_new = 8;
+  bool payee_is_new  = 9;
+
+  // Optional. When the caller created the request. Recorded for debugging only.
+  // Counters ALWAYS use Prahari's own receive time (design doc section 3, step 3).
+  google.protobuf.Timestamp client_time = 10;
+
+  // Optional free-form tags, for example {"app_version": "4.2.0"}.
+  // Up to 16 entries; key 1-64 chars, value up to 256 chars.
+  // Written to the journal. NOT visible to rules.
+  map<string, string> metadata = 11;
+}
+
+message DecideResponse {
+  // Unique ID for this decision. Opaque: don't parse it (section 2.8 of the API spec).
+  string decision_id = 1;
+
+  Action action = 2;
+
+  // Why. IDs of all live rules that matched, strictest action first (FR-2),
+  // or one of FALLBACK_TIMEOUT / FALLBACK_OVERLOAD. Empty when ALLOW with no matches.
+  // Open-ended: new codes appear whenever analysts add rules.
+  // For the payment service and analysts only: never show them to end users.
+  repeated string reason_codes = 3;
+
+  int64 rule_set_version = 4;   // The one rule set used for this decision (FR-4, FR-5).
+  int64 profile_version  = 5;   // The one profile load used (FR-24).
+
+  bool fallback = 6;                    // True if this is a fallback decision.
+  FallbackReason fallback_reason = 7;   // Why, when fallback is true.
+
+  // Time inside Prahari for THIS call, from receive to reply, in microseconds.
+  // Excludes the network. For an idempotent replay, it's the time of the cache lookup.
+  int64 server_latency_micros = 8;
+
+  // True if this answer came from the idempotency cache: the same request_id
+  // was already decided, so nothing was evaluated or counted this time.
+  bool idempotent_replay = 9;
+}

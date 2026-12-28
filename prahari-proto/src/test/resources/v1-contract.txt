@@ -1,0 +1,32 @@
+rpc prahari.v1.DecisionService.Decide(prahari.v1.DecideRequest) returns (prahari.v1.DecideResponse)
+prahari.v1.Checkpoint 0 CHECKPOINT_UNSPECIFIED
+prahari.v1.Checkpoint 1 CHECKPOINT_PAYMENT
+prahari.v1.Checkpoint 2 CHECKPOINT_ADD_PAYEE
+prahari.v1.Action 0 ACTION_UNSPECIFIED
+prahari.v1.Action 1 ACTION_ALLOW
+prahari.v1.Action 2 ACTION_CHALLENGE
+prahari.v1.Action 3 ACTION_REVIEW
+prahari.v1.Action 4 ACTION_BLOCK
+prahari.v1.FallbackReason 0 FALLBACK_REASON_UNSPECIFIED
+prahari.v1.FallbackReason 1 FALLBACK_REASON_TIMEOUT
+prahari.v1.FallbackReason 2 FALLBACK_REASON_OVERLOAD
+prahari.v1.DecideRequest 1 request_id string
+prahari.v1.DecideRequest 2 checkpoint prahari.v1.Checkpoint
+prahari.v1.DecideRequest 3 user_id string
+prahari.v1.DecideRequest 4 device_id string
+prahari.v1.DecideRequest 5 payee_id string
+prahari.v1.DecideRequest 6 amount_paise int64
+prahari.v1.DecideRequest 7 merchant_category string
+prahari.v1.DecideRequest 8 device_is_new bool
+prahari.v1.DecideRequest 9 payee_is_new bool
+prahari.v1.DecideRequest 10 client_time google.protobuf.Timestamp
+prahari.v1.DecideRequest 11 metadata map
+prahari.v1.DecideResponse 1 decision_id string
+prahari.v1.DecideResponse 2 action prahari.v1.Action
+prahari.v1.DecideResponse 3 reason_codes repeated string
+prahari.v1.DecideResponse 4 rule_set_version int64
+prahari.v1.DecideResponse 5 profile_version int64
+prahari.v1.DecideResponse 6 fallback bool
+prahari.v1.DecideResponse 7 fallback_reason prahari.v1.FallbackReason
+prahari.v1.DecideResponse 8 server_latency_micros int64
+prahari.v1.DecideResponse 9 idempotent_replay bool

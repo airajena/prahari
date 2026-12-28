@@ -15,6 +15,9 @@ jmhPlugin = "0.7.4"
 springBoot = "4.2.1"
 postgresql = "42.7.15"
 testcontainers = "2.0.5"
+grpc = "1.86.0"
+protobuf = "4.37.1"
+protobufPlugin = "0.10.1"
 
 [libraries]
 junit-bom = { module = "org.junit:junit-bom", version.ref = "junit" }
@@ -28,6 +31,14 @@ caffeine = { module = "com.github.ben-manes.caffeine:caffeine", version.ref = "c
 hdrhistogram = { module = "org.hdrhistogram:HdrHistogram", version.ref = "hdrhistogram" }
 jctools = { module = "org.jctools:jctools-core", version.ref = "jctools" }
 
+grpc-bom = { module = "io.grpc:grpc-bom", version.ref = "grpc" }
+grpc-inprocess = { module = "io.grpc:grpc-inprocess" }
+grpc-netty = { module = "io.grpc:grpc-netty-shaded" }
+grpc-protobuf = { module = "io.grpc:grpc-protobuf" }
+grpc-services = { module = "io.grpc:grpc-services" }
+grpc-stub = { module = "io.grpc:grpc-stub" }
+protobuf-java = { module = "com.google.protobuf:protobuf-java", version.ref = "protobuf" }
+
 postgresql = { module = "org.postgresql:postgresql", version.ref = "postgresql" }
 spring-boot-bom = { module = "org.springframework.boot:spring-boot-dependencies", version.ref = "springBoot" }
 spring-boot-actuator = { module = "org.springframework.boot:spring-boot-starter-actuator" }
@@ -40,6 +51,7 @@ micrometer-prometheus = { module = "io.micrometer:micrometer-registry-prometheus
 testcontainers-postgresql = { module = "org.testcontainers:testcontainers-postgresql", version.ref = "testcontainers" }
 
 [plugins]
+protobuf = { id = "com.google.protobuf", version.ref = "protobufPlugin" }
 spring-boot = { id = "org.springframework.boot", version.ref = "springBoot" }
 spotless = { id = "com.diffplug.spotless", version.ref = "spotless" }
 jmh = { id = "me.champeau.jmh", version.ref = "jmhPlugin" }
