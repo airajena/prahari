@@ -12,6 +12,9 @@ palantirJavaFormat = "2.103.0"
 spotless = "8.12.0"
 jmh = "1.37"
 jmhPlugin = "0.7.4"
+springBoot = "4.2.1"
+postgresql = "42.7.15"
+testcontainers = "2.0.5"
 
 [libraries]
 junit-bom = { module = "org.junit:junit-bom", version.ref = "junit" }
@@ -25,6 +28,18 @@ caffeine = { module = "com.github.ben-manes.caffeine:caffeine", version.ref = "c
 hdrhistogram = { module = "org.hdrhistogram:HdrHistogram", version.ref = "hdrhistogram" }
 jctools = { module = "org.jctools:jctools-core", version.ref = "jctools" }
 
+postgresql = { module = "org.postgresql:postgresql", version.ref = "postgresql" }
+spring-boot-bom = { module = "org.springframework.boot:spring-boot-dependencies", version.ref = "springBoot" }
+spring-boot-actuator = { module = "org.springframework.boot:spring-boot-starter-actuator" }
+spring-boot-flyway = { module = "org.springframework.boot:spring-boot-starter-flyway" }
+spring-boot-jdbc = { module = "org.springframework.boot:spring-boot-starter-jdbc" }
+spring-boot-test = { module = "org.springframework.boot:spring-boot-test" }
+spring-boot-webmvc = { module = "org.springframework.boot:spring-boot-starter-webmvc" }
+flyway-postgresql = { module = "org.flywaydb:flyway-database-postgresql" }
+micrometer-prometheus = { module = "io.micrometer:micrometer-registry-prometheus" }
+testcontainers-postgresql = { module = "org.testcontainers:testcontainers-postgresql", version.ref = "testcontainers" }
+
 [plugins]
+spring-boot = { id = "org.springframework.boot", version.ref = "springBoot" }
 spotless = { id = "com.diffplug.spotless", version.ref = "spotless" }
 jmh = { id = "me.champeau.jmh", version.ref = "jmhPlugin" }

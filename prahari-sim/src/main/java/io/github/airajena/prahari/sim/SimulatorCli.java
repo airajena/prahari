@@ -3,6 +3,7 @@ package io.github.airajena.prahari.sim;
 import io.github.airajena.prahari.sim.traffic.Population;
 import io.github.airajena.prahari.sim.traffic.Scenario;
 import io.github.airajena.prahari.sim.traffic.TrafficConfig;
+import java.net.URI;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
@@ -11,6 +12,7 @@ import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
+import java.util.TimeZone;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -33,13 +35,18 @@ public final class SimulatorCli {
               --start <time>                 fast-forward only, for example 2027-03-31T10:00:00Z
               --out <folder>                 default runs/<run ID>
               --labels-dir <folder>          default data/sim
-            prahari-sim profiles --seed <number> --out <folder> [--users <count>]""";
+            prahari-sim profiles --seed <number> --out <folder> [options]
+              --users <count>                default 200000
+              --load-postgres <jdbc:...>     also load them; needs PRAHARI_DB_USER and PRAHARI_DB_PASSWORD
+              --admin <http://...>           then tell Prahari to use them; needs PRAHARI_API_KEY""";
 
     private static final Pattern DURATION = Pattern.compile("(\\d{1,6})([smhd])");
 
     private SimulatorCli() {}
 
     public static void main(String[] args) throws Exception {
+        // Postgres refuses old time zone names, such as Asia/Calcutta, that Java may use on this computer.
+        TimeZone.setDefault(TimeZone.getTimeZone("UTC"));
         try {
             execute(args);
         } catch (IllegalArgumentException e) {
@@ -57,12 +64,36 @@ public final class SimulatorCli {
                 long seed = number(required(options, "seed"), "seed");
                 int users = users(options);
                 Path out = Path.of(required(options, "out"));
+                String database = options.remove("load-postgres");
+                String admin = options.remove("admin");
                 refuseLeftovers(options);
+                if (admin != null && database == null) {
+                    throw new IllegalArgumentException("--admin needs --load-postgres");
+                }
+                String apiKey = admin == null ? null : secret("PRAHARI_API_KEY");
+                String dbUser = database == null ? null : secret("PRAHARI_DB_USER");
+                String dbPassword = database == null ? null : secret("PRAHARI_DB_PASSWORD");
                 OutputFiles.writeProfiles(new Population(seed, users), out);
                 System.out.println("wrote " + out.resolve("users.csv") + " and " + out.resolve("payees.csv"));
+                if (database != null) {
+                    long version = ProfileImport.load(database, dbUser, dbPassword, out);
+                    System.out.println("loaded them into Postgres as profile version " + version);
+                }
+                if (admin != null) {
+                    System.out.println("Prahari answered: " + ProfileImport.reload(URI.create(admin), apiKey));
+                }
             }
             default -> throw new IllegalArgumentException("unknown command: " + command);
         }
+    }
+
+    /** Secrets come only from the environment: a command line is visible to other programs (NFR-11). */
+    private static String secret(String name) {
+        String value = System.getenv(name);
+        if (value == null || value.isBlank()) {
+            throw new IllegalArgumentException("set the environment variable " + name);
+        }
+        return value;
     }
 
     static Map<String, String> options(String[] args) {

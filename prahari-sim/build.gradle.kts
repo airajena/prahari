@@ -8,6 +8,7 @@ plugins {
 dependencies {
     implementation(project(":prahari-core"))
     implementation(libs.hdrhistogram)
+    implementation(libs.postgresql)
 }
 
 application {
