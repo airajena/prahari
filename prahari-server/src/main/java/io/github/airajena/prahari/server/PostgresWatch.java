@@ -1,5 +1,7 @@
 package io.github.airajena.prahari.server;
 
+import io.micrometer.core.instrument.Gauge;
+import io.micrometer.core.instrument.MeterRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -18,8 +20,9 @@ class PostgresWatch {
     private final JdbcClient jdbc;
     private volatile boolean up = true;
 
-    PostgresWatch(JdbcClient jdbc) {
+    PostgresWatch(JdbcClient jdbc, MeterRegistry metrics) {
         this.jdbc = jdbc;
+        Gauge.builder("prahari.postgres.up", () -> up ? 1 : 0).register(metrics);
     }
 
     @Scheduled(fixedDelayString = "${prahari.postgres-check-interval}")

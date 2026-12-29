@@ -78,7 +78,10 @@ class RuleSetController {
         Map<String, Object> details = new LinkedHashMap<>();
         details.put("live", header.live());
         details.put("shadow", header.shadow());
-        details.put("config", config(header.config()));
+        ConfigView config = config(header.config());
+        details.put(
+                "config",
+                Map.of("timeLimitMs", config.timeLimitMs(), "fallbackThresholdPaise", config.fallbackThresholdPaise()));
         if (header.rollbackOf() != null) {
             details.put("rollbackOf", header.rollbackOf());
         }

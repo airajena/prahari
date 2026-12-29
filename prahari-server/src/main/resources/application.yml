@@ -43,6 +43,24 @@ management:
         include: prometheus
       discovery:
         enabled: false
+  metrics:
+    distribution:
+      # Histograms with few buckets, so that Prometheus can compute percentiles.
+      slo:
+        "[http.server.requests]": 5ms, 20ms, 100ms, 500ms, 2s, 10s
+        "[jvm.gc.pause]": 1ms, 5ms, 20ms, 100ms, 500ms
+
+logging:
+  file:
+    name: ${PRAHARI_LOG_DIR:logs}/prahari.log
+  logback:
+    rollingpolicy:
+      max-file-size: 50MB
+      max-history: 14
+      total-size-cap: 1GB
+  structured:
+    format:
+      file: io.github.airajena.prahari.server.JsonLogFormat
 
 prahari:
   # gRPC without authentication, so only this machine may connect (12 A1).
@@ -57,3 +75,17 @@ prahari:
   admin-keys: ${PRAHARI_ADMIN_KEYS:}
   # How often health looks whether Postgres answers.
   postgres-check-interval: 2s
+  # At most one log line about fallbacks in this time.
+  fallback-summary-interval: 10s
+
+---
+# JSON on the console too, except while developing.
+spring:
+  config:
+    activate:
+      on-profile: "!dev"
+
+logging:
+  structured:
+    format:
+      console: io.github.airajena.prahari.server.JsonLogFormat

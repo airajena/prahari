@@ -10,20 +10,29 @@ import io.github.airajena.prahari.server.EngineHost;
 import io.github.airajena.prahari.server.backtest.BacktestJob.Candidate;
 import io.github.airajena.prahari.server.profiles.ProfileReloader;
 import io.github.airajena.prahari.server.rules.Publisher;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.Gauge;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Timer;
 import jakarta.annotation.PreDestroy;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
+import java.util.stream.IntStream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 /**
@@ -66,6 +75,12 @@ public class BacktestWorker {
     private final ProfileReloader profiles;
     private final Path labelsDir;
 
+    private final Map<String, Timer> durations = new HashMap<>();
+    private final Counter recordsRead;
+    private final Counter restedSeconds;
+    private volatile boolean running;
+    private volatile int waiting;
+
     private final Semaphore wake = new Semaphore(0);
     private volatile boolean stopping;
     private Thread thread;
@@ -75,12 +90,43 @@ public class BacktestWorker {
             EngineHost host,
             Publisher publisher,
             ProfileReloader profiles,
-            @Value("${prahari.labels-dir}") Path labelsDir) {
+            @Value("${prahari.labels-dir}") Path labelsDir,
+            MeterRegistry metrics) {
         this.store = store;
         this.host = host;
         this.publisher = publisher;
         this.profiles = profiles;
         this.labelsDir = labelsDir;
+        for (String result : List.of("success", "failed", "cancelled")) {
+            durations.put(
+                    result,
+                    Timer.builder("prahari.backtest.duration")
+                            .tag("result", result)
+                            .serviceLevelObjectives(IntStream.of(1, 5, 15, 30, 60, 300, 900, 3_600)
+                                    .mapToObj(Duration::ofSeconds)
+                                    .toArray(Duration[]::new))
+                            .register(metrics));
+        }
+        this.recordsRead = metrics.counter("prahari.backtest.records.replayed");
+        this.restedSeconds = Counter.builder("prahari.backtest.throttled")
+                .baseUnit("seconds")
+                .register(metrics);
+        Gauge.builder("prahari.backtest.jobs", () -> running ? 1 : 0)
+                .tag("state", "running")
+                .register(metrics);
+        Gauge.builder("prahari.backtest.jobs", () -> waiting)
+                .tag("state", "queued")
+                .register(metrics);
+    }
+
+    /** In the background, so that asking for the metrics never waits for Postgres. */
+    @Scheduled(fixedDelayString = "${prahari.postgres-check-interval}")
+    void countWaiting() {
+        try {
+            waiting = store.waiting();
+        } catch (RuntimeException e) {
+            // PostgresWatch reports this. The last number stays.
+        }
     }
 
     /** Call once, when the engine runs. Goes on with the jobs that waited before the restart. */
@@ -131,37 +177,57 @@ public class BacktestWorker {
     private void run(BacktestJob job) {
         long started = System.nanoTime();
         long[] read = new long[1];
-        LOG.info(
-                "backtest_started: {}, {} to {}, {} rules, by {}",
-                job.name(),
-                job.from(),
-                job.to(),
-                job.rules().size(),
-                job.requestedBy());
+        LOG.atInfo()
+                .addKeyValue("jobId", job.name())
+                .addKeyValue("actor", job.requestedBy())
+                .log(
+                        "backtest_started: {}, {} to {}, {} rules, by {}",
+                        job.name(),
+                        job.from(),
+                        job.to(),
+                        job.rules().size(),
+                        job.requestedBy());
+        running = true;
+        String result;
         String outcome;
         try {
-            BacktestResult result = test(job, read);
-            outcome = save(() -> store.succeeded(job.id(), read[0], result)) ? "succeeded" : "cancelled";
+            BacktestResult found = test(job, read);
+            result = save(() -> store.succeeded(job.id(), read[0], found)) ? "success" : "cancelled";
+            outcome = result.equals("success") ? "succeeded" : result;
         } catch (CancellationException e) {
-            outcome = stopping ? "interrupted" : "cancelled";
+            result = stopping ? "interrupted" : "cancelled";
+            outcome = result;
         } catch (BacktestException e) {
-            outcome = fail(job, e.getMessage());
+            result = fail(job, e.getMessage()) ? "failed" : "cancelled";
+            outcome = result.equals("failed") ? "failed: " + e.getMessage() : result;
         } catch (IOException | RuntimeException e) {
             LOG.error("backtest_failed: {}", job.name(), e);
-            outcome = fail(job, "Something went wrong in Prahari. The log has the details.");
+            result = fail(job, "Something went wrong in Prahari. The log has the details.") ? "failed" : "cancelled";
+            outcome = result;
         }
-        double seconds = (System.nanoTime() - started) / 1e9;
-        LOG.info(
-                "backtest_finished: {} {} after {} s, {} records read, {} per second",
-                job.name(),
-                outcome,
-                "%.1f".formatted(seconds),
-                read[0],
-                (long) (read[0] / seconds));
+        running = false;
+        long nanos = System.nanoTime() - started;
+        double seconds = nanos / 1e9;
+        if (!result.equals("interrupted")) {
+            durations.get(result).record(nanos, TimeUnit.NANOSECONDS);
+        }
+        LOG.atInfo()
+                .addKeyValue("jobId", job.name())
+                .addKeyValue("result", result)
+                .addKeyValue("seconds", seconds)
+                .addKeyValue("records", read[0])
+                .log(
+                        "backtest_finished: {} {} after {} s, {} records read, {} per second",
+                        job.name(),
+                        outcome,
+                        "%.1f".formatted(seconds),
+                        read[0],
+                        (long) (read[0] / seconds));
     }
 
-    private String fail(BacktestJob job, String why) {
-        return save(() -> store.failed(job.id(), why)) ? "failed: " + why : "cancelled";
+    /** Returns {@code false} if the job was cancelled. */
+    private boolean fail(BacktestJob job, String why) {
+        return save(() -> store.failed(job.id(), why));
     }
 
     /** A database that is away for a while must not cost the result of a long job. */
@@ -204,6 +270,7 @@ public class BacktestWorker {
             long[] reported = {System.nanoTime()};
             long[] rested = {System.nanoTime()};
             return Backtest.run(request, (records, percent) -> {
+                recordsRead.increment(records - read[0]);
                 read[0] = records;
                 if (stopping) {
                     throw new CancellationException();
@@ -216,10 +283,10 @@ public class BacktestWorker {
                 }
                 long worked = System.nanoTime() - rested[0];
                 if (host.isBusy()) {
-                    pause(BUSY_PAUSE_MILLIS);
+                    rest(BUSY_PAUSE_MILLIS);
                     rested[0] = System.nanoTime();
                 } else if (worked > WORK_NANOS) {
-                    pause(TimeUnit.NANOSECONDS.toMillis(worked * REST_FACTOR));
+                    rest(TimeUnit.NANOSECONDS.toMillis(worked * REST_FACTOR));
                     rested[0] = System.nanoTime();
                 }
             });
@@ -238,6 +305,12 @@ public class BacktestWorker {
             LOG.warn("backtest_progress_not_saved: {}", e.toString());
             return true;
         }
+    }
+
+    private void rest(long millis) {
+        long from = System.nanoTime();
+        pause(millis);
+        restedSeconds.increment((System.nanoTime() - from) / 1e9);
     }
 
     private static void pause(long millis) {

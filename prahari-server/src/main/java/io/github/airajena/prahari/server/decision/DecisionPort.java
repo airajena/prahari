@@ -6,6 +6,7 @@ import io.grpc.ServerBuilder;
 import io.grpc.health.v1.HealthCheckResponse.ServingStatus;
 import io.grpc.netty.shaded.io.grpc.netty.NettyServerBuilder;
 import io.grpc.protobuf.services.HealthStatusManager;
+import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.annotation.PreDestroy;
 import java.io.IOException;
 import java.net.InetSocketAddress;
@@ -34,21 +35,24 @@ public class DecisionPort {
     private static final long CLOSE_WAIT_SECONDS = 5;
 
     private final EngineHost host;
+    private final MeterRegistry metrics;
     private final InetSocketAddress address;
     private final HealthStatusManager health = new HealthStatusManager();
     private volatile Server server;
 
     DecisionPort(
             EngineHost host,
+            MeterRegistry metrics,
             @Value("${prahari.decision-address}") String address,
             @Value("${prahari.decision-port}") int port) {
         this.host = host;
+        this.metrics = metrics;
         this.address = new InetSocketAddress(address, port);
     }
 
     /** @throws IOException if the port is taken */
     public synchronized void open() throws IOException {
-        server = builder(address, new DecisionService(host.engine()))
+        server = builder(address, new DecisionService(host.engine(), metrics))
                 .addService(health.getHealthService())
                 .build()
                 .start();

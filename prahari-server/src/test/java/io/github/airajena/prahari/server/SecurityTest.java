@@ -131,7 +131,6 @@ class SecurityTest {
         List<String> audit = output.toString()
                 .lines()
                 .filter(line -> line.contains("prahari.audit"))
-                .map(line -> line.substring(line.indexOf('{')))
                 .toList();
         assertThat(audit)
                 .hasSize(6)
@@ -139,7 +138,7 @@ class SecurityTest {
         assertThat(audit.get(0)).contains("\"action\":\"rule.create\"", "\"target\":\"rule AUDITED v1\"", "success");
         assertThat(audit.get(1)).contains("\"fromMode\":\"DRAFT\"", "\"toMode\":\"SHADOW\"");
         assertThat(audit.get(2)).contains("\"result\":\"rejected\",\"reason\":\"ALREADY_EXISTS\"");
-        assertThat(audit.get(3)).contains("\"action\":\"ruleset.publish\"", "\"shadow\":1");
+        assertThat(audit.get(3)).contains("\"action\":\"ruleset.publish\"", "\"shadow\":1", "\"timeLimitMs\":200");
         assertThat(audit.get(4)).contains("\"action\":\"ruleset.rollback\"", "\"rollbackOf\":1");
         assertThat(audit.get(5)).contains("\"action\":\"profiles.reload\"");
         assertThat(output.toString())

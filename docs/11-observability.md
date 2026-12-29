@@ -101,15 +101,18 @@ Every unique combination of label values becomes a **separate time series** that
 - Units are always base units: **seconds** (not milliseconds) and **bytes**. The unit is in the name: `_seconds`, `_bytes`.
 - Counters end in `_total`.
 - In Java code you write a dotted name, for example `Timer.builder("prahari.decision.latency")`. Micrometer's Prometheus registry turns it into `prahari_decision_latency_seconds` automatically.
+- For a histogram made with Micrometer there is also a gauge with the suffix `_max`: the largest value of the last few minutes. The histograms of the engine and the shards don't have one.
 
 ### 2.5 Recording metrics without slowing the hot path
 
 Shard owner threads must never block, log or allocate (see [03 Design doc §5](03-design-doc.md#5-threading-model), NFR-7). So:
 
-- Every meter is **created once at startup** (or when a rule set is published), never per request.
-- Shard threads only update **plain numbers they own** (single-writer fields: no other thread writes them) or **pre-registered** Micrometer meters. Prometheus reads them at scrape time.
-- `prahari-core` doesn't depend on Micrometer. It exposes its numbers through a small stats interface, and `prahari-server` connects that interface to Micrometer. This keeps the core free of framework code (NFR-13).
-- The JFR allocation test (NFR-7) runs with metrics turned on, so if a meter allocates, the test catches it.
+- `prahari-core` doesn't depend on Micrometer. It counts for itself, in plain numbers and in small histograms of its own (`DecisionStats`, `ShardStats`). This keeps the core free of framework code (NFR-13).
+- A shard's counters belong to its owner thread, and no other thread may look at them. So the owner **copies** a few totals to where others can read them: whenever it has nothing to do, and every 16 messages when it is busy.
+- `EngineMetrics` in `prahari-server` reads all of this **when Prometheus asks**, and not before. A decision does no work for Prometheus.
+- What happens outside the hot path (publishes, reloads, back-tests, journal syncs) uses ordinary Micrometer meters. They are created once at startup, never per request.
+- Every label value that is known in advance is there from the start with the value 0. Otherwise the first fallback would create a new series that starts at 1, and `rate()` would not see any increase.
+- The allocation tests (NFR-7) run with all of this turned on, so if counting allocated anything on a shard thread, they would fail.
 
 ### 2.6 Histogram buckets
 
@@ -120,7 +123,11 @@ Micrometer can generate a large default set of buckets. We set them explicitly i
 | Decision and engine latency | 50 µs, 100 µs, 250 µs, 500 µs, 1 ms, 2 ms, 5 ms, 10 ms, 20 ms, 50 ms |
 | Shard service time | 1 µs, 5 µs, 10 µs, 50 µs, 100 µs, 500 µs, 1 ms, 5 ms |
 | Journal fsync | 100 µs, 500 µs, 1 ms, 2 ms, 5 ms, 10 ms, 20 ms, 50 ms, 100 ms |
+| Journal commit delay | 1 ms, 2 ms, 5 ms, 6 ms, 7 ms, 8 ms, 10 ms, 15 ms, 20 ms, 50 ms, 100 ms |
+| Journal batch size | 1, 2, 4, 8, 16, 32, 64, 128, 256 records |
 | Back-test job duration | 1 s, 5 s, 15 s, 30 s, 1 min, 5 min, 15 min, 1 h |
+| Admin API requests | 5 ms, 20 ms, 100 ms, 500 ms, 2 s, 10 s |
+| GC pauses | 1 ms, 5 ms, 20 ms, 100 ms, 500 ms |
 
 500 µs, 5 ms and 20 ms are on purpose: they are the NFR-2 target, the NFR-1 target and the default time limit (FR-7). An alert at "p99 > 5 ms" is then exact, not interpolated.
 
@@ -130,20 +137,26 @@ Micrometer can generate a large default set of buckets. We set them explicitly i
 
 Columns: **type** (counter / gauge / histogram), **labels**, and **why it matters**. "V2" marks metrics that arrive with Version 2 features. Everything else is V1.
 
+`MetricsTest` reads the tables of §3.1 to §3.5 and compares them with a running server. If a metric, its type, a label or a listed label value differs, or if the server has a `prahari_` metric that is not listed here, the build fails.
+
 ### 3.1 Decisions
 
 | Metric (Prometheus name) | Type | Labels | Why it matters |
 |---|---|---|---|
-| `prahari_decision_latency_seconds` | Histogram | `checkpoint` | **End-to-end server latency**: from the gRPC handler receiving the request to the response being handed back to gRPC. The headline health number. Compare its p99 with NFR-1 (5 ms) and the time limit (20 ms). |
-| `prahari_engine_latency_seconds` | Histogram | `checkpoint` | **Engine-only latency**: from sequence stamp (step 3 of [design §3](03-design-doc.md#3-one-decision-step-by-step)) to decision made. Excludes gRPC and serialization. Compare with NFR-2 (500 µs). If end-to-end is slow but engine is fast, the problem is in the network layer, not the engine. |
-| `prahari_decisions_total` | Counter | `checkpoint`, `action` | How many `ALLOW` / `CHALLENGE` / `REVIEW` / `BLOCK` decisions per second. A sudden jump in `BLOCK` or `REVIEW` usually means a bad rule (runbook §8.4). |
+| `prahari_decision_latency_seconds` | Histogram | `checkpoint` | **End-to-end server latency**: from the gRPC handler receiving the request to the response being handed back to gRPC. Repeated requests are included, refused ones are not. The headline health number. Compare its p99 with NFR-1 (5 ms) and the time limit (20 ms). |
+| `prahari_engine_latency_seconds` | Histogram | `checkpoint` | **Engine-only latency**: from sequence stamp (step 3 of [design §3](03-design-doc.md#3-one-decision-step-by-step)) to decision made. Excludes gRPC, serialization and repeated requests. Compare with NFR-2 (500 µs). If end-to-end is slow but engine is fast, the problem is in the network layer, not the engine. |
+| `prahari_decisions_total` | Counter | `checkpoint`, `action` | How many `ALLOW` / `CHALLENGE` / `REVIEW` / `BLOCK` decisions per second. Fallbacks are included, and a repeated request counts once. A sudden jump in `BLOCK` or `REVIEW` usually means a bad rule (runbook §8.4). |
 | `prahari_rule_matches_total` | Counter | `rule_id`, `mode` (`live` / `shadow`) | How often each rule matches. For shadow rules this is the whole point of shadow mode: "what would this rule have done?" (FR-6). |
+| `prahari_rule_errors_total` | Counter | `rule_id` | Times a rule could not be evaluated ([07](07-failure-modes.md) FM-RUL-5). The language makes this impossible, so anything above zero is a bug in Prahari. |
 | `prahari_fallbacks_total` | Counter | `checkpoint`, `reason` (`timeout` / `overload`) | Every fallback decision (FR-7, FR-8, FR-9). `timeout` means shards were too slow; `overload` means a queue was full. A healthy system has almost none. |
-| `prahari_late_shard_replies_total` | Counter | `shard` | Shard replies that arrived after the deadline ([design §11](03-design-doc.md#11-time-limit-fallback-and-load-shedding)). Rising together with timeouts points to a slow shard. |
-| `prahari_idempotency_hits_total` | Counter | `kind` (`completed` / `in_flight`) | Retries answered from the cache. `completed` = the first request had already finished; `in_flight` = a concurrent duplicate waited on the first (FR-11, FR-12). A spike means callers are retrying a lot, which often means they're seeing timeouts. |
+| `prahari_late_shard_replies_total` | Counter | `shard` | Shard replies that were not there at the deadline ([design §11](03-design-doc.md#11-time-limit-fallback-and-load-shedding)). Rising together with timeouts points to a slow shard. |
+| `prahari_idempotency_hits_total` | Counter | `kind` (`completed` / `in_flight`) | Retries answered from the cache. `completed` = the first request had already finished; `in_flight` = a repeat that came while the first was still being decided, and waited for it (FR-11, FR-12). A spike means callers are retrying a lot, which often means they're seeing timeouts. |
 | `prahari_idempotency_conflicts_total` | Counter | none | Same `requestId` with a different payload ([design §12](03-design-doc.md#12-idempotency)). Should be zero. Non-zero means a buggy caller. |
 | `prahari_idempotency_cache_entries` | Gauge | none | Size of the idempotency cache. It should level off at roughly request rate × 10 minutes. Steady growth means entries aren't expiring. |
-| `prahari_decision_errors_total` | Counter | `code` (gRPC status, for example `INVALID_ARGUMENT`) | Requests rejected before a decision was made. |
+| `prahari_idempotency_size_evictions_total` | Counter | none | Answers forgotten before their 10 minutes were over, because the cache was full (5 million entries, [06 §5](06-data-and-storage.md)). Above zero means a retry could be counted twice. |
+| `prahari_decision_errors_total` | Counter | `code` (`INVALID_ARGUMENT` / `ALREADY_EXISTS` / `INTERNAL`) | Requests that got an error instead of a decision, by gRPC status. `ALREADY_EXISTS` is an idempotency conflict, `INTERNAL` a bug. |
+| `prahari_profile_misses_total` | Counter | `entity` (`user` / `payee`) | Decisions for a payer or a payee without a profile, who got the defaults (FR-25). Some are normal: new people. Nearly all of them means that the profiles are missing. |
+| `prahari_clock_skew_seconds` | Gauge | none | How far Prahari's receive clock is ahead of the computer's clock (negative: behind). Prahari's clock never goes backwards ([07 §12](07-failure-modes.md)), so after someone sets the computer's clock back, this shows by how much. |
 
 ### 3.2 Shards and counters
 
@@ -153,13 +166,17 @@ Columns: **type** (counter / gauge / histogram), **labels**, and **why it matter
 |---|---|---|---|
 | `prahari_shard_queue_depth` | Gauge | `shard` | Messages waiting in each shard's queue. Near capacity means load shedding is about to start (FR-9). |
 | `prahari_shard_queue_capacity` | Gauge | `shard` | The queue's fixed size. Exists so dashboards and alerts can show depth as a percentage. |
-| `prahari_shard_service_seconds` | Histogram | `shard` | Time a shard takes to handle one "read then add" message. If one shard is much slower than the others, look for a hot key (or a GC pause hitting that thread). |
+| `prahari_shard_service_seconds` | Histogram | `shard` | Time a shard takes to handle one "read then add" message, without the wait in its queue. If one shard is much slower than the others, look for a hot key (or a GC pause hitting that thread). |
 | `prahari_shard_messages_total` | Counter | `shard` | Messages handled. `rate()` of this gives **messages per second per shard**. Shards should be roughly equal; one shard far above the rest is the signature of a hot key. |
+| `prahari_shard_errors_total` | Counter | `shard` | Messages that failed because of a bug ([07](07-failure-modes.md) FM-SHD-5). The request got an overload fallback, and the shard counted nothing. Should be zero. |
+| `prahari_shard_alive` | Gauge | `shard` | 1, or 0 after the shard died of a bug ([07](07-failure-modes.md) FM-SHD-1). Prahari then ends by itself, so a 0 is rarely seen. |
+| `prahari_shard_heartbeat_age_seconds` | Gauge | `shard` | How long the shard has been busy with its current message. Normally some microseconds or 0. If it keeps growing, the shard hangs (FM-SHD-2). |
 | `prahari_shard_keys` | Gauge | `shard` | Number of counter keys held. Tracks memory use (NFR-6). It should rise and then level off as eviction catches up. |
 | `prahari_shard_evictions_total` | Counter | `shard` | Keys removed after 26 hours with no events, measured in event time (FR-20). If this stays at zero for more than a day while keys grow, the eviction sweep is broken (runbook §8.6). |
-| `prahari_distinct_saturations_total` | Counter | `shard` | Times a distinct counter hit its cap of 10,000 values (FR-21). Expected for giant payees. A sudden rise can mean a rule is tracking the wrong thing. |
-| `prahari_counter_out_of_window_drops_total` | Counter | `shard`, `source` (`request`; V2 adds `outcome`) | Events dropped because their timestamp was older than the whole window ([design §7](03-design-doc.md#7-counters-in-detail), FR-55). In V1 this should be almost zero. |
-| `prahari_shard_sequence` | Gauge | `shard` | The shard's current `shardSeq`. Useful for checking recovery replayed the expected number of events. |
+| `prahari_distinct_saturations_total` | Counter | `shard` | Values that a distinct counter did not count because it already had 10,000 (FR-21). Expected for giant payees. A sudden rise can mean a rule is tracking the wrong thing. |
+| `prahari_distinct_pool_misses_total` | Counter | `shard` | Sets for distinct counters that had to be created because the pool was empty ([06 §4](06-data-and-storage.md)). Rises at the start and with new payees, then stays flat. |
+| `prahari_counter_out_of_window_drops_total` | Counter | `shard`, `source` (`request`; V2 adds `outcome`) | Events that a counter ignored because they were older than its whole window ([design §7](03-design-doc.md#7-counters-in-detail), FR-55). In V1 this should be almost zero. |
+| `prahari_shard_sequence` | Gauge | `shard` | The shard's last `shardSeq`. Useful for checking recovery replayed the expected number of events. |
 
 ### 3.3 Journal
 
@@ -169,24 +186,30 @@ Columns: **type** (counter / gauge / histogram), **labels**, and **why it matter
 | `prahari_journal_queue_capacity` | Gauge | none | The queue's fixed size. Each request reserves a slot before contacting shards; when none is free it gets `FALLBACK_OVERLOAD` ([design §11](03-design-doc.md#11-time-limit-fallback-and-load-shedding), [07 Failure modes](07-failure-modes.md) FM-JRN-3). |
 | `prahari_journal_batch_records` | Histogram | none | Records written per group commit. Shows group commit working: under load, batches grow toward 256. |
 | `prahari_journal_fsync_seconds` | Histogram | none | Time for each fsync. Slow fsync makes the crash-loss window bigger than NFR-5's 5 ms. |
-| `prahari_journal_commit_delay_seconds` | Histogram | none | Time from a record being handed to the writer until its fsync finished. This is the real-world measure of NFR-5 ("at most ~5 ms of decisions lost in a crash"). |
+| `prahari_journal_commit_delay_seconds` | Histogram | none | Time from a record being handed to the writer until its fsync finished, for the oldest record of each group commit. This is the real-world measure of NFR-5 ("at most ~5 ms of decisions lost in a crash"). |
 | `prahari_journal_bytes_written_total` | Counter | none | Bytes written. `rate()` gives MB/s, which tells you how fast the disk will fill (runbook §8.3). |
-| `prahari_journal_records_written_total` | Counter | `type` (`DECISION`; V2 adds `OUTCOME`, `BLOCKLIST_CHANGE`, `BACKFILL_MARKER`, `SNAPSHOT_MARKER`) | Records written, by type. Should match decisions made. |
+| `prahari_journal_records_written_total` | Counter | `type` (`DECISION`; V2 adds `OUTCOME`, `BLOCKLIST_CHANGE`, `BACKFILL_MARKER`, `SNAPSHOT_MARKER`) | Records written, by type. Together with the next metric it should match the decisions made. |
+| `prahari_journal_unrecorded_total` | Counter | none | Overload fallbacks that have no journal record, because the journal itself had no room ([07](07-failure-modes.md) FM-JRN-3). |
 | `prahari_journal_disk_used_bytes` | Gauge | none | Total size of all journal segments. |
 | `prahari_journal_disk_free_bytes` | Gauge | none | Free space on the disk holding the journal. |
 | `prahari_journal_segments` | Gauge | none | Number of segment files. With hourly segments and 7-day retention, it should hover around 168. |
 | `prahari_journal_write_errors_total` | Counter | none | Failed writes or fsyncs (for example, disk full). Any value above zero is serious. |
-| `prahari_journal_corrupt_records_total` | Counter | `kind` (`torn_tail` / `mid_file`) | Bad records found while reading (FR-39). `torn_tail` after a crash is normal. `mid_file` is real corruption (runbook §8.7). |
+| `prahari_journal_corrupt_records_total` | Counter | `kind` (`torn_tail` / `mid_file`) | Damaged places found while reading the journal at startup (FR-39). `torn_tail` after a crash is normal. `mid_file` is real corruption (runbook §8.7). |
+| `prahari_journal_skipped_bytes_total` | Counter | none | Bytes in those damaged places. |
 
 ### 3.4 Recovery, rules, profiles and back-tests
 
 | Metric | Type | Labels | Why it matters |
 |---|---|---|---|
-| `prahari_recovery_duration_seconds` | Gauge | `phase` (`rules`, `profiles`, `replay`, `idempotency`, `total`) | How long the last startup recovery took, split by phase. Compare `total` with NFR-8 (under 60 s). Set once at startup. |
+| `prahari_recovery_duration_seconds` | Gauge | `phase` (`rules` / `profiles` / `replay` / `idempotency` / `warm_up` / `total`) | How long the last startup recovery took, split by phase. `total` ends when the decision port opens. Compare it with NFR-8 (under 60 s). Set once at startup. |
 | `prahari_recovery_records_replayed` | Gauge | none | How many journal records the last recovery replayed. Divide by `replay` time for records per second. |
+| `prahari_recovery_in_progress` | Gauge | none | 1 until the decision port opens, then 0. |
+| `prahari_recompute_shard_gaps_total` | Counter | none | Places where events of a shard are missing in the journal ([06 §3.10](06-data-and-storage.md)). One per shard is normal after a crash. More means a damaged or missing file. |
+| `prahari_recompute_unknown_seq_total` | Counter | none | Shard messages whose number is unknown, because the shard died before it answered. |
+| `prahari_recompute_unknown_rule_set_total` | Counter | none | Decisions made with a rule set that Postgres does not have ([07](07-failure-modes.md) FM-REC-4). Should be zero. Otherwise the database is probably an old copy. |
 | `prahari_ruleset_version` | Gauge | none | The live rule-set version. When it changes, Grafana draws a line on every graph (an "annotation") so you can see "things changed right after publish". |
-| `prahari_ruleset_publishes_total` | Counter | `result` (`success` / `compile_error` / `invalid_config`) | Publish attempts. Failed publishes are safe (FR-33) but worth seeing. |
-| `prahari_ruleset_rollbacks_total` | Counter | none | Rollbacks (FR-35). Each one usually deserves a short write-up of why. |
+| `prahari_ruleset_publishes_total` | Counter | `result` (`success` / `compile_error` / `invalid_config` / `failed`) | Publish attempts, without rollbacks. `failed` is everything else, such as a version conflict or a missing database. Failed publishes are safe (FR-33) but worth seeing. |
+| `prahari_ruleset_rollbacks_total` | Counter | none | Successful rollbacks (FR-35). Each one usually deserves a short write-up of why. |
 | `prahari_ruleset_rules` | Gauge | `mode` (`live` / `shadow`) | How many rules are running in each mode. |
 | `prahari_ruleset_cold_counters` | Gauge | none | Counters that started empty at the last publish ([design §10](03-design-doc.md#10-rules-lifecycle-and-hot-swap)). Rules using them under-count for up to 24 hours. |
 | `prahari_profile_version` | Gauge | none | The loaded profile version (FR-24). |
@@ -195,12 +218,14 @@ Columns: **type** (counter / gauge / histogram), **labels**, and **why it matter
 | `prahari_backtest_duration_seconds` | Histogram | `result` (`success` / `failed` / `cancelled`) | How long back-test jobs take (FR-42). |
 | `prahari_backtest_jobs` | Gauge | `state` (`queued` / `running`) | Back-test jobs waiting or running. |
 | `prahari_backtest_records_replayed_total` | Counter | none | Back-test replay speed. Compare with live latency to check FR-43 (back-tests don't slow live traffic). |
+| `prahari_backtest_throttled_seconds_total` | Counter | none | Time that back-tests rested to leave the computer to live decisions. About three quarters of their duration is normal. |
+| `prahari_postgres_up` | Gauge | none | 1 if Postgres answered at the last check, every 2 seconds. With 0, decisions go on, but admin actions fail ([07](07-failure-modes.md) FM-PG-2). |
 
 ### 3.5 Admin API
 
 | Metric | Type | Labels | Why it matters |
 |---|---|---|---|
-| `http_server_requests_seconds` | Histogram | `method`, `uri`, `status` (Spring default) | Admin API speed and errors. Spring labels by the URI **template** (for example `/api/v1/rules/{id}`), not the real URI, so cardinality stays low. Never change that. |
+| `http_server_requests_seconds` | Histogram | `method`, `uri`, `status`, `outcome`, `exception`, `error` | Admin API speed and errors. These are the labels Spring adds by itself. It uses the URI **template** (for example `/api/v1/rules/{id}`), not the real URI, so cardinality stays low. Never change that. |
 | `prahari_admin_auth_failures_total` | Counter | none | Admin requests with a missing or wrong API key (FR-47). A burst could be someone guessing keys (see [12 Security](12-security-and-privacy.md)). |
 
 ### 3.6 JVM and process (provided by Micrometer and Spring Boot)
@@ -239,16 +264,18 @@ Columns: **type** (counter / gauge / histogram), **labels**, and **why it matter
 Every log line is one JSON object, not free text. For example:
 
 ```json
-{"ts":"2026-12-24T10:15:02.114Z","level":"INFO","logger":"prahari.rules","thread":"admin-vt-17",
- "event":"ruleset_published","ruleSetVersion":42,"previousVersion":41,"liveRules":12,"shadowRules":5,
- "coldCounters":1,"actor":"analyst-aira","msg":"Rule set 42 published"}
+{"ts":"2026-12-24T10:15:02.114Z","level":"INFO","logger":"io.github.airajena.prahari.server.rules.Publisher",
+ "thread":"tomcat-handler-17","event":"ruleset_published",
+ "msg":"rule set 42 replaces 41, 12 live and 5 shadow rules, by analyst-aira","traceId":"5f0c61d29a7be344",
+ "ruleSetVersion":42,"previousVersion":41,"liveRules":12,"shadowRules":5,"actor":"analyst-aira"}
 ```
 
 **Why JSON?** A human can still read it, and tools can filter it ("show every `ruleset_published` event by `analyst-aira`") without fragile text parsing.
 
-- Spring Boot's built-in structured logging (or the Logstash Logback encoder) writes JSON lines.
-- Lines go to stdout and to a rolling file under `logs/`. When running locally with the `dev` profile, the console shows plain text for easier reading.
-- Every line has: `ts`, `level`, `logger`, `thread`, `event` (a short, fixed, machine-friendly name), `msg` (human text), plus context fields such as `ruleSetVersion`, `profileVersion`, `jobId`, `actor`, `requestId` when relevant.
+- `JsonLogFormat` writes the lines, through Spring Boot's structured logging. In the code a message starts with its event name (`"ruleset_published: rule set {} ..."`), and the class turns this into the two fields `event` and `msg`.
+- Lines go to stdout and to `logs/prahari.log` (`PRAHARI_LOG_DIR` changes the folder). The file starts anew every day and at 50 MB. Files older than 14 days are deleted, and so are the oldest ones beyond 1 GB in total.
+- With the `dev` profile the console shows plain text, which is easier to read. The file is JSON all the same. `./gradlew bootRun` uses this profile unless `SPRING_PROFILES_ACTIVE` says otherwise.
+- Every line has `ts`, `level`, `logger`, `thread` and `msg`. Prahari's own lines also have `event` (a short, fixed name for machines) and, where it makes sense, fields such as `ruleSetVersion`, `profileVersion`, `jobId`, `actor` and `requestId`. Lines written during an admin request have its `traceId`, the same one that an error answer shows. Errors have a `stackTrace`.
 
 ### 4.2 The golden rule: the journal is the per-decision record
 
@@ -263,17 +290,17 @@ The **journal** already records every decision with all its facts, rules and tim
 Specific rules:
 
 - **Shard owner threads never log.** Not even at DEBUG. If a shard notices something (a saturation, a dropped event), it increments a counter.
-- **Fallbacks are metrics, not logs.** A summary reporter thread logs one WARN line at most every 10 seconds, such as "37 fallbacks in the last 10 s (31 timeout, 6 overload)", and only when there were any.
-- **Request handlers log only unexpected errors**, rate-limited the same way, and include the `requestId` so the decision can be found in the journal.
+- **Fallbacks are metrics, not logs.** A summary is logged as one WARN line at most every 10 seconds, such as "37 decisions without rules since the last summary (31 timeouts, 6 overloads)", and only when there were any.
+- **Request handlers log only idempotency conflicts and unexpected errors**, at most one line per kind of problem every 10 seconds, and include the `requestId` so the decision can be found in the journal.
 
 ### 4.3 What to log
 
 | Log | Level | Example `event` |
 |---|---|---|
-| Startup phases and their durations | INFO | `recovery_phase_done` (phase, duration, records) |
+| Startup phases and their durations | INFO | `recovery_phase_done` (phase, seconds), `recovery_done` (what the journal held) |
 | Port opened, ready for traffic | INFO | `decision_port_open` |
 | Rule set published / rolled back | INFO | `ruleset_published`, `ruleset_rolled_back` |
-| Publish failed to compile | INFO | `ruleset_publish_rejected` (rule IDs and compiler messages, not rule text) |
+| Publish failed to compile | INFO | `ruleset_publish_rejected` (rule IDs and the number of problems; the messages are in the answer) |
 | Publish created cold-start counters | WARN | `ruleset_cold_counters` |
 | Profile reload done / failed | INFO / ERROR | `profiles_reloaded`, `profiles_reload_failed` |
 | Back-test job start / end | INFO | `backtest_started`, `backtest_finished` (outcome, seconds, records read, records per second) |
@@ -282,7 +309,10 @@ Specific rules:
 | Every admin action (the audit log) | INFO, logger `prahari.audit` | `audit` (see [12 Security §6](12-security-and-privacy.md)) |
 | Admin auth failure | WARN, rate-limited | `admin_auth_failed` (source IP, never the key) |
 | Torn record skipped at end of journal | WARN | `journal_torn_tail_skipped` |
-| Mid-file journal corruption | ERROR | `journal_corruption` |
+| Mid-file journal corruption | ERROR | `journal_corruption` (file, offset, bytes) |
+| Events missing in the journal | WARN | `counter_gap` |
+| Same request ID with different details | WARN, rate-limited | `idempotency_conflict` |
+| A decision failed because of a bug | ERROR, rate-limited | `decision_failed` |
 | Journal write or fsync failed | ERROR | `journal_write_failed` |
 | Fallback summary | WARN, at most every 10 s | `fallback_summary` |
 | Old journal segment deleted by retention | INFO | `journal_segment_deleted` |
@@ -296,7 +326,7 @@ Specific rules:
 | Rule condition text (the thresholds) | Rules are the fraud team's secrets. Log the rule ID and version only (see [12 Security](12-security-and-privacy.md), rule leakage). |
 | User, payee or device IDs at INFO or above | Personal data in a real deployment. Use the `requestId` to find details in the journal. |
 | Full request payloads | Same reason. |
-| Stack traces in a tight loop | Rate-limit them. One stack trace per error type per 10 seconds is enough. |
+| Stack traces in a tight loop | Rate-limit them. Prahari logs one per error type every 10 seconds. |
 
 ### 4.5 Log levels
 
@@ -305,7 +335,7 @@ Specific rules:
 | **ERROR** | A human needs to act. Something is broken or data may be at risk. | Yes |
 | **WARN** | Degraded but still working, or something to check later. | Yes |
 | **INFO** | Normal lifecycle events: startup, publish, reload, jobs, admin actions. A few lines per minute, not per request. | Yes |
-| **DEBUG** | Extra detail for development. Off by default. Never on the hot path, even at DEBUG. | No |
+| **DEBUG** | Not used by Prahari itself. Libraries have it, off by default. Never on the hot path, even at DEBUG. | No |
 | **TRACE** | Not used. | No |
 
 ---
@@ -323,7 +353,7 @@ The first screen on-call looks at. It answers: "Is Prahari healthy, and are deci
 
 | # | Panel | Shows | Built from |
 |---|---|---|---|
-| 1 | Decisions per second | Total rate, stacked by action | `rate(prahari_decisions_total[1m])` |
+| 1 | Decisions per second | Total rate, stacked by action | `rate(prahari_decisions_total[...])` |
 | 2 | End-to-end latency | p50, p99, p99.9 with a 5 ms target line and a 20 ms time-limit line | `prahari_decision_latency_seconds` |
 | 3 | Engine latency | p50, p99 with a 500 µs target line | `prahari_engine_latency_seconds` |
 | 4 | Fallback rate | Fallbacks as % of decisions, split by reason, 1% line | `prahari_fallbacks_total` ÷ `prahari_decisions_total` |
@@ -332,11 +362,17 @@ The first screen on-call looks at. It answers: "Is Prahari healthy, and are deci
 | 7 | Top shadow rules | Top 10 shadow rules by match rate | same, `mode="shadow"` |
 | 8 | Idempotency | Hit rate by kind, conflicts | `prahari_idempotency_*` |
 | 9 | Versions | Stat panels: live rule-set version, profile version, live/shadow rule counts | `prahari_ruleset_version`, `prahari_profile_version`, `prahari_ruleset_rules` |
-| 10 | Heap and GC | Heap used vs 2 GB line; GC pause p99 | JVM metrics |
+| 10 | Heap; GC pauses (two panels) | Heap used vs 2 GB line; GC pause p99 | JVM metrics |
 | 11 | CPU | Process and system CPU | JVM metrics |
 | 12 | Last recovery | Stat: total recovery seconds (60 s threshold) | `prahari_recovery_duration_seconds{phase="total"}` |
 
 Every time-series panel shows an **annotation** (a vertical line) whenever `prahari_ruleset_version` changes, so "the BLOCK rate jumped right after publish 42" is obvious at a glance.
+
+Three things that the panels do on purpose:
+
+- **The time in `rate(x[...])` is `$__rate_interval`**, which Grafana chooses: 20 seconds when you look at a few minutes, more when you look at a week.
+- **Colors belong to things, not to positions.** `BLOCK` is always red, shard 3 always has the same color, also when a filter hides the others.
+- **Never two scales in one panel.** That is why heap and GC pauses are two panels: with two scales, lines cross for no reason.
 
 ### 5.2 "Prahari: Shards & Journal" dashboard
 
@@ -345,19 +381,19 @@ The second screen, for digging into *why* the overview looks bad.
 | # | Panel | Shows | Built from |
 |---|---|---|---|
 | 1 | Queue depth per shard | One line per shard, as % of capacity, 80% line | `prahari_shard_queue_depth / prahari_shard_queue_capacity` |
-| 2 | Messages per second per shard | One line per shard. Lines should overlap; one high line means a hot key | `rate(prahari_shard_messages_total[1m])` |
+| 2 | Messages per second per shard | One line per shard. Lines should overlap; one high line means a hot key | `rate(prahari_shard_messages_total[...])` |
 | 3 | Shard service time | p99 per shard | `prahari_shard_service_seconds` |
 | 4 | Keys per shard | Gauge per shard | `prahari_shard_keys` |
 | 5 | Evictions per second | Per shard | `prahari_shard_evictions_total` |
 | 6 | Saturations and drops | Distinct saturations, out-of-window drops, late shard replies | the three counters |
-| 7 | Journal queue | Depth as % of capacity | `prahari_journal_queue_depth` |
+| 7 | Journal queue | Depth as % of capacity | `prahari_journal_queue_depth / prahari_journal_queue_capacity` |
 | 8 | Group commit batch size | p50, p99 records per batch | `prahari_journal_batch_records` |
-| 9 | fsync latency | p50, p99, max | `prahari_journal_fsync_seconds` |
+| 9 | fsync latency | p50, p99, longest of the last minutes | `prahari_journal_fsync_seconds` |
 | 10 | Commit delay | p99, with a 5 ms line (NFR-5) | `prahari_journal_commit_delay_seconds` |
-| 11 | Write throughput | MB/s written | `rate(prahari_journal_bytes_written_total[1m])` |
+| 11 | Write throughput | MB/s written | `rate(prahari_journal_bytes_written_total[...])` |
 | 12 | Disk | Used, free, and a "days until full" estimate | `prahari_journal_disk_*` |
 | 13 | Journal errors | Write errors and corrupt records by kind | the two counters |
-| 14 | Back-tests | Jobs queued/running; replay records per second | `prahari_backtest_*` |
+| 14 | Back-tests (two panels) | Jobs queued/running; replay records per second | `prahari_backtest_*` |
 
 V2 adds a third row or dashboard for snapshots, hot keys, the outcome consumer and the LLM assistant (§3.7).
 

@@ -30,6 +30,7 @@ class Startup implements ApplicationRunner {
     private final WarmUp warmUp;
     private final DecisionPort port;
     private final BacktestWorker backtests;
+    private final StartupReport report;
 
     Startup(
             Publisher publisher,
@@ -37,23 +38,38 @@ class Startup implements ApplicationRunner {
             EngineHost host,
             WarmUp warmUp,
             DecisionPort port,
-            BacktestWorker backtests) {
+            BacktestWorker backtests,
+            StartupReport report) {
         this.publisher = publisher;
         this.profiles = profiles;
         this.host = host;
         this.warmUp = warmUp;
         this.port = port;
         this.backtests = backtests;
+        this.report = report;
     }
 
     @Override
     public void run(ApplicationArguments args) throws Exception {
+        long from = System.nanoTime();
         List<RuleSet> published = publisher.loadForStart(host.hasJournal());
+        long rulesLoaded = System.nanoTime();
+        report.phaseDone("rules", rulesLoaded - from);
         ProfileSet current = profiles.loadForStart();
+        report.phaseDone("profiles", System.nanoTime() - rulesLoaded);
         host.start(published, current);
+        long recovered = System.nanoTime();
         warmUp.run(host.engine());
+        report.phaseDone("warm_up", System.nanoTime() - recovered);
         port.open();
+        report.allDone(System.nanoTime() - from);
         backtests.start();
-        LOG.info("started: rule set {}, profile version {}", published.getLast().version(), current.version());
+        LOG.atInfo()
+                .addKeyValue("ruleSetVersion", published.getLast().version())
+                .addKeyValue("profileVersion", current.version())
+                .log(
+                        "started: rule set {}, profile version {}",
+                        published.getLast().version(),
+                        current.version());
     }
 }

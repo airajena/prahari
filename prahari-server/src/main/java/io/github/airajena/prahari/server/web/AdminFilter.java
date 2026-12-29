@@ -1,5 +1,6 @@
 package io.github.airajena.prahari.server.web;
 
+import io.github.airajena.prahari.server.LogLimit;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.servlet.FilterChain;
@@ -11,8 +12,6 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicLong;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
@@ -36,12 +35,11 @@ final class AdminFilter extends OncePerRequestFilter {
     static final Set<String> OPEN = Set.of("/api/v1/health", "/actuator/prometheus");
 
     private static final Logger LOG = LoggerFactory.getLogger(AdminFilter.class);
-    private static final long WARN_EVERY_NANOS = TimeUnit.SECONDS.toNanos(10);
 
     private final ApiKeys keys;
     private final JsonMapper json;
     private final Counter failures;
-    private final AtomicLong lastWarning = new AtomicLong(System.nanoTime() - WARN_EVERY_NANOS);
+    private final LogLimit failureLog = new LogLimit();
 
     AdminFilter(ApiKeys keys, JsonMapper json, MeterRegistry metrics) {
         this.keys = keys;
@@ -70,9 +68,7 @@ final class AdminFilter extends OncePerRequestFilter {
 
     private void refuse(HttpServletRequest request, HttpServletResponse response) throws IOException {
         failures.increment();
-        long last = lastWarning.get();
-        long now = System.nanoTime();
-        if (now - last >= WARN_EVERY_NANOS && lastWarning.compareAndSet(last, now)) {
+        if (failureLog.allows()) {
             LOG.warn("admin_auth_failed: missing or wrong API key from {} ({} so far)", request.getRemoteAddr(), (long)
                     failures.count());
         }

@@ -14,12 +14,16 @@ import io.github.airajena.prahari.server.web.Checks;
 import io.github.airajena.prahari.server.web.ErrorCode;
 import io.github.airajena.prahari.server.web.ErrorDetail;
 import io.github.airajena.prahari.server.web.Page;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.Gauge;
+import io.micrometer.core.instrument.MeterRegistry;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.locks.ReentrantLock;
 import org.slf4j.Logger;
@@ -49,13 +53,53 @@ public class Publisher {
      */
     private final ReentrantLock publishing = new ReentrantLock(true);
 
-    Publisher(RuleStore rules, RuleSetStore ruleSets, EngineHost host) {
+    private final Map<String, Counter> publishes = new HashMap<>();
+    private final Counter rollbacks;
+    private volatile int coldCounters;
+
+    Publisher(RuleStore rules, RuleSetStore ruleSets, EngineHost host, MeterRegistry metrics) {
         this.rules = rules;
         this.ruleSets = ruleSets;
         this.host = host;
+        for (String result : List.of("success", "compile_error", "invalid_config", "failed")) {
+            publishes.put(result, metrics.counter("prahari.ruleset.publishes", "result", result));
+        }
+        this.rollbacks = metrics.counter("prahari.ruleset.rollbacks");
+        Gauge.builder("prahari.ruleset.cold.counters", () -> coldCounters).register(metrics);
     }
 
     Published publish(RuleSetController.PublishRequest request, String by) {
+        String result = "failed";
+        try {
+            Published done = tryPublish(request, by);
+            result = "success";
+            return done;
+        } catch (ApiException e) {
+            if (e.code() == ErrorCode.PUBLISH_FAILED) {
+                result = "compile_error";
+                List<String> broken = e.details().stream()
+                        .map(ErrorDetail::ruleId)
+                        .filter(Objects::nonNull)
+                        .distinct()
+                        .toList();
+                LOG.atInfo()
+                        .addKeyValue("rules", broken)
+                        .addKeyValue("actor", by)
+                        .log(
+                                "ruleset_publish_rejected: {} problems, broken rules: {}, by {}",
+                                e.details().size(),
+                                broken,
+                                by);
+            } else if (e.code() == ErrorCode.VALIDATION_FAILED) {
+                result = "invalid_config";
+            }
+            throw e;
+        } finally {
+            publishes.get(result).increment();
+        }
+    }
+
+    private Published tryPublish(RuleSetController.PublishRequest request, String by) {
         check(request.config());
         new Checks().note("comment", request.comment()).done();
         publishing.lock();
@@ -76,6 +120,7 @@ public class Publisher {
             RuleSet active = active(request.expectedCurrentVersion());
             RuleSetConfig config = header(version).config();
             Published done = activate(active, ruleSets.rulesOf(version), config, version, request.comment(), by);
+            rollbacks.increment();
             done.warnings()
                     .add(Warning.of(
                             "RULES_DIFFER_FROM_ACTIVE",
@@ -106,18 +151,34 @@ public class Publisher {
         host.engine().publish(next);
         List<Warning> warnings = coldCounters(active, next);
         int cold = warnings.size();
+        coldCounters = cold;
         if (from.isEmpty()) {
             warnings.add(Warning.of("EMPTY_RULE_SET", "No rule is SHADOW or LIVE: every decision will be ALLOW."));
         }
-        LOG.info(
-                "{}: rule set {} replaces {}, {} live and {} shadow rules, {} cold counters, by {}",
-                rollbackOf == null ? "ruleset_published" : "ruleset_rolled_back",
-                version,
-                active.version(),
-                saved.live(),
-                saved.shadow(),
-                cold,
-                by);
+        LOG.atInfo()
+                .addKeyValue("ruleSetVersion", version)
+                .addKeyValue("previousVersion", active.version())
+                .addKeyValue("liveRules", saved.live())
+                .addKeyValue("shadowRules", saved.shadow())
+                .addKeyValue("actor", by)
+                .log(
+                        "{}: rule set {} replaces {}, {} live and {} shadow rules, by {}",
+                        rollbackOf == null ? "ruleset_published" : "ruleset_rolled_back",
+                        version,
+                        active.version(),
+                        saved.live(),
+                        saved.shadow(),
+                        by);
+        if (cold > 0) {
+            LOG.atWarn()
+                    .addKeyValue("ruleSetVersion", version)
+                    .addKeyValue("coldCounters", cold)
+                    .log(
+                            "ruleset_cold_counters: {} counters of rule set {} start at 0. Rules that read them see"
+                                    + " too little for up to 24 hours",
+                            cold,
+                            version);
+        }
         return new Published(saved, next, from, warnings);
     }
 

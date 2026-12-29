@@ -5,7 +5,6 @@ import io.github.airajena.prahari.core.decision.DecisionEngine;
 import io.github.airajena.prahari.core.decision.EngineConfig;
 import io.github.airajena.prahari.core.journal.DataDir;
 import io.github.airajena.prahari.core.journal.JournalConfig;
-import io.github.airajena.prahari.core.journal.JournalListener;
 import io.github.airajena.prahari.core.journal.JournalWriter;
 import io.github.airajena.prahari.core.profile.ProfileSet;
 import io.github.airajena.prahari.core.replay.Recovery;
@@ -13,6 +12,7 @@ import io.github.airajena.prahari.core.replay.RuleSetHistory;
 import io.github.airajena.prahari.core.rule.RuleSet;
 import io.github.airajena.prahari.server.web.ApiException;
 import io.github.airajena.prahari.server.web.ErrorCode;
+import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.annotation.PreDestroy;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -21,8 +21,6 @@ import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
@@ -31,20 +29,26 @@ import org.springframework.stereotype.Component;
 @Component
 public class EngineHost {
 
-    private static final Logger LOG = LoggerFactory.getLogger(EngineHost.class);
-
     private record Running(DecisionEngine engine, JournalWriter journal, Duration recoveryTook) {}
 
     private final Path dataPath;
     private final FaultHooks hooks;
+    private final MeterRegistry metrics;
+    private final StartupReport startup;
     private DataDir dataDir;
     private volatile int recoveryPercent;
     private volatile Running running;
 
     /** @param hooks only tests have one */
-    EngineHost(@Value("${prahari.data-dir}") Path dataPath, ObjectProvider<FaultHooks> hooks) {
+    EngineHost(
+            @Value("${prahari.data-dir}") Path dataPath,
+            ObjectProvider<FaultHooks> hooks,
+            MeterRegistry metrics,
+            StartupReport startup) {
         this.dataPath = dataPath;
         this.hooks = hooks.getIfAvailable(() -> FaultHooks.NONE);
+        this.metrics = metrics;
+        this.startup = startup;
     }
 
     /** Whether an earlier run left a journal. */
@@ -68,21 +72,20 @@ public class EngineHost {
         Recovery recovery =
                 Recovery.run(dataDir.journal(), new RuleSetHistory(published), percent -> recoveryPercent = percent);
         Recovery.Report report = recovery.report();
-        LOG.info(
-                "recovery_done: {} decisions and {} remembered answers in {} ms, {} gaps, {} damaged places,"
-                        + " {} decisions with an unknown rule set",
-                report.decisions(),
-                report.answersRemembered(),
-                report.took().toMillis(),
-                report.gaps().size(),
-                report.damage().size(),
-                report.unknownRuleSets());
+        startup.journalRead(report);
+        startup.phaseDone("replay", report.took().toNanos());
 
+        long from = System.nanoTime();
         EngineConfig config = EngineConfig.defaults();
         DecisionEngine engine = recovery.engine(config, published.getLast(), profiles, hooks);
+        startup.phaseDone("idempotency", System.nanoTime() - from);
         long bootId = TimeUnit.MILLISECONDS.toMicros(System.currentTimeMillis());
         JournalWriter journal = new JournalWriter(
-                engine.journal(), JournalConfig.in(dataDir.journal()), config.shardCount(), bootId, new JournalLog());
+                engine.journal(),
+                JournalConfig.in(dataDir.journal()),
+                config.shardCount(),
+                bootId,
+                new JournalMetrics(metrics));
         engine.start();
         journal.start();
         running = new Running(engine, journal, report.took());
@@ -201,20 +204,6 @@ public class EngineHost {
             if (dataDir != null) {
                 dataDir.close();
             }
-        }
-    }
-
-    private static final class JournalLog implements JournalListener {
-
-        @Override
-        public void writeFailed(IOException error) {
-            // The writer tries again after a second, so this cannot flood the log.
-            LOG.error("journal_write_failed: {}", error.toString());
-        }
-
-        @Override
-        public void segmentDeleted(String fileName) {
-            LOG.info("journal_segment_deleted: {}", fileName);
         }
     }
 }

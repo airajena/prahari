@@ -38,9 +38,7 @@ class BacktestStore {
             Instant from, Instant to, List<Candidate> rules, boolean onlyRecordedFacts, String labelsFile, String by) {
         // Or two requests at the same moment could both take the last place.
         jdbc.sql("LOCK TABLE backtest_jobs IN SHARE ROW EXCLUSIVE MODE").update();
-        int waiting = jdbc.sql("SELECT count(*) FROM backtest_jobs WHERE status = 'QUEUED'")
-                .query(Integer.class)
-                .single();
+        int waiting = waiting();
         if (waiting >= MAX_WAITING) {
             return Optional.empty();
         }
@@ -58,6 +56,12 @@ class BacktestStore {
                 .query(this::job)
                 .single();
         return Optional.of(new Queued(job, waiting + 1));
+    }
+
+    int waiting() {
+        return jdbc.sql("SELECT count(*) FROM backtest_jobs WHERE status = 'QUEUED'")
+                .query(Integer.class)
+                .single();
     }
 
     Optional<BacktestJob> find(long id) {

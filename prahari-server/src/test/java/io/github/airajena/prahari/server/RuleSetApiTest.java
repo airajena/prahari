@@ -18,10 +18,14 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import tools.jackson.databind.JsonNode;
 
 /** Publish and rollback, S1 to S4 (05 §3.6), and their effect on live decisions. */
+@ExtendWith(OutputCaptureExtension.class)
 class RuleSetApiTest {
 
     @TempDir
@@ -86,7 +90,7 @@ class RuleSetApiTest {
     }
 
     @Test
-    void oneBrokenRuleStopsTheWholePublish() {
+    void oneBrokenRuleStopsTheWholePublish(CapturedOutput output) {
         server.rule("GOOD", "txn.amount > 100", "REVIEW", "LIVE");
         server.publish();
         server.rule("ALSO_GOOD", "device.is_new", "REVIEW", "LIVE");
@@ -95,6 +99,11 @@ class RuleSetApiTest {
         database.run("UPDATE rule_versions SET condition = 'txn.amount > ' WHERE rule_id = 'BROKEN'");
 
         var answer = server.post("/api/v1/rule-sets", "{}");
+        assertThat(server.send("GET", "/actuator/prometheus", null, null).raw().body())
+                .contains("prahari_ruleset_publishes_total{result=\"compile_error\"} 1.0");
+        assertThat(output.getOut())
+                .contains("\"event\":\"ruleset_publish_rejected\"", "\"rules\":[\"BROKEN\"]")
+                .doesNotContain("txn.amount");
         answer.expectError(422, "PUBLISH_FAILED");
         assertThat(answer.body().at("/error/details").size()).isEqualTo(1);
         assertThat(answer.body().at("/error/details/0/ruleId").asString()).isEqualTo("BROKEN");

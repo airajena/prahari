@@ -9,6 +9,8 @@ import io.grpc.ManagedChannel;
 import io.grpc.Server;
 import io.grpc.StatusRuntimeException;
 import io.grpc.netty.shaded.io.grpc.netty.NettyChannelBuilder;
+import io.micrometer.prometheusmetrics.PrometheusConfig;
+import io.micrometer.prometheusmetrics.PrometheusMeterRegistry;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
@@ -64,8 +66,11 @@ public class WarmUp {
                 FaultHooks.NONE);
         engine.start();
         Thread journal = Thread.ofVirtual().start(() -> throwAwayRecords(engine));
+        // Of the same type as the real one, so that the compiled code fits.
+        var metrics = new PrometheusMeterRegistry(PrometheusConfig.DEFAULT);
         Server server = DecisionPort.builder(
-                        new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), new DecisionService(engine))
+                        new InetSocketAddress(InetAddress.getLoopbackAddress(), 0),
+                        new DecisionService(engine, metrics))
                 .build()
                 .start();
         ManagedChannel channel = NettyChannelBuilder.forAddress("127.0.0.1", server.getPort())

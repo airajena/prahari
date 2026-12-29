@@ -4,6 +4,8 @@ import io.github.airajena.prahari.core.profile.ProfileSet;
 import io.github.airajena.prahari.server.EngineHost;
 import io.github.airajena.prahari.server.web.ApiException;
 import io.github.airajena.prahari.server.web.ErrorCode;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.Optional;
@@ -37,11 +39,15 @@ public class ProfileReloader {
     private final ProfileStore store;
     private final EngineHost host;
     private final ReentrantLock reloading = new ReentrantLock();
+    private final Counter succeeded;
+    private final Counter failed;
     private volatile Instant loadedAt;
 
-    ProfileReloader(ProfileStore store, EngineHost host) {
+    ProfileReloader(ProfileStore store, EngineHost host, MeterRegistry metrics) {
         this.store = store;
         this.host = host;
+        this.succeeded = metrics.counter("prahari.profile.reloads", "result", "success");
+        this.failed = metrics.counter("prahari.profile.reloads", "result", "failed");
     }
 
     /** The profiles to start with. Without any, every user and payee gets the defaults (FR-25). */
@@ -73,15 +79,21 @@ public class ProfileReloader {
             }
             Current now = current();
             long millis = (System.nanoTime() - from) / 1_000_000;
-            LOG.info(
-                    "profiles_reloaded: version {} after {}, {} users and {} payees in {} ms",
-                    now.profileVersion(),
-                    before.version(),
-                    now.users(),
-                    now.payees(),
-                    millis);
+            LOG.atInfo()
+                    .addKeyValue("profileVersion", now.profileVersion())
+                    .log(
+                            "profiles_reloaded: version {} after {}, {} users and {} payees in {} ms",
+                            now.profileVersion(),
+                            before.version(),
+                            now.users(),
+                            now.payees(),
+                            millis);
+            succeeded.increment();
             return new Reloaded(
                     now.profileVersion(), before.version(), now.users(), now.payees(), millis, now.loadedAt());
+        } catch (RuntimeException e) {
+            failed.increment();
+            throw e;
         } finally {
             reloading.unlock();
         }

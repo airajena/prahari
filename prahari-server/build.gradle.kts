@@ -35,6 +35,8 @@ tasks.bootRun {
     // By default Spring tells Java to compile quickly instead of well, which makes decisions slower.
     optimizedLaunch = false
     jvmArgs(serverJvmArgs)
+    // Plain text on the console. SPRING_PROFILES_ACTIVE turns this off.
+    systemProperty("spring.profiles.default", "dev")
 }
 
 tasks.register<JavaExec>("generateApiKey") {

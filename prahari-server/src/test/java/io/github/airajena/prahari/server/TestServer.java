@@ -80,6 +80,7 @@ public final class TestServer implements AutoCloseable {
         all.put("--server.port", "0");
         all.put("--prahari.decision-port", "0");
         all.put("--prahari.warm-up-requests", "0"); // most tests are not about speed
+        all.put("--logging.file.name", ""); // no file
         all.put("--spring.datasource.url", url);
         all.put("--spring.datasource.username", TestDatabase.POSTGRES.getUsername());
         all.put("--spring.datasource.password", TestDatabase.POSTGRES.getPassword());

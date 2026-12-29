@@ -318,7 +318,7 @@ class BacktestApiTest {
                         .get("status")
                         .asString())
                 .isEqualTo("CANCELLED");
-        while (!output.toString().contains("backtest_finished: " + jobId + " cancelled")) {
+        while (!output.toString().contains("\"event\":\"backtest_finished\",\"msg\":\"" + jobId + " cancelled")) {
             Thread.sleep(20);
         }
         assertThat(server.get("/api/v1/backtests/" + jobId)
