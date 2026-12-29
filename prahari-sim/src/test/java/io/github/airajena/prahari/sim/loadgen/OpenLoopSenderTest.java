@@ -36,8 +36,10 @@ class OpenLoopSenderTest {
             answers.add(sender.send(i * 1_000L, REQUEST));
         }
         assertThat(answers).noneMatch(CompletableFuture::isDone);
+        assertThat(sender.waiting()).isEqualTo(100);
         stuck.countDown();
         sender.close();
+        assertThat(sender.waiting()).isZero();
 
         assertThat(answers).allMatch(a -> a.join() == ANSWER);
         assertThat(sender.latency().getTotalCount()).isEqualTo(100);

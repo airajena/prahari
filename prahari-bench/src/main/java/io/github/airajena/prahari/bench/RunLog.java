@@ -74,6 +74,11 @@ record RunLog(Path dir, String experiment, String level, String config, int rate
         append(requests, ",,,", ",,,", ",true", "0,0,0", perSecond, notes);
     }
 
+    /** The target fell so far behind that the run was stopped. Latencies would only say how long it ran. */
+    void writeOverload(long second) throws IOException {
+        append(0, ",,,", ",,,", ",false", "0,0,0", 0, Map.of("overloadedAtSecond", Long.toString(second)));
+    }
+
     private void append(
             long requests,
             String latency,

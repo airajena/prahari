@@ -30,6 +30,8 @@ public final class OpenLoopSender implements Sender {
     private final LongAdder fallbacks = new LongAdder();
     private final LongAdder unanswered = new LongAdder();
     private final LongAdder errors = new LongAdder();
+    private final LongAdder finished = new LongAdder();
+    private long sent;
     private long startNanos;
     private boolean started;
 
@@ -65,6 +67,7 @@ public final class OpenLoopSender implements Sender {
             }
         }
         lag.record(offset, -early);
+        sent++;
         return CompletableFuture.supplyAsync(
                 () -> {
                     Answer answer = null;
@@ -74,6 +77,7 @@ public final class OpenLoopSender implements Sender {
                     } finally {
                         latency.record(offset, System.nanoTime() - planned);
                         count(offset, answer);
+                        finished.increment();
                     }
                 },
                 calls);
@@ -105,6 +109,14 @@ public final class OpenLoopSender implements Sender {
     /** Nanoseconds from planned time to when the request was really sent, without the warm-up. */
     public Histogram lag() {
         return lag.measured();
+    }
+
+    /**
+     * Requests without an answer yet. This sender never slows down, so if nobody looks at this, an engine that cannot
+     * keep up fills the memory with them. Only for the thread that sends.
+     */
+    public long waiting() {
+        return sent - finished.sum();
     }
 
     /** Answers that Prahari gave without its rules, after the warm-up. */

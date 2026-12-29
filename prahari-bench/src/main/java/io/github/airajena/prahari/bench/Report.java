@@ -34,6 +34,11 @@ public final class Report {
             return value.isEmpty() ? Double.NaN : Double.parseDouble(value);
         }
 
+        /** More than a second behind, so the run was stopped. */
+        boolean overloaded() {
+            return notes().containsKey("overloadedAtSecond");
+        }
+
         Map<String, Double> notes() {
             Map<String, Double> notes = new TreeMap<>();
             for (String note : text("notes").split(";")) {
@@ -123,6 +128,19 @@ public final class Report {
             if (entry.getKey().rate() == 0) {
                 continue;
             }
+            long overloaded = runs.stream().filter(Run::overloaded).count();
+            if (overloaded > 0) {
+                text.append("| ")
+                        .append(entry.getKey().config())
+                        .append(" | ")
+                        .append(count(entry.getKey().rate()))
+                        .append(" | **overloaded** in ")
+                        .append(overloaded)
+                        .append(" of ")
+                        .append(runs.size())
+                        .append(" runs | | | | | | |\n");
+                continue;
+            }
             long late =
                     runs.stream().filter(r -> !r.text("valid").equals("true")).count();
             anyLate |= late > 0;
@@ -162,6 +180,9 @@ public final class Report {
         Map<Setting, Map<String, Double>> values = new LinkedHashMap<>();
         TreeSet<String> names = new TreeSet<>();
         settings.forEach((setting, runs) -> {
+            if (runs.stream().anyMatch(Run::overloaded)) {
+                return;
+            }
             Map<String, Double> medians = new TreeMap<>();
             for (String name : runs.getFirst().notes().keySet()) {
                 medians.put(name, median(runs, r -> r.notes().getOrDefault(name, Double.NaN)));
@@ -228,7 +249,7 @@ public final class Report {
         List<LineChart.Line> seconds = new ArrayList<>();
         for (String config : configs) {
             List<Run> runs = settings.get(new Setting(config, rate));
-            if (runs == null || runs.isEmpty()) {
+            if (runs == null || runs.stream().anyMatch(Run::overloaded)) {
                 continue;
             }
             Histogram merged = new Histogram(3);
@@ -268,7 +289,7 @@ public final class Report {
         int place = 0;
         for (int rate : rates) {
             List<Run> runs = settings.get(new Setting(config, rate));
-            if (runs != null) {
+            if (runs != null && runs.stream().noneMatch(Run::overloaded)) {
                 points.add(new double[] {place, median(runs, r -> r.number(column))});
             }
             place++;

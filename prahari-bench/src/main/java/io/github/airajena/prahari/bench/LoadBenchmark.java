@@ -89,6 +89,10 @@ public final class LoadBenchmark {
                 target.startMeasuring();
             }
             var _ = sender.send(next.offsetMicros(), next.request());
+            if (sender.waiting() > rate) { // a second behind, the most that a caller waits (09 D-2)
+                log.writeOverload(next.offsetMicros() / 1_000_000);
+                System.exit(0);
+            }
         }
         var notes = target.notes();
         sender.close();

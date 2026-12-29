@@ -6,7 +6,7 @@
 # Experiments: engine grpc redis locks queues gc shards publish commit pairs recovery backtest
 # Every run is a new JVM. Configurations take turns, so that a laptop getting warm hits all of them alike.
 #
-# JAVA_HOME must be a JDK 25. redis, grpc and backtest need Docker for throwaway containers.
+# JAVA_HOME must be a JDK 25. redis, grpc and backtest need Docker for throwaway containers, about 1 GB of memory for it.
 # Shorter or longer: RUNS=3 SECONDS_MEASURED=12 WARM_UP=8. Only some rates: RATES="1000 5000".
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -60,10 +60,27 @@ one() {
 engine() { one "$1" "$2" "$3" --level engine --recover-from "$day" "${@:4}"; }
 counters() { one "$1" "$2" "$3" --level counters "${@:4}"; }
 
+# Redis and the JVM that asks it, both in Linux containers that share one network. On Windows and macOS a JVM outside
+# would reach Redis only through Docker's proxy, which costs more time than Redis itself.
 start_redis() {
-  docker run -d --rm --name prahari-bench-redis-run -p 127.0.0.1:16379:6379 redis:8 --save "" > /dev/null
-  stop+=("docker stop prahari-bench-redis-run")
-  until docker exec prahari-bench-redis-run redis-cli ping > /dev/null 2>&1; do sleep 0.3; done
+  docker run -d --rm --name prahari-bench-redis redis:8 --save "" > /dev/null
+  stop+=("docker stop prahari-bench-redis")
+  until docker exec prahari-bench-redis redis-cli ping > /dev/null 2>&1; do sleep 0.3; done
+  docker run --rm eclipse-temurin:25-jdk java -version 2>&1 | sed -n 's/^OpenJDK Runtime/runs in Linux containers with: OpenJDK Runtime/p' >> "$out/env.txt"
+}
+# in_linux <run> <config> <rate> [load benchmark options]
+in_linux() {
+  MSYS_NO_PATHCONV=1 docker run --rm --network container:prahari-bench-redis \
+    -v "$(host_path prahari-bench/build/install/prahari-bench/lib):/lib-bench:ro" -v "$(host_path "$out"):/out" \
+    eclipse-temurin:25-jdk java -Xms600m -Xmx600m -XX:+AlwaysPreTouch "${usual[@]}" -cp "/lib-bench/*" \
+    io.github.airajena.prahari.bench.LoadBenchmark --out /out --experiment "$experiment" --config "$2" --run "$1" \
+    --rate "$3" --warm-up "$warm_up" --seconds "$measured" --level counters "${@:4}" 2> "$temp/errors.txt" \
+    || { tail -20 "$temp/errors.txt" >&2; echo "run $1 of $2 at $3/s failed" >&2; exit 1; }
+}
+host_path() {
+  local path
+  path=$(cd "$1" && pwd)
+  if command -v cygpath > /dev/null; then cygpath -m "$path"; else echo "$path"; fi
 }
 
 # The real server in its own process, with its own Postgres and an empty data folder.
@@ -113,8 +130,8 @@ case "$experiment" in
     start_redis
     for run in $(seq "${RUNS:-5}"); do
       for rate in ${RATES:-1000 5000 10000 20000}; do
-        counters "$run" "Prahari" "$rate" --store shards
-        counters "$run" "Redis" "$rate" --store redis --redis redis://127.0.0.1:16379
+        in_linux "$run" "Prahari" "$rate" --store shards
+        in_linux "$run" "Redis" "$rate" --store redis --redis redis://127.0.0.1:6379
       done
     done
     ;;
