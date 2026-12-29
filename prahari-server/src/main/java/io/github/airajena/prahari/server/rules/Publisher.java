@@ -8,7 +8,6 @@ import io.github.airajena.prahari.core.rule.RuleSet;
 import io.github.airajena.prahari.core.rule.RuleSetConfig;
 import io.github.airajena.prahari.core.rule.RuleSetException;
 import io.github.airajena.prahari.server.EngineHost;
-import io.github.airajena.prahari.server.rules.RuleViews.CounterView;
 import io.github.airajena.prahari.server.rules.RuleViews.Warning;
 import io.github.airajena.prahari.server.web.ApiException;
 import io.github.airajena.prahari.server.web.Checks;
@@ -17,8 +16,10 @@ import io.github.airajena.prahari.server.web.ErrorDetail;
 import io.github.airajena.prahari.server.web.Page;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.locks.ReentrantLock;
 import org.slf4j.Logger;
@@ -154,7 +155,7 @@ public class Publisher {
             }
             warnings.add(new Warning(
                     "COLD_COUNTER",
-                    CounterView.text(counter) + " at " + counter.checkpoint()
+                    counter.ruleText() + " at " + counter.checkpoint()
                             + " was not kept before this publish. It starts at 0 and is fully warm after "
                             + words(counter.window()) + ".",
                     null,
@@ -234,6 +235,25 @@ public class Publisher {
             ruleSets.save(
                     compile(1, RuleSetConfig.DEFAULTS, List.of()), List.of(), null, "First start: no rules", "prahari");
         }
+        Loaded loaded = load();
+        long newest = ruleSets.newestVersion();
+        if (loaded.problems().containsKey(newest)) {
+            throw new IllegalStateException("cannot use the newest rule set " + newest + ": "
+                    + loaded.problems().get(newest));
+        }
+        return loaded.usable();
+    }
+
+    /** Every rule set that was ever published and can still be used, oldest first. */
+    public List<RuleSet> published() {
+        return load().usable();
+    }
+
+    /** @param problems why the others cannot be used, by version */
+    private record Loaded(List<RuleSet> usable, Map<Long, String> problems) {}
+
+    private Loaded load() {
+        Map<Long, String> problems = new HashMap<>();
         List<RuleSetStore.Header> headers = ruleSets.all();
         List<RuleSet> compiled = new ArrayList<>();
         for (RuleSetStore.Header header : headers) {
@@ -249,13 +269,11 @@ public class Publisher {
             } catch (ApiException e) {
                 problem = e.details().toString();
             }
-            if (problem != null && header == headers.getLast()) {
-                throw new IllegalStateException("cannot use the newest rule set " + header.version() + ": " + problem);
-            }
             if (problem != null) {
-                LOG.error("ruleset_unusable: old rule set {}: {}", header.version(), problem);
+                problems.put(header.version(), problem);
+                LOG.error("ruleset_unusable: rule set {}: {}", header.version(), problem);
             }
         }
-        return compiled;
+        return new Loaded(compiled, problems);
     }
 }

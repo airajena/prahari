@@ -87,6 +87,32 @@ public class ProfileReloader {
         }
     }
 
+    /**
+     * Finds a profile version that was in use at some time, for a back-test.
+     *
+     * @return {@code null} if it was deleted, or if there is not enough memory for it now
+     */
+    public ProfileSet find(long version) {
+        ProfileSet active = host.engine().profiles();
+        if (version == active.version()) {
+            return active;
+        }
+        if (version == ProfileSet.EMPTY.version()) {
+            return ProfileSet.EMPTY;
+        }
+        Optional<ProfileStore.Load> load = store.find(version);
+        if (load.isEmpty()) {
+            return null;
+        }
+        try {
+            requireMemory(load.get(), freeMemory());
+        } catch (ApiException e) {
+            LOG.warn("profiles_not_loaded_for_backtest: {}", e.getMessage());
+            return null;
+        }
+        return store.read(load.get());
+    }
+
     Current current() {
         ProfileSet now = host.engine().profiles();
         return new Current(now.version(), now.users().size(), now.payees().size(), loadedAt);

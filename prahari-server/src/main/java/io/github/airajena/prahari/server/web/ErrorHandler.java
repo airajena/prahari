@@ -6,6 +6,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.dao.RecoverableDataAccessException;
 import org.springframework.dao.TransientDataAccessException;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
@@ -78,6 +79,10 @@ final class ErrorHandler {
     }
 
     private static ResponseEntity<ErrorAnswer> answer(ErrorCode code, String message, List<ErrorDetail> details) {
-        return ResponseEntity.status(code.status()).body(ErrorAnswer.of(code, message, details));
+        ResponseEntity.BodyBuilder answer = ResponseEntity.status(code.status());
+        if (code == ErrorCode.JOB_QUEUE_FULL) {
+            answer.header(HttpHeaders.RETRY_AFTER, "60");
+        }
+        return answer.body(ErrorAnswer.of(code, message, details));
     }
 }

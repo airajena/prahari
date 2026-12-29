@@ -51,7 +51,7 @@ tasks.test {
     maxParallelForks = 1
     jvmArgs("-XX:TieredStopAtLevel=1")
     // Short by default. For the full versions, see the tests that read these.
-    for (name in listOf("prahari.crash.runs", "prahari.deadline.seconds", "prahari.e2e.seconds")) {
+    for (name in listOf("prahari.crash.runs", "prahari.deadline.seconds", "prahari.e2e.seconds", "prahari.backtest.rate")) {
         providers.systemProperty(name).orNull?.let {
             systemProperty(name, it)
             outputs.upToDateWhen { false }

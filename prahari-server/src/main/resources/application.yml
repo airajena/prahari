@@ -51,6 +51,8 @@ prahari:
   # Calls to a throwaway engine before the decision port opens, so real ones find compiled code. 0 is off.
   warm-up-requests: 20000
   data-dir: ${PRAHARI_DATA_DIR:data}
+  # Where the simulator writes its label files. Back-tests read them from here and nowhere else.
+  labels-dir: ${PRAHARI_LABELS_DIR:data/sim}
   # name:hash,name:hash - made by the generateApiKey task
   admin-keys: ${PRAHARI_ADMIN_KEYS:}
   # How often health looks whether Postgres answers.

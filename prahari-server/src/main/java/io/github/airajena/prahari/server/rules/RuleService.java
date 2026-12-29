@@ -33,7 +33,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 /** Changes stored rules (05 R1 to R7). Nothing here touches live decisions: only a publish does. */
 @Service
-class RuleService {
+public class RuleService {
 
     /** A rule must be watched in SHADOW before it can go LIVE (05 R5). */
     private static final Map<RuleMode, Set<RuleMode>> ALLOWED_MODES = Map.of(
@@ -117,11 +117,7 @@ class RuleService {
     }
 
     RuleView get(String ruleId, Integer version) {
-        StoredRule rule = version == null
-                ? find(ruleId)
-                : store.version(ruleId, version)
-                        .orElseThrow(() -> new ApiException(
-                                ErrorCode.NOT_FOUND, "There is no version " + version + " of a rule " + ruleId + "."));
+        StoredRule rule = version(ruleId, version);
         return RuleView.of(rule, planOf(rule));
     }
 
@@ -191,6 +187,26 @@ class RuleService {
                 result.isSuccess() ? PlanView.of(result.compiled().plan()) : null);
     }
 
+    /** One version of a stored rule. */
+    public record Saved(RuleDefinition rule, int version) {}
+
+    /**
+     * @param version {@code null} for the latest
+     * @throws ApiException {@code NOT_FOUND}
+     */
+    public Saved saved(String ruleId, Integer version) {
+        StoredRule rule = version(ruleId, version);
+        return new Saved(rule.definition(), rule.version());
+    }
+
+    private StoredRule version(String ruleId, Integer version) {
+        return version == null
+                ? find(ruleId)
+                : store.version(ruleId, version)
+                        .orElseThrow(() -> new ApiException(
+                                ErrorCode.NOT_FOUND, "There is no version " + version + " of a rule " + ruleId + "."));
+    }
+
     private StoredRule find(String ruleId) {
         return store.latest(ruleId)
                 .orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, "There is no rule " + ruleId + "."));
@@ -210,7 +226,8 @@ class RuleService {
         return result.isSuccess() ? result.compiled().plan() : null;
     }
 
-    private CompiledRule compile(RuleDefinition rule) {
+    /** @throws ApiException {@code VALIDATION_FAILED} or {@code RULE_COMPILE_FAILED} */
+    public CompiledRule compile(RuleDefinition rule) {
         CompileResult result = compiler.compile(rule);
         if (result.isSuccess()) {
             return result.compiled();

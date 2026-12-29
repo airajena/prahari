@@ -119,6 +119,38 @@ public class EngineHost {
         return Duration.ofNanos(running.journal().lagNanos());
     }
 
+    public Path journalDir() {
+        return dataDir.journal();
+    }
+
+    /** How long the journal is kept. */
+    public Duration journalRetention() {
+        return JournalConfig.in(dataDir.journal()).retention();
+    }
+
+    /** Keeps every journal file with decisions from this moment on. {@code Long.MAX_VALUE} ends that. */
+    public void holdJournalFrom(long micros) {
+        Running now = running;
+        if (now != null) {
+            now.journal().holdFrom(micros);
+        }
+    }
+
+    /** Whether live requests are piling up in front of a shard, so that other work should wait. */
+    public boolean isBusy() {
+        Running now = running;
+        if (now == null) {
+            return false;
+        }
+        var shards = now.engine().shards();
+        for (int i = 0; i < shards.size(); i++) {
+            if (shards.shard(i).queueSize() * 4 > shards.shard(i).queueCapacity()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** {@code false} if a shard or the journal thread has died of a bug. Only when running. */
     public boolean isHealthy() {
         return isHealthy(running);

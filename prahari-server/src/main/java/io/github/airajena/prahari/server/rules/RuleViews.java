@@ -2,9 +2,7 @@ package io.github.airajena.prahari.server.rules;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
 import io.github.airajena.prahari.core.Checkpoint;
-import io.github.airajena.prahari.core.counter.CounterKind;
 import io.github.airajena.prahari.core.counter.CounterSpec;
-import io.github.airajena.prahari.core.counter.EntityType;
 import io.github.airajena.prahari.core.rule.CheckpointPlan;
 import io.github.airajena.prahari.core.rule.Diagnostic;
 import io.github.airajena.prahari.core.rule.FeatureField;
@@ -30,20 +28,7 @@ final class RuleViews {
 
         static CounterView of(CounterSpec spec) {
             return new CounterView(
-                    function(spec), lower(spec.entity()), spec.window().label(), spec.checkpoint());
-        }
-
-        /** As it is written in a rule. */
-        static String text(CounterSpec spec) {
-            String entity = spec.entity() == EntityType.PAIR ? "user, payee" : lower(spec.entity());
-            return function(spec) + "(" + entity + ", " + spec.window().label() + ")";
-        }
-
-        private static String function(CounterSpec spec) {
-            if (spec.kind() == CounterKind.DISTINCT) {
-                return "distinct_payers";
-            }
-            return (spec.entity() == EntityType.PAIR ? "pair_" : "") + lower(spec.kind());
+                    spec.function(), lower(spec.entity()), spec.window().label(), spec.checkpoint());
         }
 
         private static String lower(Enum<?> value) {

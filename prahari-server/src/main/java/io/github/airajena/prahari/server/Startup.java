@@ -2,6 +2,7 @@ package io.github.airajena.prahari.server;
 
 import io.github.airajena.prahari.core.profile.ProfileSet;
 import io.github.airajena.prahari.core.rule.RuleSet;
+import io.github.airajena.prahari.server.backtest.BacktestWorker;
 import io.github.airajena.prahari.server.decision.DecisionPort;
 import io.github.airajena.prahari.server.decision.WarmUp;
 import io.github.airajena.prahari.server.profiles.ProfileReloader;
@@ -28,13 +29,21 @@ class Startup implements ApplicationRunner {
     private final EngineHost host;
     private final WarmUp warmUp;
     private final DecisionPort port;
+    private final BacktestWorker backtests;
 
-    Startup(Publisher publisher, ProfileReloader profiles, EngineHost host, WarmUp warmUp, DecisionPort port) {
+    Startup(
+            Publisher publisher,
+            ProfileReloader profiles,
+            EngineHost host,
+            WarmUp warmUp,
+            DecisionPort port,
+            BacktestWorker backtests) {
         this.publisher = publisher;
         this.profiles = profiles;
         this.host = host;
         this.warmUp = warmUp;
         this.port = port;
+        this.backtests = backtests;
     }
 
     @Override
@@ -44,6 +53,7 @@ class Startup implements ApplicationRunner {
         host.start(published, current);
         warmUp.run(host.engine());
         port.open();
+        backtests.start();
         LOG.info("started: rule set {}, profile version {}", published.getLast().version(), current.version());
     }
 }

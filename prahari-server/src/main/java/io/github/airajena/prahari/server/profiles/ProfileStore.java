@@ -49,6 +49,13 @@ class ProfileStore {
                 ORDER BY profile_version DESC LIMIT 1""").param(version));
     }
 
+    /** A complete version, whether it is in use or not. */
+    Optional<Load> find(long version) {
+        return first(jdbc.sql("""
+                SELECT profile_version, user_count, payee_count FROM profile_loads
+                WHERE status IN ('ACTIVE', 'READY', 'RETIRED') AND profile_version = ?""").param(version));
+    }
+
     private static Optional<Load> first(JdbcClient.StatementSpec query) {
         return query.query((row, n) -> new Load(row.getLong(1), row.getInt(2), row.getInt(3)))
                 .optional();
