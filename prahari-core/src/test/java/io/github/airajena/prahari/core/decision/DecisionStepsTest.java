@@ -328,6 +328,14 @@ class DecisionStepsTest {
     }
 
     @Test
+    void waitingForShardsEndsBeforeTheTimeLimitBecauseThreadsWakeLate() {
+        RuleSetConfig config = new RuleSetConfig(Duration.ofSeconds(100), 200_000);
+        DecisionEngine engine = engine(rules(1, config, live("COUNTED", "count(user, 1h) > 99", BLOCK)), clock);
+        long left = engine.begin(payment("r1", "U1", "P1", 100)).deadlineNanos() - System.nanoTime();
+        assertThat(Duration.ofNanos(left)).isBetween(Duration.ofSeconds(80), Duration.ofSeconds(90));
+    }
+
+    @Test
     void fingerprintIsPinnedAndDependsOnEveryDetail() {
         DecisionRequest base =
                 new DecisionRequest("r1", Checkpoint.PAYMENT, "U1", "D1", "P1", 100, "5411", false, false);

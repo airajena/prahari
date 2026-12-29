@@ -59,7 +59,7 @@ One framework that's great for one of these is usually wrong for the other. We a
 
 - **"Why gRPC instead of REST?"** Service-to-service, high volume, tight latency. Binary protobuf is cheaper to parse than JSON, the schema is enforced, and gRPC has deadlines built in, which match my time limit. Analysts get REST because that's what's easy for humans.
 - **"Why not Spring for everything?"** Spring is great for the admin side. On the decision path, I wanted to know exactly what runs per request and keep allocation low. So Spring wires the app together but isn't in the per-decision code.
-- **"How would a caller handle Prahari being slow?"** It sets a gRPC deadline. Prahari also enforces its own time limit and returns a fallback, so it never answers later than the limit plus 1 ms (NFR-3).
+- **"How would a caller handle Prahari being slow?"** It sets a gRPC deadline. Prahari also enforces its own time limit and returns a fallback, so at most 1 in 10,000 answers comes later than the limit plus 1 ms (NFR-3).
 
 ## Related
 

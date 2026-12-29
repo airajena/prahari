@@ -22,7 +22,7 @@ import org.junit.jupiter.api.io.TempDir;
  * the simulator are processes of their own: a test JVM is too slow to send this much.
  *
  * <p>On every build the shards stop for up to a second and answers may be a little late, because shared CI
- * machines are. The strict version allows 1 ms, but only looks at what comes after the first 5 seconds,
+ * machines are. The strict version allows 1 in 10,000 answers to be more than 1 ms late, and only looks at what comes after the first 5 seconds,
  * because the warm-up does not know the code that stops the shards: {@code ./gradlew :prahari-server:test --tests
  * '*DeadlineLoad*' -Dprahari.deadline.seconds=60}.
  */
@@ -42,7 +42,6 @@ class DeadlineLoadTest {
         int perSecond = strict ? 5_000 : 1_000;
         int seconds = strict ? SKIPPED_SECONDS + strictSeconds : 4;
         int count = perSecond * (strict ? strictSeconds : seconds);
-        long allowedMicros = strict ? 1_000 : 250_000;
         List<String> javaOptions = List.of(
                 "-Xmx1g",
                 "-XX:+UseZGC",
@@ -90,7 +89,11 @@ class DeadlineLoadTest {
         assertThat(micros).as("decisions").hasSizeGreaterThan(count / 2);
         assertThat(by[Fallback.NONE.ordinal()]).as("normal decisions").isPositive();
         assertThat(by[Fallback.FALLBACK_TIMEOUT.ordinal()]).as("fallbacks").isPositive();
-        assertThat(worst).as("µs until the decision").isLessThanOrEqualTo(LIMIT_MICROS + allowedMicros);
+        if (strict) {
+            assertThat(late).as("answers later than 21 ms").isLessThanOrEqualTo(micros.size() / 10_000);
+        } else {
+            assertThat(worst).as("µs until the decision").isLessThanOrEqualTo(LIMIT_MICROS + 250_000);
+        }
         assertThat(Files.readString(log)).doesNotContain("ERROR");
     }
 

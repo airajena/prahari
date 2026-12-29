@@ -290,7 +290,11 @@ public final class PendingDecision {
         }
     }
 
+    /**
+     * When to stop waiting for shards: after 90% of the time limit. A waiting thread often wakes a millisecond or
+     * two late (09 §7.3), and the caller must have the fallback by the time limit.
+     */
     long deadlineNanos() {
-        return startNanos + active.ruleSet().config().timeLimit().toNanos();
+        return startNanos + active.ruleSet().config().timeLimit().toNanos() / 10 * 9;
     }
 }

@@ -97,7 +97,7 @@ class DecisionEngineThreadedTest {
             assertThat(d.fallback()).isEqualTo(Fallback.FALLBACK_TIMEOUT);
             assertThat(d.action()).isEqualTo(DecisionAction.REVIEW);
             // The strict limit + 1 ms check is a benchmark; shared CI machines are too noisy for it.
-            assertThat(tookMillis).isBetween(19L, 500L);
+            assertThat(tookMillis).isBetween(17L, 500L);
 
             assertThat(engine.decide(payment("r2", userOnShard(1, 0), "P1", 100))
                             .fallback())

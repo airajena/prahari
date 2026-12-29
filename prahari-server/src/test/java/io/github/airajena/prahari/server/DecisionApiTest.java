@@ -348,8 +348,8 @@ class DecisionApiTest {
             assertThat(answer.getFallbackReason()).isEqualTo(FallbackReason.FALLBACK_REASON_TIMEOUT);
             assertThat(answer.getReasonCodesList()).containsExactly("FALLBACK_TIMEOUT");
             assertThat(answer.getServerLatencyMicros())
-                    .as("the time limit is 200 ms")
-                    .isGreaterThanOrEqualTo(200_000);
+                    .as("90% of the time limit of 200 ms")
+                    .isGreaterThanOrEqualTo(180_000);
         }
         DecideResponse again = prahari.decide(payment("g2", "g", 2_001).build());
         assertThat(again.getFallback()).isTrue();

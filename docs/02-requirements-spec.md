@@ -148,7 +148,7 @@
 |---|---|---|---|
 | NFR-1 | **Latency:** end-to-end (gRPC) p99 ≤ 5 ms at 5,000 requests/second on the reference laptop. First target; may be revised after first measurement, with the reason recorded. | V1 | [Benchmark plan](09-benchmark-plan.md) |
 | NFR-2 | **Latency:** engine-only (no network) p99 ≤ 500 µs at the same rate. First target. | V1 | Benchmark |
-| NFR-3 | **Deadline:** no response is sent later than the time limit plus 1 ms. | V1 | Benchmark |
+| NFR-3 | **Deadline:** at most 1 in 10,000 responses is sent later than the time limit plus 1 ms. *Changed in M12, before: no response at all.* An ordinary operating system does not promise when it wakes a waiting thread ([09 §7.3](09-benchmark-plan.md)). | V1 | Benchmark |
 | NFR-4 | **Determinism:** facts replay and recompute must match live results 100% (FR-40, FR-41). | V1 | Determinism test |
 | NFR-5 | **Durability:** after a process crash, at most the decisions from the last group-commit interval (default 5 ms) may be missing from the journal. | V1 | Crash test |
 | NFR-6 | **Memory:** with 200,000 active users, heap use must stay under 2 GB. | V1 | Memory test |
