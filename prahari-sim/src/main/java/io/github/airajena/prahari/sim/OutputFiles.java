@@ -1,5 +1,8 @@
 package io.github.airajena.prahari.sim;
 
+import io.github.airajena.prahari.core.profile.PayeeProfile;
+import io.github.airajena.prahari.core.profile.ProfileSet;
+import io.github.airajena.prahari.core.profile.UserProfile;
 import io.github.airajena.prahari.sim.traffic.Label;
 import io.github.airajena.prahari.sim.traffic.Population;
 import java.io.BufferedWriter;
@@ -9,6 +12,10 @@ import java.io.Writer;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.stream.Stream;
 
 /** The CSV files of the simulator. Lines end with {@code \n} everywhere, so equal runs give equal bytes. */
 final class OutputFiles {
@@ -58,6 +65,33 @@ final class OutputFiles {
                     payees, id + "," + p.accountAgeDays() + "," + p.distinctPayers30d() + "," + p.merchant() + "\n"));
         } catch (UncheckedIOException e) {
             throw e.getCause();
+        }
+    }
+
+    /** Reads what {@link #writeProfiles} wrote. */
+    static ProfileSet readProfiles(Path dir, long version) throws IOException {
+        Map<String, UserProfile> users = new HashMap<>();
+        for (String[] row : rows(dir.resolve("users.csv"))) {
+            users.put(
+                    row[0],
+                    new UserProfile(
+                            Long.parseLong(row[1]),
+                            Long.parseLong(row[2]),
+                            Long.parseLong(row[3]),
+                            Long.parseLong(row[4])));
+        }
+        Map<String, PayeeProfile> payees = new HashMap<>();
+        for (String[] row : rows(dir.resolve("payees.csv"))) {
+            payees.put(
+                    row[0],
+                    new PayeeProfile(Long.parseLong(row[1]), Long.parseLong(row[2]), Boolean.parseBoolean(row[3])));
+        }
+        return new ProfileSet(version, users, payees);
+    }
+
+    private static List<String[]> rows(Path file) throws IOException {
+        try (Stream<String> lines = Files.lines(file)) {
+            return lines.skip(1).map(line -> line.split(",")).toList();
         }
     }
 

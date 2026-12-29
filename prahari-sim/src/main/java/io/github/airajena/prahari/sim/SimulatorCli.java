@@ -37,6 +37,10 @@ public final class SimulatorCli {
               --start <time>                 fast-forward only, for example 2027-03-31T10:00:00Z
               --out <folder>                 default runs/<run ID>
               --labels-dir <folder>          default data/sim
+            prahari-sim backtest --run <folder> --labels <file> [options]
+                                             print what rules catch in a finished run without --target
+              --rules <file>                 one per line: <ID> <checkpoint> <action> <condition>.
+                                             default: the example rules
             prahari-sim rules --admin <http://...>
                                              create and publish the example rules; needs PRAHARI_API_KEY
             prahari-sim profiles --seed <number> --out <folder> [options]
@@ -66,6 +70,16 @@ public final class SimulatorCli {
         Map<String, String> options = options(args);
         switch (command) {
             case "run" -> parseRun(options).execute(System.out);
+            case "backtest" -> {
+                Path run = Path.of(required(options, "run"));
+                Path labels = Path.of(required(options, "labels"));
+                String rules = options.remove("rules");
+                refuseLeftovers(options);
+                System.out.print(RunBacktest.report(
+                        run,
+                        labels,
+                        rules == null ? StandardRules.DEFINITIONS : RunBacktest.readRules(Path.of(rules))));
+            }
             case "rules" -> {
                 String admin = required(options, "admin");
                 refuseLeftovers(options);

@@ -8,6 +8,8 @@ import io.github.airajena.prahari.core.journal.JournalReader;
 import io.github.airajena.prahari.core.journal.JournaledDecision;
 import io.github.airajena.prahari.core.replay.ReplayCheck;
 import io.github.airajena.prahari.core.replay.RuleSetHistory;
+import io.github.airajena.prahari.core.rule.RuleDefinition;
+import io.github.airajena.prahari.core.rule.RuleMode;
 import io.github.airajena.prahari.sim.SimulatorRun.Mode;
 import io.github.airajena.prahari.sim.SimulatorRun.Result;
 import io.github.airajena.prahari.sim.traffic.Scenario;
@@ -130,6 +132,45 @@ class SimulatorRunTest {
             } else if (scenario == Scenario.HONEST) {
                 assertThat(stopped).isLessThan(0.001);
             }
+        }
+    }
+
+    /** Two ways to count the same thing: from the answers of the run, and from its journal afterwards. */
+    @Test
+    void aBacktestOfTheLiveRulesFindsExactlyWhatWasStoppedInTheRun() throws Exception {
+        List<RuleDefinition> live = StandardRules.DEFINITIONS.stream()
+                .filter(rule -> rule.mode() == RuleMode.LIVE)
+                .toList();
+        String report = RunBacktest.report(day.out(), day.labels(), live);
+        assertThat(report).contains("Replay mode: FACTS", "| `MULE_MANY_PAYERS` |", "**on simulated traffic**");
+        for (Scenario scenario : Scenario.values()) {
+            long all = day.outcomes().count(scenario);
+            long stopped = all - day.outcomes().count(scenario, DecisionAction.ALLOW);
+            if (all > 0) {
+                assertThat(report)
+                        .contains("| %s%s | %,d | %,d ("
+                                .formatted(scenario, scenario.isFraud() ? "" : " (honest)", all, stopped));
+            }
+        }
+    }
+
+    @Test
+    void aBacktestTakesRulesFromAFile() throws Exception {
+        Path rules = temp.resolve("rules.txt");
+        Files.writeString(rules, """
+                # a comment
+
+                MULE_15 PAYMENT REVIEW distinct_payers(payee, 1h) >= 15 && !profile.payee.is_merchant
+                PHONES  PAYMENT BLOCK  count(device, 24h) >= 50 && profile.user.exists
+                """);
+        assertThat(RunBacktest.report(day.out(), day.labels(), RunBacktest.readRules(rules)))
+                .contains("Replay mode: RECOMPUTE", "| `MULE_15` |")
+                .contains("- `PHONES` used counters that were recomputed (not live): `count(device, 24h)`.");
+
+        for (String bad :
+                List.of("ONLY_AN_ID", "ID LOGIN REVIEW device.is_new", "ID PAYMENT REVIEW txn.amount >", "")) {
+            Files.writeString(rules, bad);
+            assertThatThrownBy(() -> RunBacktest.readRules(rules)).isInstanceOf(IllegalArgumentException.class);
         }
     }
 

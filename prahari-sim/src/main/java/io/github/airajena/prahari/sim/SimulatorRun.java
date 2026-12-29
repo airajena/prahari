@@ -64,8 +64,8 @@ record SimulatorRun(
     private static final DateTimeFormatter FILE_TIME =
             DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH-mm-ss'Z'").withZone(ZoneOffset.UTC);
 
-    private static final long PROFILE_VERSION = 1;
-    private static final long RULE_SET_VERSION = 1;
+    static final long PROFILE_VERSION = 1;
+    static final long RULE_SET_VERSION = 1;
 
     /**
      * When a fast-forward run begins unless told otherwise: early enough to end about now, on a full two
