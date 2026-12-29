@@ -43,6 +43,19 @@ day() {
   [ -d "$day" ] || "$java" -Xmx1300m -cp "$lib" io.github.airajena.prahari.bench.RecoveryBenchmark 0 "$day"
 }
 
+# quiet <command>: waits until no other program is busy, and repeats a run that another program disturbed.
+quiet() {
+  local code
+  while true; do
+    [ ! -f "$out/runs.csv" ] || cp "$out/runs.csv" "$temp/runs-before.csv"
+    code=0
+    "$java" -Xmx48m -XX:+UseSerialGC -cp "$lib" io.github.airajena.prahari.bench.QuietRun "$@" || code=$?
+    [ "$code" = 75 ] || return "$code"
+    if [ -f "$temp/runs-before.csv" ]; then cp "$temp/runs-before.csv" "$out/runs.csv"; else rm -f "$out/runs.csv"; fi
+    echo "disturbed by other programs, once more"
+  done
+}
+
 # one <run> <config> <rate> [load benchmark options, then -- and JVM flags]
 one() {
   local run=$1 config=$2 rate=$3 options=() jvm=()
@@ -51,7 +64,7 @@ one() {
   [ $# -gt 0 ] && shift
   jvm=("$@")
   [ ${#jvm[@]} -gt 0 ] || jvm=("${usual[@]}")
-  "$java" "${flags[@]}" "${jvm[@]}" -cp "$lib" io.github.airajena.prahari.bench.LoadBenchmark \
+  quiet "$java" "${flags[@]}" "${jvm[@]}" -cp "$lib" io.github.airajena.prahari.bench.LoadBenchmark \
     --out "$out" --experiment "$experiment" --config "$config" --run "$run" --rate "$rate" \
     --warm-up "$warm_up" --seconds "$measured" "${options[@]}" 2> "$temp/errors.txt" \
     || { cat "$temp/errors.txt" >&2; echo "run $run of $config at $rate/s failed" >&2; exit 1; }
@@ -61,7 +74,8 @@ engine() { one "$1" "$2" "$3" --level engine --recover-from "$day" "${@:4}"; }
 counters() { one "$1" "$2" "$3" --level counters "${@:4}"; }
 
 # Redis and the JVM that asks it, both in Linux containers that share one network. On Windows and macOS a JVM outside
-# would reach Redis only through Docker's proxy, which costs more time than Redis itself.
+# would reach Redis only through Docker's proxy, which costs more time than Redis itself. The heap is small because
+# Docker's virtual machine is: with 500 MB of 1.5 GB it ran out of memory and Redis stood still for up to a second.
 start_redis() {
   docker run -d --rm --name prahari-bench-redis redis:8 --save "" > /dev/null
   stop+=("docker stop prahari-bench-redis")
@@ -70,9 +84,9 @@ start_redis() {
 }
 # in_linux <run> <config> <rate> [load benchmark options]
 in_linux() {
-  MSYS_NO_PATHCONV=1 docker run --rm --network container:prahari-bench-redis \
+  MSYS_NO_PATHCONV=1 quiet docker run --rm --cap-add SYS_NICE --network container:prahari-bench-redis \
     -v "$(host_path prahari-bench/build/install/prahari-bench/lib):/lib-bench:ro" -v "$(host_path "$out"):/out" \
-    eclipse-temurin:25-jdk java -Xms600m -Xmx600m -XX:+AlwaysPreTouch "${usual[@]}" -cp "/lib-bench/*" \
+    eclipse-temurin:25-jdk java -Xms256m -Xmx256m -XX:+AlwaysPreTouch -XX:ThreadPriorityPolicy=1 "${usual[@]}" -cp "/lib-bench/*" \
     io.github.airajena.prahari.bench.LoadBenchmark --out /out --experiment "$experiment" --config "$2" --run "$1" \
     --rate "$3" --warm-up "$warm_up" --seconds "$measured" --level counters "${@:4}" 2> "$temp/errors.txt" \
     || { tail -20 "$temp/errors.txt" >&2; echo "run $1 of $2 at $3/s failed" >&2; exit 1; }
@@ -83,34 +97,49 @@ host_path() {
   if command -v cygpath > /dev/null; then cygpath -m "$path"; else echo "$path"; fi
 }
 
-# The real server in its own process, with its own Postgres and an empty data folder.
-start_server() {
+# What a server needs: its jar, an API key and a Postgres with the example rules.
+prepare_server() {
   ./gradlew --no-daemon -q :prahari-server:bootJar :prahari-sim:installDist
-  local jar key_text
+  local key_text
   jar=$(ls prahari-server/build/libs/*.jar | grep -v plain)
   PRAHARI_DB_PASSWORD=$(head -c 18 /dev/urandom | base64 | tr -d '/+=')
   export PRAHARI_DB_PASSWORD PRAHARI_DB_USER=prahari PRAHARI_DB_URL=jdbc:postgresql://127.0.0.1:15432/prahari
   POSTGRES_PASSWORD=$PRAHARI_DB_PASSWORD docker run -d --rm --name prahari-bench-postgres \
     -e POSTGRES_USER=prahari -e POSTGRES_DB=prahari -e POSTGRES_PASSWORD -p 127.0.0.1:15432:5432 postgres:17 > /dev/null
-  stop+=("docker stop prahari-bench-postgres")
+  stop=(stop_server "docker stop prahari-bench-postgres" "${stop[@]}")
   key_text=$(./gradlew --no-daemon -q :prahari-server:generateApiKey --args=bench | tr -d '\r')
   PRAHARI_API_KEY=$(grep -o 'prh_[A-Za-z0-9_-]*' <<< "$key_text")
   PRAHARI_ADMIN_KEYS=$(grep -o 'bench:[0-9a-f]*' <<< "$key_text")
   export PRAHARI_API_KEY PRAHARI_ADMIN_KEYS PRAHARI_ADMIN_PORT=18080 PRAHARI_DECISION_PORT=19090
-  export PRAHARI_DATA_DIR=$temp/data PRAHARI_LOG_DIR=$temp/logs PRAHARI_LABELS_DIR=$temp/labels
+  export PRAHARI_LOG_DIR=$temp/logs PRAHARI_LABELS_DIR=$temp/labels
   mkdir -p "$PRAHARI_LABELS_DIR"
-  "$java" "${flags[@]}" "${usual[@]}" -jar "$jar" > "$temp/server.txt" 2>&1 &
+  start_server
+  prahari-sim/build/install/prahari-sim/bin/prahari-sim rules --admin http://127.0.0.1:18080
+}
+
+# In its own process and with an empty data folder, so that no run finds anything of the one before.
+start_server() {
+  export PRAHARI_DATA_DIR
+  PRAHARI_DATA_DIR=$(mktemp -d "$temp/data-XXXXXX")
+  "$java" -Xms900m -Xmx900m -XX:+AlwaysPreTouch "${usual[@]}" -jar "$jar" > "$temp/server.txt" 2>&1 &
   server=$!
-  stop=("kill $server; wait $server" "${stop[@]}")
   for _ in $(seq 120); do
-    curl -fs http://127.0.0.1:18080/api/v1/health > /dev/null 2>&1 && break
-    kill -0 "$server" 2> /dev/null || { tail -20 "$temp/server.txt" >&2; exit 1; }
+    curl -fs http://127.0.0.1:18080/api/v1/health > /dev/null 2>&1 && return
+    kill -0 "$server" 2> /dev/null || break
     sleep 0.5
   done
-  java_opts="" prahari-sim/build/install/prahari-sim/bin/prahari-sim rules --admin http://127.0.0.1:18080
+  tail -20 "$temp/server.txt" >&2
+  exit 1
+}
+stop_server() {
+  [ -n "${server:-}" ] || return 0
+  kill "$server" 2> /dev/null || true
+  wait "$server" 2> /dev/null || true
+  rm -rf "$PRAHARI_DATA_DIR"
+  server=
 }
 grpc() {
-  one "$1" "$2" "$3" --level grpc --target 127.0.0.1:19090 "${@:4}" -- "${usual[@]}" -Xms600m -Xmx600m
+  one "$1" "$2" "$3" --level grpc --target 127.0.0.1:19090 "${@:4}" -- "${usual[@]}" -Xms500m -Xmx500m
 }
 
 case "$experiment" in
@@ -121,17 +150,24 @@ case "$experiment" in
     done
     ;;
   grpc)
-    start_server
+    prepare_server
     for run in $(seq "${RUNS:-5}"); do
-      for rate in ${RATES:-1000 5000 10000 15000 20000}; do grpc "$run" "whole server" "$rate"; done
+      for rate in ${RATES:-1000 5000 10000 15000 20000}; do
+        stop_server
+        start_server
+        grpc "$run" "whole server" "$rate"
+      done
     done
     ;;
   redis)
     start_redis
-    for run in $(seq "${RUNS:-5}"); do
-      for rate in ${RATES:-1000 5000 10000 20000}; do
+    for run in $(seq "${RUNS:-3}"); do
+      for rate in ${RATES:-1000 2500 5000}; do
         in_linux "$run" "Prahari" "$rate" --store shards
         in_linux "$run" "Redis" "$rate" --store redis --redis redis://127.0.0.1:6379
+      done
+      for threads in 1 8 32; do
+        in_linux "$run" "Redis, $threads threads" 0 --store redis --redis redis://127.0.0.1:6379 --threads "$threads"
       done
     done
     ;;
@@ -205,12 +241,15 @@ case "$experiment" in
     ;;
   recovery)
     for run in $(seq "${RUNS:-5}"); do
-      "$java" -Xmx3g "${usual[@]}" -cp "$lib" io.github.airajena.prahari.bench.RecoveryBenchmark 58 "$temp/five-million" \
+      quiet "$java" -Xmx3g "${usual[@]}" -cp "$lib" io.github.airajena.prahari.bench.RecoveryBenchmark 58 \
+        "$temp/five-million" > "$temp/recovery.txt"
+      # only what came after the last disturbed try
+      awk '/once more$/ { kept = ""; next } { kept = kept $0 "\n" } END { printf "%s", kept }' "$temp/recovery.txt" \
         | tee -a "$out/recovery.txt"
     done
     ;;
   backtest)
-    start_server
+    prepare_server
     now=$(date -u +%FT%TZ)
     WARM_UP=0 grpc 0 "history" 5000 # something to go through
     for run in $(seq "${RUNS:-3}"); do

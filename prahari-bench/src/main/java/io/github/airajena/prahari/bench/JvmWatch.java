@@ -79,6 +79,7 @@ final class JvmWatch implements AutoCloseable {
         startShards = shardBytes();
         startAllocated = threads.getTotalThreadAllocatedBytes();
         startCpu = system.getProcessCpuTime();
+        system.getCpuLoad(); // the next call tells the load since this one
         startNanos = System.nanoTime();
         from = Instant.now();
     }
@@ -102,9 +103,12 @@ final class JvmWatch implements AutoCloseable {
             byShards += shard.getValue() - startShards.getOrDefault(shard.getKey(), 0L);
         }
         to = Instant.now();
+        double machine = system.getCpuLoad() * system.getAvailableProcessors();
         events.stop(); // delivers what is still waiting
         Map<String, String> notes = new TreeMap<>();
         notes.put("cores", String.format(Locale.ROOT, "%.2f", cores));
+        // Everything on this computer. Much more than this benchmark needs means that something else was running.
+        notes.put("machineCores", String.format(Locale.ROOT, "%.2f", machine));
         notes.put("bytesPerRequest", Long.toString(allocated / Math.max(1, requests)));
         notes.put("shardBytes", Long.toString(byShards));
         notes.put("gcPauses", Long.toString(pauses.sum()));

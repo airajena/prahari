@@ -12,6 +12,7 @@ import org.HdrHistogram.Histogram;
 final class GrpcTarget implements Target {
 
     private final PrahariClient prahari;
+    private final JvmWatch jvm = new JvmWatch(false);
     private Histogram before = new Histogram(3);
 
     GrpcTarget(Options options) throws IOException, InterruptedException {
@@ -28,6 +29,7 @@ final class GrpcTarget implements Target {
     @Override
     public void startMeasuring() {
         before = prahari.serverLatency().copy();
+        jvm.startMeasuring();
     }
 
     @Override
@@ -38,12 +40,14 @@ final class GrpcTarget implements Target {
     }
 
     @Override
-    public Map<String, String> notes() {
-        return Map.of();
+    public Map<String, String> notes() throws InterruptedException {
+        // Of this client. The server has its own metrics.
+        return Map.of("machineCores", jvm.notes(1).get("machineCores"));
     }
 
     @Override
     public void close() {
         prahari.close();
+        jvm.close();
     }
 }
