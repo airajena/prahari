@@ -188,7 +188,7 @@ Every admin action that changes something writes one audit event. Read-only call
 
 **Where it goes:**
 
-1. A structured JSON log line on the dedicated `prahari.audit` logger ([11 Observability §4](11-observability.md)).
+1. A JSON log line on the dedicated `prahari.audit` logger, on the console and in `logs/prahari.log` ([11 Observability §4](11-observability.md)). The line also has the `traceId` of the request. The file is deleted after 14 days, so a real deployment has to collect it.
 2. Rule versions and rule-set rows in Postgres also store the actor name (`created_by`, `published_by`), so "who published rule set 42?" can be answered from the database too ([06 Data and storage](06-data-and-storage.md)).
 
 ---

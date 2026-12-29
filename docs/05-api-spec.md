@@ -1004,7 +1004,7 @@ Response `200 OK` when `status` is `UP` or `DEGRADED`; `503` when `STARTING` or 
 | `DEGRADED` | Decisions are still served, but something needs attention: the journal writer is more than 1 second behind, or Postgres is unreachable (so admin changes fail). |
 | `DOWN` | Decisions can't be served: a shard or the journal thread has died. |
 
-`recovery.progressPercent` grows with each hourly journal file. `postgres` is checked in the background every 2 seconds, so this open endpoint never waits for the database and can't be used to flood it. `decisionPort` is `OPEN` or `CLOSED`.
+`recovery.progressPercent` grows with each hourly journal file. `recovery.tookMs` is the time for reading the journal only; the metric `prahari_recovery_duration_seconds` has every phase and the total. `postgres` is checked in the background every 2 seconds, so this open endpoint never waits for the database and can't be used to flood it. `decisionPort` is `OPEN` or `CLOSED`.
 
 Prometheus metrics are at `/actuator/prometheus` on the same port (design doc §15). They are described in [11 Observability](11-observability.md).
 

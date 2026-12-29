@@ -72,7 +72,7 @@ On top of each milestone's own list:
 | M8 | Postgres and admin API | V1 | L | ☑ |
 | M9 | gRPC decision server and end-to-end | V1 | M | ☑ |
 | M10 | Back-testing and detection report | V1 | M | ☑ |
-| M11 | Observability | V1 | M | ☐ |
+| M11 | Observability | V1 | M | ☑ |
 | M12 | Benchmarks, results and README | V1 | L | ☐ |
 | — | **V1 complete** (tag `v1.0`) | | | ☐ |
 | M13 | Gradual rollout and segments | V2 | S | ☐ |
@@ -546,19 +546,26 @@ flowchart TD
 **Read first:** [11 Observability](11-observability.md).
 
 **Tasks:**
-- [ ] Bind the core's stats interface to Micrometer in `prahari-server`.
-- [ ] All V1 metrics from the [catalog](11-observability.md), with the chosen histogram buckets.
-- [ ] Structured JSON logging; `prahari.audit` logger; rate-limited fallback summary.
-- [ ] Prometheus config in `deploy/` scraping `/actuator/prometheus` every 5 seconds.
-- [ ] Basic "Overview" and "Shards & Journal" dashboards as JSON in `deploy/grafana/dashboards/`, auto-provisioned.
+- [x] Bind the core's stats to Prometheus in `prahari-server`: the core counts in plain numbers, and the server reads them when Prometheus asks.
+- [x] All V1 metrics from the [catalog](11-observability.md), with the chosen histogram buckets.
+- [x] Structured JSON logging; `prahari.audit` logger; rate-limited fallback summary.
+- [x] Prometheus config in `deploy/` scraping `/actuator/prometheus` every 5 seconds.
+- [x] Basic "Overview" and "Shards & Journal" dashboards as JSON in `deploy/grafana/dashboards/`, auto-provisioned.
 
 **Done when:**
-- [ ] Latency histograms, decisions by action, shadow matches, fallbacks, queue depths and journal lag are visible in Prometheus (NFR-10): a test that scrapes the endpoint and checks every catalog name exists, plus a manual check in Grafana.
-- [ ] Allocation test still passes with metrics on (NFR-7).
-- [ ] Series count stays bounded after traffic from 10,000 different users (no high-cardinality labels): test.
-- [ ] No per-decision log lines under load: test or manual check of log volume.
+- [x] Latency histograms, decisions by action, shadow matches, fallbacks, queue depths and journal lag are visible in Prometheus (NFR-10): a test that scrapes the endpoint and checks every catalog name exists, plus a manual check in Grafana.
+- [x] Allocation test still passes with metrics on (NFR-7).
+- [x] Series count stays bounded after traffic from 10,000 different users (no high-cardinality labels): test.
+- [x] No per-decision log lines under load: test or manual check of log volume.
 
 **Demo:** Grafana under simulator load; publish a rule set and point at the annotation line.
+
+**Found on the way:**
+- **A document that is never checked goes wrong.** Fifteen metrics that other documents rely on were missing in the catalog. Now a test reads the catalog and compares it with the running server, in both directions.
+- **A percentile can lie because of its buckets.** The p99 of the commit delay showed 10 ms where 8 were true ([09](09-benchmark-plan.md) §7.3).
+- **A count that starts at 1 is invisible.** `rate()` sees no increase when a series appears, so the first fallback would not show. Every known label value now starts at 0, for each rule as soon as it is published.
+- **Totals must survive a rule change.** When a publish removed the last counter of a table, its totals disappeared with it, which looks like a restart.
+- **A test must also end when it fails.** Two planted bugs did not make a test fail but hang, because it released a blocked shard only at its very end.
 
 **Size:** M
 

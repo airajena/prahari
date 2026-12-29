@@ -70,6 +70,10 @@ curl -H "X-Api-Key: $PRAHARI_API_KEY" -H "Content-Type: application/json" http:/
 curl -H "X-Api-Key: $PRAHARI_API_KEY" http://localhost:8080/api/v1/backtests/<job id>/report
 ```
 
+Watch it in Grafana at http://localhost:3000 (user `admin`, password from `.env`): decisions, latency, fallbacks and rules in one dashboard, shards and journal in the other. A vertical line marks every new rule set. All metrics and the log format: [docs/11-observability.md](docs/11-observability.md).
+
+![The overview dashboard with 1,000 simulated requests per second on a laptop. The dashed vertical line is a new rule set.](docs/images/grafana-overview.png)
+
 Kill the server during the run and start it again: it rebuilds its counters from the journal, and the answers come back.
 
 One decision by hand, with [grpcurl](https://github.com/fullstorydev/grpcurl):
@@ -92,7 +96,7 @@ Both APIs: [docs/05-api-spec.md](docs/05-api-spec.md).
 | `prahari-bench/` | JMH micro-benchmarks and the load harness |
 | `proto/` | gRPC contract |
 | `prahari-proto/` | Java code generated from the contract |
-| `deploy/` | Docker Compose and Prometheus config |
+| `deploy/` | Docker Compose, Prometheus config and Grafana dashboards |
 | `docs/` | Design documents and ADRs |
 
 ## Documents
