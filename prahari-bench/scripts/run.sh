@@ -17,7 +17,7 @@ warm_up=${WARM_UP:-8}
 measured=${SECONDS_MEASURED:-12}
 java=$JAVA_HOME/bin/java
 lib="prahari-bench/build/install/prahari-bench/lib/*"
-g1=(-XX:+UseG1GC -XX:MaxGCPauseMillis=5)
+usual=(-XX:+UseZGC) # like the server, see Experiment 4
 flags=(-Xms1300m -Xmx1300m -XX:+AlwaysPreTouch)
 
 temp=$(mktemp -d)
@@ -35,7 +35,7 @@ if [ -e "$out" ]; then
 fi
 ./gradlew --no-daemon -q :prahari-bench:installDist
 mkdir -p "$out/raw"
-bash prahari-bench/scripts/capture-env.sh "$java" "${flags[*]} ${g1[*]} (unless the configuration says otherwise)" > "$out/env.txt"
+bash prahari-bench/scripts/capture-env.sh "$java" "${flags[*]} ${usual[*]} (unless the configuration says otherwise)" > "$out/env.txt"
 
 # One day of history, so that runs start with the counters of 200,000 users instead of empty ones.
 day() {
@@ -50,7 +50,7 @@ one() {
   while [ $# -gt 0 ] && [ "$1" != "--" ]; do options+=("$1"); shift; done
   [ $# -gt 0 ] && shift
   jvm=("$@")
-  [ ${#jvm[@]} -gt 0 ] || jvm=("${g1[@]}")
+  [ ${#jvm[@]} -gt 0 ] || jvm=("${usual[@]}")
   "$java" "${flags[@]}" "${jvm[@]}" -cp "$lib" io.github.airajena.prahari.bench.LoadBenchmark \
     --out "$out" --experiment "$experiment" --config "$config" --run "$run" --rate "$rate" \
     --warm-up "$warm_up" --seconds "$measured" "${options[@]}" 2> "$temp/errors.txt" \
@@ -82,7 +82,7 @@ start_server() {
   export PRAHARI_API_KEY PRAHARI_ADMIN_KEYS PRAHARI_ADMIN_PORT=18080 PRAHARI_DECISION_PORT=19090
   export PRAHARI_DATA_DIR=$temp/data PRAHARI_LOG_DIR=$temp/logs PRAHARI_LABELS_DIR=$temp/labels
   mkdir -p "$PRAHARI_LABELS_DIR"
-  "$java" "${flags[@]}" "${g1[@]}" -jar "$jar" > "$temp/server.txt" 2>&1 &
+  "$java" "${flags[@]}" "${usual[@]}" -jar "$jar" > "$temp/server.txt" 2>&1 &
   server=$!
   stop=("kill $server; wait $server" "${stop[@]}")
   for _ in $(seq 120); do
@@ -93,7 +93,7 @@ start_server() {
   java_opts="" prahari-sim/build/install/prahari-sim/bin/prahari-sim rules --admin http://127.0.0.1:18080
 }
 grpc() {
-  one "$1" "$2" "$3" --level grpc --target 127.0.0.1:19090 "${@:4}" -- "${g1[@]}" -Xms600m -Xmx600m
+  one "$1" "$2" "$3" --level grpc --target 127.0.0.1:19090 "${@:4}" -- "${usual[@]}" -Xms600m -Xmx600m
 }
 
 case "$experiment" in
@@ -143,7 +143,7 @@ case "$experiment" in
     for run in $(seq "${RUNS:-5}"); do
       for rate in ${RATES:-5000 20000}; do
         engine "$run" "G1" "$rate" -- -XX:+UseG1GC
-        engine "$run" "G1 with a 5 ms goal" "$rate" -- "${g1[@]}"
+        engine "$run" "G1 with a 5 ms goal" "$rate" -- -XX:+UseG1GC -XX:MaxGCPauseMillis=5
         engine "$run" "ZGC" "$rate" -- -XX:+UseZGC
       done
     done
@@ -188,7 +188,7 @@ case "$experiment" in
     ;;
   recovery)
     for run in $(seq "${RUNS:-5}"); do
-      "$java" -Xmx3g "${g1[@]}" -cp "$lib" io.github.airajena.prahari.bench.RecoveryBenchmark 58 "$temp/five-million" \
+      "$java" -Xmx3g "${usual[@]}" -cp "$lib" io.github.airajena.prahari.bench.RecoveryBenchmark 58 "$temp/five-million" \
         | tee -a "$out/recovery.txt"
     done
     ;;
