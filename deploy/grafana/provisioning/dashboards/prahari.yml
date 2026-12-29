@@ -1,0 +1,10 @@
+apiVersion: 1
+
+providers:
+  - name: prahari
+    type: file
+    # The files are the truth. To change a dashboard, edit it in Grafana, export it as JSON and save it in
+    # deploy/grafana/dashboards.
+    allowUiUpdates: false
+    options:
+      path: /var/lib/grafana/dashboards
