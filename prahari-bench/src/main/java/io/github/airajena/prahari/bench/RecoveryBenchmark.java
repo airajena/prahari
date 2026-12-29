@@ -35,6 +35,7 @@ import java.util.stream.Stream;
 public final class RecoveryBenchmark {
 
     private static final int USERS = 200_000;
+    private static final Duration DAY = Duration.ofHours(24);
 
     private RecoveryBenchmark() {}
 
@@ -56,6 +57,11 @@ public final class RecoveryBenchmark {
             DecisionEngine engine = recovery.engine(config, rules, profiles, FaultHooks.NONE);
             engine.start();
             double seconds = (System.nanoTime() - from) / 1e9;
+            long heap = heapInUse();
+            long keys = 0;
+            for (int i = 0; i < engine.shards().size(); i++) {
+                keys += engine.shards().shard(i).stats().keys();
+            }
             engine.close();
             Recovery.Report report = recovery.report();
             System.out.printf(
@@ -65,6 +71,7 @@ public final class RecoveryBenchmark {
                     report.decisions() / seconds,
                     report.answersRemembered(),
                     report.gaps().size());
+            System.out.printf("%,d counter keys, %,d MB of heap in use after a collection%n", keys, heap >> 20);
         } finally {
             if (!keep) {
                 try (Stream<Path> files = Files.list(dir)) {
@@ -77,6 +84,12 @@ public final class RecoveryBenchmark {
         }
     }
 
+    private static long heapInUse() {
+        System.gc();
+        Runtime runtime = Runtime.getRuntime();
+        return runtime.totalMemory() - runtime.freeMemory();
+    }
+
     private static boolean isEmpty(Path dir) throws IOException {
         try (Stream<Path> files = Files.list(dir)) {
             return files.findAny().isEmpty();
@@ -87,10 +100,10 @@ public final class RecoveryBenchmark {
             Path dir, EngineConfig config, RuleSet rules, ProfileSet profiles, Population population, int perSecond)
             throws IOException {
         long from = System.nanoTime();
-        Traffic traffic = new Traffic(population, TrafficConfig.of(7, perSecond, Duration.ofHours(24)));
+        Traffic traffic = new Traffic(population, TrafficConfig.of(7, perSecond, DAY));
         long decisions = 0;
         try (FastForwardSender sender =
-                new FastForwardSender(config, rules, profiles, Instant.parse("2026-12-01T00:00:00Z"), dir)) {
+                new FastForwardSender(config, rules, profiles, Instant.now().minus(DAY), dir)) {
             while (traffic.hasNext()) {
                 PlannedRequest next = traffic.next();
                 sender.send(next.offsetMicros(), next.request());

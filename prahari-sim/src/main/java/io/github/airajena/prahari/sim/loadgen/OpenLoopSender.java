@@ -4,9 +4,9 @@ import io.github.airajena.prahari.core.decision.DecisionRequest;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.LongAdder;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.Function;
-import org.HdrHistogram.ConcurrentHistogram;
 import org.HdrHistogram.Histogram;
 
 /**
@@ -25,14 +25,27 @@ public final class OpenLoopSender implements Sender {
 
     private final Function<DecisionRequest, Answer> engine;
     private final ExecutorService calls = Executors.newVirtualThreadPerTaskExecutor();
-    private final Histogram latency = new ConcurrentHistogram(3);
-    private final Histogram lag = new Histogram(3);
+    private final LatencyTimeline latency;
+    private final LatencyTimeline lag;
+    private final LongAdder fallbacks = new LongAdder();
+    private final LongAdder unanswered = new LongAdder();
+    private final LongAdder errors = new LongAdder();
     private long startNanos;
     private boolean started;
 
     /** @param engine answers one request; called on many threads at once */
     public OpenLoopSender(Function<DecisionRequest, Answer> engine) {
+        this(engine, new LatencyTimeline(), new LatencyTimeline());
+    }
+
+    /**
+     * @param latency gets the time of every answer, under the time its request was planned for
+     * @param lag gets how late every request was sent
+     */
+    public OpenLoopSender(Function<DecisionRequest, Answer> engine, LatencyTimeline latency, LatencyTimeline lag) {
         this.engine = engine;
+        this.latency = latency;
+        this.lag = lag;
     }
 
     @Override
@@ -41,7 +54,8 @@ public final class OpenLoopSender implements Sender {
             started = true;
             startNanos = System.nanoTime() - offsetMicros * 1_000;
         }
-        long planned = startNanos + offsetMicros * 1_000;
+        long offset = offsetMicros * 1_000;
+        long planned = startNanos + offset;
         long early;
         while ((early = planned - System.nanoTime()) > 0) {
             if (early > SPIN_NANOS) {
@@ -50,16 +64,32 @@ public final class OpenLoopSender implements Sender {
                 Thread.onSpinWait();
             }
         }
-        lag.recordValue(-early);
+        lag.record(offset, -early);
         return CompletableFuture.supplyAsync(
                 () -> {
+                    Answer answer = null;
                     try {
-                        return engine.apply(request);
+                        answer = engine.apply(request);
+                        return answer;
                     } finally {
-                        latency.recordValue(System.nanoTime() - planned);
+                        latency.record(offset, System.nanoTime() - planned);
+                        count(offset, answer);
                     }
                 },
                 calls);
+    }
+
+    private void count(long offset, Answer answer) {
+        if (latency.isWarmUp(offset)) {
+            return;
+        }
+        if (answer == null) {
+            errors.increment();
+        } else if (answer.source() == Answer.Source.FALLBACK) {
+            fallbacks.increment();
+        } else if (answer.source() == Answer.Source.CLIENT_FALLBACK) {
+            unanswered.increment();
+        }
     }
 
     @Override
@@ -67,13 +97,28 @@ public final class OpenLoopSender implements Sender {
         calls.close();
     }
 
-    /** Nanoseconds from planned time to answer. Complete after {@link #close}. */
+    /** Nanoseconds from planned time to answer, without the warm-up. Complete after {@link #close}. */
     public Histogram latency() {
-        return latency;
+        return latency.measured();
     }
 
-    /** Nanoseconds from planned time to when the request was really sent. */
+    /** Nanoseconds from planned time to when the request was really sent, without the warm-up. */
     public Histogram lag() {
-        return lag;
+        return lag.measured();
+    }
+
+    /** Answers that Prahari gave without its rules, after the warm-up. */
+    public long fallbacks() {
+        return fallbacks.sum();
+    }
+
+    /** Requests that Prahari did not answer, after the warm-up. */
+    public long unanswered() {
+        return unanswered.sum();
+    }
+
+    /** Requests that ended in an exception, after the warm-up. */
+    public long errors() {
+        return errors.sum();
     }
 }

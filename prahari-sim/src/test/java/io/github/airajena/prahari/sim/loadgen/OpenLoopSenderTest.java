@@ -5,7 +5,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 import io.github.airajena.prahari.core.Checkpoint;
 import io.github.airajena.prahari.core.decision.DecisionAction;
 import io.github.airajena.prahari.core.decision.DecisionRequest;
+import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Iterator;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
@@ -57,5 +59,24 @@ class OpenLoopSenderTest {
         assertThat(first).isCompletedExceptionally();
         assertThat(sender.latency().getTotalCount()).isEqualTo(2);
         assertThat(sender.lag().getTotalCount()).isEqualTo(2);
+    }
+
+    @Test
+    void countsAnswersWithoutRulesAfterTheWarmUp() {
+        Answer fallback = new Answer(DecisionAction.REVIEW, List.of(), Answer.Source.FALLBACK, 1, 1);
+        Answer none = new Answer(DecisionAction.REVIEW, List.of(), Answer.Source.CLIENT_FALLBACK, 0, 0);
+        LatencyTimeline latency = new LatencyTimeline(Duration.ofSeconds(2), Duration.ofSeconds(1));
+        LatencyTimeline lag = new LatencyTimeline(Duration.ofSeconds(2), Duration.ofSeconds(1));
+        Iterator<Answer> answers =
+                List.of(fallback, none, fallback, none, none, ANSWER).iterator();
+        OpenLoopSender sender = new OpenLoopSender(request -> answers.next(), latency, lag);
+        for (long offset : new long[] {900_000, 950_000, 1_000_000, 1_010_000, 1_020_000, 1_030_000}) {
+            sender.send(offset, REQUEST).join();
+        }
+        sender.close();
+        assertThat(sender.fallbacks()).isEqualTo(1);
+        assertThat(sender.unanswered()).isEqualTo(2);
+        assertThat(sender.errors()).isZero();
+        assertThat(sender.latency().getTotalCount()).isEqualTo(4);
     }
 }
