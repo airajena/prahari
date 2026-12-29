@@ -46,8 +46,10 @@ class DeadlineLoadTest {
         List<String> javaOptions = List.of(
                 "-Xmx1g",
                 "-XX:+UseZGC",
-                "-Dfaulty.slowInMillion=" + (strict ? 500 : 300),
-                "-Dfaulty.longestMillis=" + (strict ? 40 : 1_000));
+                // The short version has about 12,000 shard messages, so about 12 stops. With 3 or 4, some runs had
+                // none.
+                "-Dfaulty.slowInMillion=" + (strict ? 500 : 1_000),
+                "-Dfaulty.longestMillis=" + (strict ? 40 : 300));
         Path log = temp.resolve("server.log");
         Path data = temp.resolve("data");
         try (ServerProcess server = ServerProcess.start(
