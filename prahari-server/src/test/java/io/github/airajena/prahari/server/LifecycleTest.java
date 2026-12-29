@@ -216,9 +216,13 @@ class LifecycleTest {
         channel.shutdownNow();
     }
 
+    /**
+     * Whether someone listens there. If nobody does, the operating system may pick this very port for our
+     * end of the connection, and then the socket is connected to itself.
+     */
     static boolean isOpen(int port) {
         try (Socket socket = new Socket("127.0.0.1", port)) {
-            return socket.isConnected();
+            return socket.getLocalPort() != port;
         } catch (IOException e) {
             return false;
         }

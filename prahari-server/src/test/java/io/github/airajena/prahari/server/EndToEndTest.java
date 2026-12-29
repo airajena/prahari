@@ -77,18 +77,20 @@ class EndToEndTest {
         List<String> labels = Files.readAllLines(only("labels", "labels-"));
         Set<String> secrets = new HashSet<>(Set.of("FRAUD"));
         Set<String> sent = new HashSet<>();
-        int caught = 0;
+        Set<String> cardTests = new HashSet<>();
         for (String row : labels.subList(1, labels.size())) {
             String[] cells = row.split(",", -1);
             sent.add(cells[0]);
             secrets.add(cells[2]);
-            if (cells[2].equals("CARD_TESTING") && decided.get(cells[0]).action() != DecisionAction.ALLOW) {
-                caught++;
+            if (cells[2].equals("CARD_TESTING")) {
+                cardTests.add(cells[0]);
             }
         }
         assertThat(sent).hasSize(300 * Integer.parseInt(seconds));
         assertThat(decided.keySet()).as("every request was decided, once").isEqualTo(sent);
-        assertThat(caught).as("card tests stopped").isPositive();
+        assertThat(cardTests)
+                .as("card tests stopped")
+                .anyMatch(id -> decided.get(id).action() != DecisionAction.ALLOW);
         assertThat(decided.values()).allMatch(d -> d.ruleSetVersion() == 2 && d.profileVersion() == 1);
         assertThat(Files.readString(only("labels", "run-")))
                 .contains("\"target\": \"127.0.0.1:", "\"ruleSetVersionAtStart\": 2", "\"errors\": 0");

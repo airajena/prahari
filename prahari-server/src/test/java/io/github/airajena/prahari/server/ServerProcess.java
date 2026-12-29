@@ -46,7 +46,7 @@ final class ServerProcess implements AutoCloseable {
         builder.environment().put("CLASSPATH", System.getProperty("java.class.path"));
         ServerProcess server = new ServerProcess(builder.start(), adminPort, decisionPort);
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(90);
-        while (!LifecycleTest.isOpen(decisionPort)) {
+        while (!LifecycleTest.isOpen(adminPort) || !LifecycleTest.isOpen(decisionPort)) {
             if (!server.process.isAlive() || System.nanoTime() > deadline) {
                 server.close();
                 throw new IOException("the server did not start, see " + log);

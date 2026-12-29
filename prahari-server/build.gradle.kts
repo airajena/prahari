@@ -48,6 +48,9 @@ tasks.register<JavaExec>("generateApiKey") {
 // Most of the time goes into starting Spring on a cold JVM. So all tests share one JVM, and with it one
 // Postgres container, and the JVM compiles quickly instead of thoroughly.
 tasks.test {
+    // The stress tests of the core keep every processor busy for more than a minute. A server beside them
+    // misses its 20 ms time limit all the time.
+    mustRunAfter(":prahari-core:test")
     maxParallelForks = 1
     jvmArgs("-XX:TieredStopAtLevel=1")
     // Short by default. For the full versions, see the tests that read these.
