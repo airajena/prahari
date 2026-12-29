@@ -1,6 +1,7 @@
 package io.github.airajena.prahari.bench.store;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import io.github.airajena.prahari.core.decision.DecisionRequest;
 import io.github.airajena.prahari.sim.StandardRules;
@@ -11,6 +12,7 @@ import io.github.airajena.prahari.sim.traffic.TrafficConfig;
 import java.time.Duration;
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.testcontainers.DockerClientFactory;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.utility.DockerImageName;
 
@@ -30,6 +32,7 @@ class CounterStoreTest {
 
     @Test
     void redisAgrees() {
+        assumeTrue(DockerClientFactory.instance().isDockerAvailable(), "needs Docker");
         try (GenericContainer<?> redis =
                 new GenericContainer<>(DockerImageName.parse("redis:8")).withExposedPorts(6379)) {
             redis.start();

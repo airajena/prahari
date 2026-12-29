@@ -46,8 +46,7 @@ class EndToEndTest {
             Path profiles = temp.resolve("profiles");
             SimulatorCli.main(
                     new String[] {"profiles", "--seed", "42", "--users", "2000", "--out", profiles.toString()});
-            ProfileImport.load(
-                    database.url(), TestDatabase.POSTGRES.getUsername(), TestDatabase.POSTGRES.getPassword(), profiles);
+            ProfileImport.load(database.url(), TestDatabase.USER, TestDatabase.PASSWORD, profiles);
             ProfileImport.reload(server.uri(), TestServer.KEY);
 
             SimulatorCli.main(new String[] {

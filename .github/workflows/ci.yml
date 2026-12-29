@@ -9,8 +9,17 @@ permissions:
   contents: read
 
 jobs:
+  # NFR-14: Prahari builds, runs and passes its tests on the three common operating systems.
   build:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v7
 
@@ -21,6 +30,26 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v6
 
+      # Linux runs the tests' database in a container. The other two cannot run Linux containers here, so they
+      # get a Postgres of their own. It only ever holds test data and listens on the runner alone.
+      - name: Start Postgres (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          data="$RUNNER_TEMP/postgres"
+          "$PGBIN/initdb" -D "$data" -U prahari --auth=trust --encoding=UTF8 --locale=C > /dev/null
+          "$PGBIN/pg_ctl" -D "$data" -o "-p 15432" -l "$RUNNER_TEMP/postgres.log" -w start > /dev/null
+          echo "PRAHARI_TEST_DB_URL=jdbc:postgresql://127.0.0.1:15432/postgres" >> "$GITHUB_ENV"
+
+      - name: Start Postgres (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install --quiet postgresql@17
+          bin="$(brew --prefix postgresql@17)/bin"
+          data="$RUNNER_TEMP/postgres"
+          "$bin/initdb" -D "$data" -U prahari --auth=trust --encoding=UTF8 --locale=C > /dev/null
+          "$bin/pg_ctl" -D "$data" -o "-p 15432" -l "$RUNNER_TEMP/postgres.log" -w start > /dev/null
+          echo "PRAHARI_TEST_DB_URL=jdbc:postgresql://127.0.0.1:15432/postgres" >> "$GITHUB_ENV"
+
       # build = compile + spotlessCheck + tests + coverage + framework-free check
       - run: ./gradlew build
 
@@ -28,7 +57,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: reports
+          name: reports-${{ matrix.os }}
           path: "**/build/reports/"
           if-no-files-found: ignore
 

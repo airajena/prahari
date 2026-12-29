@@ -176,8 +176,7 @@ class ProfileReloadTest {
     void theProfilesOfTheSimulatorCanBeImported(@TempDir Path out) throws Exception {
         TimeZone.setDefault(TimeZone.getTimeZone("Asia/Calcutta")); // a name that Postgres refuses
         SimulatorCli.main(new String[] {"profiles", "--seed", "42", "--users", "2000", "--out", out.toString()});
-        long version = ProfileImport.load(
-                database.url(), TestDatabase.POSTGRES.getUsername(), TestDatabase.POSTGRES.getPassword(), out);
+        long version = ProfileImport.load(database.url(), TestDatabase.USER, TestDatabase.PASSWORD, out);
         assertThat(ProfileImport.reload(server.uri(), TestServer.KEY)).contains("\"profileVersion\":" + version);
 
         List<String> users = Files.readAllLines(out.resolve("users.csv"));

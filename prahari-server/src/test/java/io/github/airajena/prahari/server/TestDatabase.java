@@ -1,5 +1,7 @@
 package io.github.airajena.prahari.server;
 
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
+
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
@@ -8,25 +10,50 @@ import java.util.TimeZone;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
-/** One real Postgres for all tests of a JVM. Every test gets an empty database of its own in it. */
+/**
+ * One real Postgres for all tests of a JVM. Every test gets an empty database of its own in it.
+ *
+ * <p>It runs in a container. Where Docker is missing, {@code PRAHARI_TEST_DB_URL} can name an empty Postgres 17 that
+ * runs already, such as {@code jdbc:postgresql://127.0.0.1:15432/postgres}, with a superuser "prahari".
+ */
 public final class TestDatabase {
 
     /** The same image as in deploy/docker-compose.yml: other builds know other time zone names. */
-    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:17");
+    private static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:17");
+
+    private static final String SERVER;
+    static final String USER;
+    static final String PASSWORD;
 
     private static final AtomicInteger NUMBER = new AtomicInteger();
 
     static {
         TimeZone.setDefault(TimeZone.getTimeZone("UTC"));
-        POSTGRES.start(); // removed by Testcontainers when the JVM ends
+        String existing = System.getenv("PRAHARI_TEST_DB_URL");
+        if (existing == null) {
+            POSTGRES.start(); // removed by Testcontainers when the JVM ends
+            SERVER = POSTGRES.getJdbcUrl();
+            USER = POSTGRES.getUsername();
+            PASSWORD = POSTGRES.getPassword();
+        } else {
+            SERVER = existing;
+            USER = "prahari";
+            PASSWORD = "prahari";
+        }
     }
 
     private final String url;
 
     public TestDatabase() {
-        String name = "test" + NUMBER.incrementAndGet();
-        run(POSTGRES.getJdbcUrl(), "CREATE DATABASE " + name);
-        url = POSTGRES.getJdbcUrl().replaceFirst("/" + POSTGRES.getDatabaseName() + "(?=\\?|$)", "/" + name);
+        String name = "test" + ProcessHandle.current().pid() + "_" + NUMBER.incrementAndGet();
+        run(SERVER, "CREATE DATABASE " + name);
+        url = SERVER.replaceFirst("/[^/?]*(?=\\?|$)", "/" + name);
+    }
+
+    /** The container, for tests that stop it for a moment. */
+    static PostgreSQLContainer container() {
+        assumeTrue(POSTGRES.isRunning(), "needs Postgres in a container");
+        return POSTGRES;
     }
 
     public String url() {
@@ -34,7 +61,7 @@ public final class TestDatabase {
     }
 
     public Connection connect() throws SQLException {
-        return DriverManager.getConnection(url, POSTGRES.getUsername(), POSTGRES.getPassword());
+        return DriverManager.getConnection(url, USER, PASSWORD);
     }
 
     public void run(String sql) {
@@ -52,7 +79,7 @@ public final class TestDatabase {
     }
 
     private static void run(String url, String sql) {
-        try (Connection connection = DriverManager.getConnection(url, POSTGRES.getUsername(), POSTGRES.getPassword());
+        try (Connection connection = DriverManager.getConnection(url, USER, PASSWORD);
                 Statement statement = connection.createStatement()) {
             statement.execute(sql);
         } catch (SQLException e) {

@@ -240,7 +240,7 @@ class LifecycleTest {
     /** Freezes Postgres, which is worse than stopping it: connections stay open but never answer. */
     @Test
     void decisionsGoOnWhilePostgresHangs() throws Exception {
-        String container = TestDatabase.POSTGRES.getContainerId();
+        String container = TestDatabase.container().getContainerId();
         var docker = DockerClientFactory.instance().client();
         try (TestServer server = TestServer.start(
                 database,

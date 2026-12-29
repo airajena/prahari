@@ -82,8 +82,8 @@ public final class TestServer implements AutoCloseable {
         all.put("--prahari.warm-up-requests", "0"); // most tests are not about speed
         all.put("--logging.file.name", ""); // no file
         all.put("--spring.datasource.url", url);
-        all.put("--spring.datasource.username", TestDatabase.POSTGRES.getUsername());
-        all.put("--spring.datasource.password", TestDatabase.POSTGRES.getPassword());
+        all.put("--spring.datasource.username", TestDatabase.USER);
+        all.put("--spring.datasource.password", TestDatabase.PASSWORD);
         all.put("--prahari.data-dir", data.toString());
         all.put("--prahari.admin-keys", "tester:" + hash(KEY));
         for (String setting : settings) {
