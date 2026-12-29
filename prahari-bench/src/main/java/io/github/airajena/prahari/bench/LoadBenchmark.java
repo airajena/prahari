@@ -78,6 +78,9 @@ public final class LoadBenchmark {
         Traffic traffic = new Traffic(population, TrafficConfig.of(seed, rate, all));
         LatencyTimeline latency = new LatencyTimeline(all, warmUp);
         OpenLoopSender sender = new OpenLoopSender(target::answer, latency, new LatencyTimeline(all, warmUp));
+        // This thread is the clock of the experiment. At normal priority Windows took the processor away from it for
+        // up to 30 ms now and then, with most processors idle (09 §7.3).
+        Thread.currentThread().setPriority(Thread.MAX_PRIORITY);
         boolean warm = false;
         while (traffic.hasNext()) {
             PlannedRequest next = traffic.next();
