@@ -16,7 +16,8 @@ out=${2:-prahari-bench/results/$(date +%F)-$experiment}
 warm_up=${WARM_UP:-8}
 measured=${SECONDS_MEASURED:-12}
 java=$JAVA_HOME/bin/java
-lib="prahari-bench/build/install/prahari-bench/lib/*"
+# Not as an option: on Windows, java would replace the * in the arguments that QuietRun passes on.
+export CLASSPATH="prahari-bench/build/install/prahari-bench/lib/*"
 usual=(-XX:+UseZGC) # like the server, see Experiment 4
 flags=(-Xms1300m -Xmx1300m -XX:+AlwaysPreTouch)
 
@@ -40,19 +41,21 @@ bash prahari-bench/scripts/capture-env.sh "$java" "${flags[*]} ${usual[*]} (unle
 # One day of history, so that runs start with the counters of 200,000 users instead of empty ones.
 day() {
   day=${DAY_JOURNAL:-$temp/day}
-  [ -d "$day" ] || "$java" -Xmx1300m -cp "$lib" io.github.airajena.prahari.bench.RecoveryBenchmark 0 "$day"
+  [ -d "$day" ] || "$java" -Xmx1300m io.github.airajena.prahari.bench.RecoveryBenchmark 0 "$day"
 }
 
 # quiet <command>: waits until no other program is busy, and repeats a run that another program disturbed.
+again=: # what to do before the repetition
 quiet() {
   local code
   while true; do
     [ ! -f "$out/runs.csv" ] || cp "$out/runs.csv" "$temp/runs-before.csv"
     code=0
-    "$java" -Xmx48m -XX:+UseSerialGC -cp "$lib" io.github.airajena.prahari.bench.QuietRun "$@" || code=$?
+    "$java" -Xmx48m -XX:+UseSerialGC io.github.airajena.prahari.bench.QuietRun "$@" || code=$?
     [ "$code" = 75 ] || return "$code"
     if [ -f "$temp/runs-before.csv" ]; then cp "$temp/runs-before.csv" "$out/runs.csv"; else rm -f "$out/runs.csv"; fi
-    echo "disturbed by other programs, once more"
+    echo "once more"
+    "$again"
   done
 }
 
@@ -64,7 +67,7 @@ one() {
   [ $# -gt 0 ] && shift
   jvm=("$@")
   [ ${#jvm[@]} -gt 0 ] || jvm=("${usual[@]}")
-  quiet "$java" "${flags[@]}" "${jvm[@]}" -cp "$lib" io.github.airajena.prahari.bench.LoadBenchmark \
+  quiet "$java" "${flags[@]}" "${jvm[@]}" io.github.airajena.prahari.bench.LoadBenchmark \
     --out "$out" --experiment "$experiment" --config "$config" --run "$run" --rate "$rate" \
     --warm-up "$warm_up" --seconds "$measured" "${options[@]}" 2> "$temp/errors.txt" \
     || { cat "$temp/errors.txt" >&2; echo "run $run of $config at $rate/s failed" >&2; exit 1; }
@@ -138,6 +141,10 @@ stop_server() {
   rm -rf "$PRAHARI_DATA_DIR"
   server=
 }
+fresh_server() {
+  stop_server
+  start_server
+}
 grpc() {
   one "$1" "$2" "$3" --level grpc --target 127.0.0.1:19090 "${@:4}" -- "${usual[@]}" -Xms500m -Xmx500m
 }
@@ -151,10 +158,10 @@ case "$experiment" in
     ;;
   grpc)
     prepare_server
+    again=fresh_server
     for run in $(seq "${RUNS:-5}"); do
       for rate in ${RATES:-1000 5000 10000 15000 20000}; do
-        stop_server
-        start_server
+        fresh_server
         grpc "$run" "whole server" "$rate"
       done
     done
@@ -241,7 +248,7 @@ case "$experiment" in
     ;;
   recovery)
     for run in $(seq "${RUNS:-5}"); do
-      quiet "$java" -Xmx3g "${usual[@]}" -cp "$lib" io.github.airajena.prahari.bench.RecoveryBenchmark 58 \
+      quiet "$java" -Xmx3g "${usual[@]}" io.github.airajena.prahari.bench.RecoveryBenchmark 58 \
         "$temp/five-million" > "$temp/recovery.txt"
       # only what came after the last disturbed try
       awk '/once more$/ { kept = ""; next } { kept = kept $0 "\n" } END { printf "%s", kept }' "$temp/recovery.txt" \
@@ -251,9 +258,17 @@ case "$experiment" in
   backtest)
     prepare_server
     now=$(date -u +%FT%TZ)
-    WARM_UP=0 grpc 0 "history" 5000 # something to go through
+    # A new server and something in its journal that a back-test can go through
+    server_with_history() {
+      again=fresh_server
+      fresh_server
+      warm_up=0 grpc 0 "history" 5000
+      again=server_with_history
+    }
     for run in $(seq "${RUNS:-3}"); do
+      server_with_history
       grpc "$run" "alone" "${RATES:-5000}"
+      server_with_history
       (while sleep 0.2; do
         curl -s -o /dev/null -H "X-Api-Key: $PRAHARI_API_KEY" -H "Content-Type: application/json" \
           http://127.0.0.1:18080/api/v1/backtests -d '{"from": "'"$now"'", "to": "'"$(date -u +%FT%TZ)"'",
@@ -278,5 +293,5 @@ cat > "$out/reproduce.sh" << END
 RUNS=${RUNS:-} RATES="${RATES:-}" WARM_UP=$warm_up SECONDS_MEASURED=$measured prahari-bench/scripts/run.sh $experiment
 END
 rmdir "$out/raw" 2> /dev/null || true
-[ ! -f "$out/runs.csv" ] || "$java" -cp "$lib" io.github.airajena.prahari.bench.Report "$out"
+[ ! -f "$out/runs.csv" ] || "$java" io.github.airajena.prahari.bench.Report "$out"
 echo "done: $out"

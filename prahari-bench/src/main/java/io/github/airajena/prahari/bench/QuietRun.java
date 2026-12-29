@@ -1,5 +1,7 @@
 package io.github.airajena.prahari.bench;
 
+import com.sun.management.OperatingSystemMXBean;
+import java.lang.management.ManagementFactory;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.HashMap;
@@ -19,6 +21,8 @@ final class QuietRun {
     static final int DISTURBED = 75;
     /** Editors and browsers in the background stay below this. A build, a video or a rendering does not. */
     private static final double BUSY_CORES = 1.5;
+    /** Share of the whole machine before a run. This also sees containers, which look like nobody's from outside. */
+    private static final double BUSY_MACHINE = 0.2;
 
     private static final Duration LOOK = Duration.ofSeconds(3);
     private static final Duration PATIENCE = Duration.ofHours(1);
@@ -29,15 +33,20 @@ final class QuietRun {
     public static void main(String[] command) throws Exception {
         long giveUp = System.nanoTime() + PATIENCE.toNanos();
         boolean told = false;
+        OperatingSystemMXBean system = (OperatingSystemMXBean) ManagementFactory.getOperatingSystemMXBean();
         while (true) {
             Look look = new Look();
+            system.getCpuLoad(); // the next call tells the load since this one
             TimeUnit.NANOSECONDS.sleep(LOOK.toNanos());
             double cores = look.coresOfOthers();
-            if (cores < BUSY_CORES) {
+            double machine = system.getCpuLoad();
+            if (cores < BUSY_CORES && machine < BUSY_MACHINE) {
                 break;
             }
             if (!told) {
-                System.err.printf("other programs use %.1f processors; waiting%n", cores);
+                System.out.printf(
+                        "machine %.0f%% busy, other programs use %.1f processors, most of it %s; waiting%n",
+                        machine * 100, cores, look.busiest);
                 told = true;
             }
             if (System.nanoTime() > giveUp) {
@@ -49,7 +58,8 @@ final class QuietRun {
         int code = new ProcessBuilder(List.of(command)).inheritIO().start().waitFor();
         double cores = look.coresOfOthers();
         if (code == 0 && cores >= BUSY_CORES) {
-            System.err.printf("other programs used %.1f processors during the run%n", cores);
+            System.out.printf(
+                    "other programs used %.1f processors during the run, most of it %s%n", cores, look.busiest);
             code = DISTURBED;
         }
         System.exit(code);
@@ -60,12 +70,22 @@ final class QuietRun {
 
         private final long startNanos = System.nanoTime();
         private final Map<Long, Duration> before = processorTimes();
+        private String busiest = "";
 
         double coresOfOthers() {
             long used = 0;
+            long most = 0;
             for (Map.Entry<Long, Duration> process : processorTimes().entrySet()) {
                 Duration earlier = before.getOrDefault(process.getKey(), Duration.ZERO);
-                used += Math.max(0, process.getValue().minus(earlier).toNanos());
+                long nanos = Math.max(0, process.getValue().minus(earlier).toNanos());
+                used += nanos;
+                if (nanos > most) {
+                    most = nanos;
+                    busiest = ProcessHandle.of(process.getKey())
+                            .flatMap(running -> running.info().command())
+                            .map(command -> Path.of(command).getFileName().toString())
+                            .orElse("");
+                }
             }
             return (double) used / (System.nanoTime() - startNanos);
         }

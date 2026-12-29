@@ -58,6 +58,7 @@ final class JvmWatch implements AutoCloseable {
             });
         }
         events.startAsync();
+        system.getCpuLoad(); // the first call takes up to 4 seconds on Windows
     }
 
     private boolean isMeasured(RecordedEvent event) {
@@ -78,8 +79,8 @@ final class JvmWatch implements AutoCloseable {
     void startMeasuring() {
         startShards = shardBytes();
         startAllocated = threads.getTotalThreadAllocatedBytes();
-        startCpu = system.getProcessCpuTime();
         system.getCpuLoad(); // the next call tells the load since this one
+        startCpu = system.getProcessCpuTime();
         startNanos = System.nanoTime();
         from = Instant.now();
     }
