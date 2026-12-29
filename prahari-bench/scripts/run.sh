@@ -33,7 +33,7 @@ if [ -e "$out" ]; then
   echo "$out exists already; give another folder" >&2
   exit 1
 fi
-./gradlew -q :prahari-bench:installDist
+./gradlew --no-daemon -q :prahari-bench:installDist
 mkdir -p "$out/raw"
 bash prahari-bench/scripts/capture-env.sh "$java" "${flags[*]} ${g1[*]} (unless the configuration says otherwise)" > "$out/env.txt"
 
@@ -68,7 +68,7 @@ start_redis() {
 
 # The real server in its own process, with its own Postgres and an empty data folder.
 start_server() {
-  ./gradlew -q :prahari-server:bootJar :prahari-sim:installDist
+  ./gradlew --no-daemon -q :prahari-server:bootJar :prahari-sim:installDist
   local jar key_text
   jar=$(ls prahari-server/build/libs/*.jar | grep -v plain)
   PRAHARI_DB_PASSWORD=$(head -c 18 /dev/urandom | base64 | tr -d '/+=')
@@ -76,7 +76,7 @@ start_server() {
   POSTGRES_PASSWORD=$PRAHARI_DB_PASSWORD docker run -d --rm --name prahari-bench-postgres \
     -e POSTGRES_USER=prahari -e POSTGRES_DB=prahari -e POSTGRES_PASSWORD -p 127.0.0.1:15432:5432 postgres:17 > /dev/null
   stop+=("docker stop prahari-bench-postgres")
-  key_text=$(./gradlew -q :prahari-server:generateApiKey --args=bench | tr -d '\r')
+  key_text=$(./gradlew --no-daemon -q :prahari-server:generateApiKey --args=bench | tr -d '\r')
   PRAHARI_API_KEY=$(grep -o 'prh_[A-Za-z0-9_-]*' <<< "$key_text")
   PRAHARI_ADMIN_KEYS=$(grep -o 'bench:[0-9a-f]*' <<< "$key_text")
   export PRAHARI_API_KEY PRAHARI_ADMIN_KEYS PRAHARI_ADMIN_PORT=18080 PRAHARI_DECISION_PORT=19090
