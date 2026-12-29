@@ -60,6 +60,16 @@ $sim rules --admin http://localhost:8080                                  # publ
 $sim run --seed 42 --rate 1000 --duration 60s --target localhost:9090     # prints what each kind of traffic got
 ```
 
+Ask what a new rule would have done with that traffic (Git Bash or Linux, because of `date -d`). The labels file of the run says which requests were fraud:
+
+```bash
+labels=$(ls -t data/sim/labels-*.csv | head -1)
+curl -H "X-Api-Key: $PRAHARI_API_KEY" -H "Content-Type: application/json" http://localhost:8080/api/v1/backtests -d '{
+  "from": "'$(date -u -d "10 minutes ago" +%FT%TZ)'", "to": "'$(date -u +%FT%TZ)'", "labelsFile": "'$(basename "$labels")'",
+  "rules": [{"inline": {"id": "MULE_TRY", "checkpoint": "PAYMENT", "action": "REVIEW", "condition": "distinct_payers(payee, 1h) >= 10"}}]}'
+curl -H "X-Api-Key: $PRAHARI_API_KEY" http://localhost:8080/api/v1/backtests/<job id>/report
+```
+
 Kill the server during the run and start it again: it rebuilds its counters from the journal, and the answers come back.
 
 One decision by hand, with [grpcurl](https://github.com/fullstorydev/grpcurl):

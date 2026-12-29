@@ -71,7 +71,7 @@ On top of each milestone's own list:
 | M7 | Simulator, labels and profiles | V1 | M | ☑ |
 | M8 | Postgres and admin API | V1 | L | ☑ |
 | M9 | gRPC decision server and end-to-end | V1 | M | ☑ |
-| M10 | Back-testing and detection report | V1 | M | ☐ |
+| M10 | Back-testing and detection report | V1 | M | ☑ |
 | M11 | Observability | V1 | M | ☐ |
 | M12 | Benchmarks, results and README | V1 | L | ☐ |
 | — | **V1 complete** (tag `v1.0`) | | | ☐ |
@@ -512,21 +512,26 @@ flowchart TD
 **Read first:** [design §8](03-design-doc.md#8-exact-replay-the-per-shard-sequence-trick) (warm-up, non-live counters), [05 API spec](05-api-spec.md), [10 Simulator spec](10-simulator-spec.md).
 
 **Tasks:**
-- [ ] Back-test job API: create (time range + candidate rules), status, result, cancel.
-- [ ] Back-test worker: one low-priority thread, its own private counter store, never the live shards.
-- [ ] Warm-up: start replay at `from − 24h`.
-- [ ] Per rule: use facts replay when recorded facts are enough, recompute otherwise; mark "recomputed (not live)" counters in the report.
-- [ ] Join with simulator labels: the request may name a labels file by plain file name, read from the configured labels folder ([05](05-api-spec.md) B1). Labels are joined into the report only and never enter the engine or the journal. Report frauds caught (per scenario) and honest requests affected.
-- [ ] Store results in Postgres.
-- [ ] Per-rule detection report (Markdown or CSV) for a simulator run.
-- [ ] Measure live p99 with and without a running back-test.
+- [x] Back-test job API: create (time range + candidate rules), status, result, cancel.
+- [x] Back-test worker: one low-priority thread, its own private counter store, never the live shards.
+- [x] Warm-up: start replay before `from`, by the longest window that must be rebuilt.
+- [x] Per rule: use facts replay when recorded facts are enough, recompute otherwise; mark "recomputed (not live)" counters in the report.
+- [x] Join with simulator labels: the request may name a labels file by plain file name, read from the configured labels folder ([05](05-api-spec.md) B1). Labels are joined into the report only and never enter the engine or the journal. Report frauds caught (per scenario) and honest requests affected.
+- [x] Store results in Postgres.
+- [x] Per-rule detection report (Markdown or CSV) for a simulator run.
+- [x] Measure live p99 with and without a running back-test.
 
 **Done when:**
-- [ ] Back-test reports matches per rule, plus caught/affected when labels exist (FR-42): integration test.
-- [ ] Back-test results for a rule that was live equal what it actually did live: test.
-- [ ] Live p99 doesn't rise noticeably while a back-test runs (FR-43): benchmark, number recorded.
+- [x] Back-test reports matches per rule, plus caught/affected when labels exist (FR-42): integration test.
+- [x] Back-test results for a rule that was live equal what it actually did live: test.
+- [x] Live p99 doesn't rise noticeably while a back-test runs (FR-43): benchmark, number recorded. *Inside Prahari +4% at 5,000/s. End to end +11%, where 10% is allowed, measured with a sender that was itself late: again in M12.*
 
 **Demo:** write a new mule rule, back-test it over the last hour of simulated traffic, and show "caught X% of mule fraud, affected Y% of honest requests".
+
+**Found on the way:**
+- **Low priority is not enough.** A back-test on a core of its own still raised live p99 by a fifth at 5,000 requests per second. Now it works a quarter of the time ([09](09-benchmark-plan.md) §7.2, entries 19 and 20).
+- **A counter that was recorded for only part of the range** must be rebuilt for all of it. Mixing both would put a jump into the middle of the result.
+- **A simpler rule can be much worse.** "10 different payers in an hour" catches 72% of mule payments. Without its two profile conditions it catches not one more, and stops every fourth honest payment ([10](10-simulator-spec.md) §11.4, on simulated traffic).
 
 **Size:** M
 

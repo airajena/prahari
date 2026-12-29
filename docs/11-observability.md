@@ -276,7 +276,9 @@ Specific rules:
 | Publish failed to compile | INFO | `ruleset_publish_rejected` (rule IDs and compiler messages, not rule text) |
 | Publish created cold-start counters | WARN | `ruleset_cold_counters` |
 | Profile reload done / failed | INFO / ERROR | `profiles_reloaded`, `profiles_reload_failed` |
-| Back-test job start / end | INFO | `backtest_started`, `backtest_finished` |
+| Back-test job start / end | INFO | `backtest_started`, `backtest_finished` (outcome, seconds, records read, records per second) |
+| Back-test stopped by a restart | WARN | `backtest_interrupted` |
+| Back-test failed for a reason nobody planned for | ERROR | `backtest_failed` |
 | Every admin action (the audit log) | INFO, logger `prahari.audit` | `audit` (see [12 Security §6](12-security-and-privacy.md)) |
 | Admin auth failure | WARN, rate-limited | `admin_auth_failed` (source IP, never the key) |
 | Torn record skipped at end of journal | WARN | `journal_torn_tail_skipped` |

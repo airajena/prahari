@@ -236,9 +236,17 @@ Each key's state depends only on the events applied to *its* shard, in *that sha
 | **Facts replay** | Takes the facts recorded in each journal record and evaluates rules on them. Counters aren't rebuilt. Very fast. | Checking that the rule engine is deterministic (FR-40). Back-testing rules that only use facts already recorded. |
 | **Recompute** | Rebuilds counter state from the journal's event history, then evaluates rules on the rebuilt facts. | Back-testing rules that need counters not maintained live. Crash recovery. The FR-41 determinism check. |
 
-**Counters the live system didn't keep:** a candidate rule might use a counter that wasn't maintained live, so it has no recorded shard order. Recompute builds such counters in global-sequence order. That's deterministic. "Matches live" doesn't apply to it, because it was never live. The back-test report labels such counters as "recomputed (not live)".
+**What a back-test does.** For each decision in the range it collects the facts of that moment, from the best source there is:
 
-**Warm-up:** a back-test over `[from, to)` starts replaying at `from − 24h`, so every 24-hour counter is fully warm when the range begins.
+1. **The journal record.** It holds every counter and profile value that any rule read at the time, exactly as the live decision saw them. So a rule that was live gives exactly its live matches again.
+2. **The profile version of that decision**, for a profile field that no live rule read. The record names the version, and Postgres keeps the last seven.
+3. **Recompute**, for a counter that wasn't recorded in the *whole* range. It has no recorded shard order for this purpose, so it is built in global-sequence order. That's deterministic, but "matches live" doesn't apply to it, because no live decision ever saw these values. The report labels such counters "recomputed (not live)". If only part of the range has the counter recorded, all of it is still recomputed: mixing both would put a jump into the middle of the result.
+
+A first pass over the range evaluates with recorded facts and notes which counters are missing. If none are, that's the result. Otherwise a second pass builds them.
+
+Requests that got a fallback answer are left out: no rule ran on them and no facts were recorded. The result says how many there were.
+
+**Warm-up:** the second pass starts before the range, by the longest window it has to build (at most 24 hours), so every counter is fully warm when the range begins.
 
 **Changing the shard count:** if N changes between runs, recompute still works. Each old shard's stream is internally ordered and its keys are disjoint from other shards' keys. So recompute replays each run with the shard count it had, then moves the finished counters to the shards that own the keys now ([06 Data and storage](06-data-and-storage.md) §3.10 says why it does not re-route the events instead).
 

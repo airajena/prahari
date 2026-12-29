@@ -452,7 +452,7 @@ This is how we answer "which rules catch which fraud, and how many honest users 
 ### 11.1 The steps
 
 1. **Run** the simulator in `fast-forward` mode at the natural rate for 1 simulated day. This gives a journal and a label file.
-2. **Back-test** the rules you want to judge (current rules, or new candidates) over the run's time range, through the admin API, passing the run's label file ([design doc §8](03-design-doc.md#8-exact-replay-the-per-shard-sequence-trick) explains how back-tests replay the journal).
+2. **Back-test** the rules you want to judge (current rules, or new candidates) over the run's time range, with the simulator's `backtest` command or the admin API, passing the run's label file ([design doc §8](03-design-doc.md#8-exact-replay-the-per-shard-sequence-trick) explains how back-tests replay the journal).
 3. The back-test finds, for each rule, **which requests it matched**.
 4. It **joins** those matches with the label file on `request_id`.
 5. It **counts**, per rule, and prints the report.
@@ -462,9 +462,9 @@ This is how we answer "which rules catch which fraud, and how many honest users 
 | Number | How it's counted |
 |---|---|
 | **Frauds caught** | Fraud-labelled requests the rule matched. |
-| **Frauds caught %** | Frauds caught ÷ all fraud requests. Also given per fraud scenario: e.g. "mule requests caught ÷ all mule requests". |
-| **Honest requests affected** | Honest-labelled requests the rule matched, when the rule's action is not `ALLOW`. |
-| **Honest affected %** | Honest requests affected ÷ all honest requests. Also broken down by honest scenario, to show *what kind* of honest user was hit. |
+| **Frauds caught %** | Frauds caught ÷ all fraud requests at the rule's checkpoint (a payment rule never sees an added payee). Also given per fraud scenario: e.g. "mule requests caught ÷ all mule requests". |
+| **Honest requests affected** | Honest-labelled requests the rule matched. |
+| **Honest affected %** | Honest requests affected ÷ all honest requests at the rule's checkpoint. Also broken down by honest scenario, to show *what kind* of honest user was hit. |
 | **Incidents caught** | Fraud incidents where the rule matched at least one request. |
 
 ### 11.3 A worked example
@@ -486,7 +486,20 @@ Suppose a run has **1,000,000 requests**: **980,000 honest** and **20,000 fraud*
 - But look at incidents: if there were 175 mule incidents (about 40 requests each) and the rule matched at least one request in 160 of them, it caught **160 ÷ 175 = 91% of incidents**, just late. Both numbers matter: "requests caught" is about money saved, "incidents caught" is about noticing the attack at all.
 - Most of its honest hits are small shops. Next step: add "payee account younger than 30 days" to the rule, back-test again on the same run, and compare. Because the run and the back-test are both repeatable, the comparison is fair.
 
-### 11.4 What these numbers do and don't mean
+### 11.4 A real report
+
+Seed 42, one simulated day of 200,000 users, 856,298 requests, 2% fraud. The live rule asks for 20 different payers in an hour. Could it react earlier?
+
+| Rule | Mule requests caught | Honest requests affected |
+|---|---|---|
+| 20 payers in 1 hour (live) | 1,525 of 3,150 (48%) | 0 |
+| 10 payers in 1 hour | 2,273 (72%) | 0 |
+| 10 payers in 24 hours (recomputed, not live) | 2,518 (80%) | 0 |
+| 10 payers in 1 hour, without looking at the payee's age or type | 2,273 (72%) | 204,894 (25.6%) |
+
+The last row shows why the profile conditions matter: without them the rule stops every fourth honest payment and catches no additional mule. Zero honest requests in the other rows is a property of the simulator, which has few young accounts with many honest payers. It is not a promise about real traffic.
+
+### 11.5 What these numbers do and don't mean
 
 They show that each rule catches the patterns the simulator was written to produce, and which honest behaviours it trips over. They don't say anything about real-world fraud. The docs and the resume must say "on simulated traffic" every time ([benchmark plan §8](09-benchmark-plan.md#8-turning-results-into-resume-bullets-honestly)).
 
@@ -537,15 +550,17 @@ prahari-sim run --mode realtime --seed 42 --rate 5000 --duration 10m \
   --target localhost:9090
 ```
 
-**4. (M10) Back-test candidate rules on a run and print the detection report:**
+**4. Test rules on a finished run and print the §11 report:**
 
 ```bash
 prahari-sim backtest --run runs/2027-04-01T10-15-00Z-s42 \
-  --rules rules/candidates/ \
-  --admin http://localhost:8080
+  --labels data/sim/labels-2027-04-01T10-15-00Z-s42.csv \
+  --rules candidates.txt > report.md
 ```
 
-This starts a back-test job through the admin API with the run's time range, the candidate rules and the plain name of the run's label file (Prahari reads it from its configured labels folder), waits for it, and prints the §11 report.
+`candidates.txt` has one rule per line, `<ID> <checkpoint> <action> <condition>`; without `--rules` it tests the example rules. It uses the same back-test code as the server, in the simulator's own process.
+
+This is for runs without `--target`. After a run against a real server the journal is with the server, so the back-test is too: `POST /api/v1/backtests` with the plain name of the label file, then `GET /api/v1/backtests/{jobId}/report` ([05](05-api-spec.md) §3.7).
 
 **5. Build a journal for the recovery-time test (NFR-8: 24 hours, about 5 million decisions):**
 

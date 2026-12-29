@@ -803,12 +803,12 @@ Request:
 
 | Field | Rule |
 |---|---|
-| `from`, `to` | Required. The range is `[from, to)`. `to` can't be in the future. The range can't be longer than the journal's retention (default 7 days). |
+| `from`, `to` | Required. The range is `[from, to)` in receive times, which come from Prahari's own clock. That clock never goes backwards, so it can be slightly ahead of the computer's: a request from the last milliseconds before `to` may count as after it. `to` can't be in the future, and `from` can't be older than the journal's retention (7 days). |
 | `rules` | 1 to 50 entries. Each is either a saved rule (`ruleId`, optional `version`, default latest) or an `inline` rule that isn't saved anywhere. |
-| `replayMode` | `AUTO` (default), `FACTS` or `RECOMPUTE` (design doc §8). `AUTO` uses facts replay if every fact the rules need was recorded in the journal, and recompute otherwise. `FACTS` is refused with `400` if a needed fact wasn't recorded. |
+| `replayMode` | `AUTO` (default) or `FACTS` (design doc §8). `AUTO` takes every fact from the journal that was recorded there, and rebuilds only counters that weren't. With `FACTS`, the job fails instead of rebuilding a counter. Which facts are missing is known only after reading the range, so this shows in the job, not in the answer to this call. |
 | `labelsFile` | Optional. The name of a simulator labels file (FR-49), for example `labels-2027-04-01T10-15-00Z-s42.csv`. Only a plain file name is accepted (no `/`, `\` or `..`). It's looked up in the configured labels folder, so the API can't be used to read other files. Labels are read only to build the report; they never enter the decision engine or the journal (FR-49). Without it, the report has match counts only. |
 
-Replay starts at `from − 24h` to warm up 24-hour counters (design doc §8). If that is older than the oldest journal segment, the job still runs and the result carries a `COUNTERS_NOT_WARM` warning.
+Counters that must be rebuilt are warmed up from before `from`, by the length of their window (design doc §8). If that is older than the oldest journal segment, the job still runs and the result carries a `COUNTERS_NOT_WARM` warning.
 
 Response `202 Accepted` (the job has been queued, not finished; header `Location: /api/v1/backtests/bt_000042`):
 
@@ -834,17 +834,20 @@ Response `200 OK`:
 {
   "jobId": "bt_000042",
   "status": "RUNNING",
+  "from": "2026-12-20T00:00:00Z",
+  "to": "2026-12-21T00:00:00Z",
   "createdAt": "2026-12-24T12:05:00Z",
+  "createdBy": "aira",
   "startedAt": "2026-12-24T12:05:01Z",
   "finishedAt": null,
   "progressPercent": 37,
   "eventsProcessed": 1598400,
-  "replayMode": "RECOMPUTE",
+  "replayMode": null,
   "failureMessage": null
 }
 ```
 
-`status` is one of `QUEUED`, `RUNNING`, `SUCCEEDED`, `FAILED`, `CANCELLED`. On `FAILED`, `failureMessage` says why (for example a corrupt record in the middle of a journal segment, FR-39).
+`status` is one of `QUEUED`, `RUNNING`, `SUCCEEDED`, `FAILED`, `CANCELLED`. On `FAILED`, `failureMessage` says why (for example that the job needs more memory than it may use). `replayMode` is what was needed in the end, so it is `null` until the job succeeds. `eventsProcessed` counts journal records read, warm-up and both passes included.
 
 Errors: `404 NOT_FOUND`.
 
@@ -860,6 +863,7 @@ Response `200 OK`:
   "range": { "from": "2026-12-20T00:00:00Z", "to": "2026-12-21T00:00:00Z" },
   "replayMode": "RECOMPUTE",
   "requestsReplayed": 4320000,
+  "fallbacks": 0,
   "labelsUsed": true,
   "rules": [
     {
@@ -867,27 +871,55 @@ Response `200 OK`:
       "version": null,
       "checkpoint": "PAYMENT",
       "action": "REVIEW",
+      "evaluated": 4300000,
       "matched": 1840,
+      "errors": 0,
+      "matchedAmountPaise": 920000000,
       "fraudCaught": 1702,
       "fraudTotal": 2100,
       "honestAffected": 138,
-      "honestTotal": 4317900,
+      "honestTotal": 4297900,
+      "scenarios": [
+        { "scenario": "MONEY_MULE", "fraud": true, "requests": 1900, "matched": 1702, "incidents": 48, "incidentsCaught": 48 },
+        { "scenario": "SMALL_SHOP", "fraud": false, "requests": 21000, "matched": 138, "incidents": 0, "incidentsCaught": 0 }
+      ],
       "counters": [
         { "counter": "distinct_payers(payee, 1h) at PAYMENT", "source": "LIVE" }
       ],
       "sampleRequestIds": ["pay-20261220-004211", "pay-20261220-004390"]
     }
   ],
-  "warnings": []
+  "allRules": { "evaluated": 4320000, "matched": 1840, "errors": 0, "...": "the same numbers as one rule" },
+  "warnings": [ { "code": "UNLABELLED_REQUESTS", "message": "..." } ]
 }
 ```
 
-- `matched` is how many requests the rule would have matched.
-- `fraudCaught`, `fraudTotal`, `honestAffected` and `honestTotal` appear only when `labelsUsed` is `true`. Totals count requests at the rule's checkpoint in the range.
-- `counters[].source` is `LIVE` when the counter was kept live, so recompute reproduces exactly what live decisions saw (FR-41). It's `RECOMPUTED_NOT_LIVE` when the live system didn't keep it, so it was rebuilt in global-sequence order (design doc §8).
+- `matched` is how many requests the rule would have matched, out of the `evaluated` ones at its checkpoint. `errors` is how many it failed on, for example by dividing by zero.
+- `fraudCaught`, `fraudTotal`, `honestAffected`, `honestTotal` and `scenarios` appear only when `labelsUsed` is `true`. Totals count labelled requests at the rule's checkpoint in the range.
+- An *incident* is one simulated attack of many requests. It counts as caught if the rule matched at least one of them.
+- `allRules` treats all candidates as one rule: a request that several of them matched counts once.
+- `fallbacks` requests are part of `requestsReplayed` and of no other number, because no rule ran on them.
+- `counters[].source` is `LIVE` when every value came from the journal, so it is exactly what live decisions saw. It's `RECOMPUTED_NOT_LIVE` when it wasn't recorded in the whole range, so it was rebuilt in global-sequence order (design doc §8).
 - `sampleRequestIds` lists up to 20 matched requests, for spot checks.
 
+| Warning code | Meaning |
+|---|---|
+| `COUNTERS_NOT_WARM` | A counter had to be rebuilt, and the journal starts too late to warm it up. |
+| `FALLBACKS_LEFT_OUT` | Some requests got a fallback answer. |
+| `UNLABELLED_REQUESTS` | Some requests aren't in the labels file. If none are, there are no fraud numbers at all. |
+| `PROFILES_GONE` | A profile version isn't available any more, so fields that no live rule read have their default values. |
+| `UNKNOWN_RULE_SET` | Decisions were made with a rule set that Prahari can't use any more, so their counters were rebuilt. |
+| `NO_JOURNAL_FILE` | For some hours there is no journal file: no requests came, or somebody deleted it. |
+| `JOURNAL_DAMAGED` | Some records couldn't be read. |
+| `NO_REQUESTS` | The range is empty. |
+
 Errors: `404 NOT_FOUND`, `409 JOB_NOT_FINISHED` (status isn't `SUCCEEDED`).
+
+#### B6. Get the results as a report
+
+`GET /api/v1/backtests/{jobId}/report` — covers FR-42.
+
+The same numbers as Markdown tables (`text/markdown`), for people: which rule catches what, and whom it bothers ([10 Simulator spec](10-simulator-spec.md) §11). Errors as in B3.
 
 #### B4. List back-tests
 
@@ -899,7 +931,7 @@ Response `200 OK`: `{ "items": [ <B2 status objects> ], "nextCursor": null }`.
 
 `POST /api/v1/backtests/{jobId}/cancel` — covers FR-43.
 
-Stops a queued or running job. Response `200 OK`: the B2 status object with `"status": "CANCELLED"`. Cancelling a finished job is allowed and changes nothing.
+Stops a queued or running job. A running one stops within about a second. Response `200 OK`: the B2 status object with `"status": "CANCELLED"`. Cancelling a finished job is allowed and changes nothing.
 
 Errors: `404 NOT_FOUND`.
 
@@ -1183,7 +1215,7 @@ These are gaps the earlier docs left open. Each is the smallest sensible choice.
 18. **Compile errors use HTTP 422.** Validate returns 200 with `"valid": false`.
 19. **Rollback publishes a new rule-set version** copied from the old one (`rollbackOf`). It doesn't re-activate the old number, so "latest = active" stays true. Rollback doesn't change the stored rule records, and it warns about that.
 20. **Publish config limits:** `timeLimitMs` 1–200. `fallbackThresholdPaise` ≥ 0. Missing config is copied from the active rule set.
-21. **Back-tests:** one job runs at a time, up to 10 wait in a queue (`429 JOB_QUEUE_FULL` beyond that), up to 50 rules per job, and the range is at most the journal retention. A `replayMode` choice (`AUTO`, `FACTS`, `RECOMPUTE`). Labels are a plain file name inside a configured folder. Results include up to 20 sample request IDs. A cancel endpoint exists.
+21. **Back-tests:** one job runs at a time, up to 10 wait in a queue (`429 JOB_QUEUE_FULL` beyond that), up to 50 rules per job, and the range is at most the journal retention. A `replayMode` choice (`AUTO`, `FACTS`). There is no forced `RECOMPUTE`: recorded values are what a recompute reproduces anyway (FR-41), only slower. Labels are a plain file name inside a configured folder. Results include up to 20 sample request IDs. A cancel endpoint exists.
 22. **Profile reload is synchronous** and returns the new version. A second reload while one is running gets `409`.
 23. **Health statuses** are `STARTING`, `UP`, `DEGRADED` and `DOWN`. `DEGRADED` means the journal is more than 1 s behind or Postgres is unreachable.
 24. **V2 rollout has its own endpoint** (`PUT /rules/{id}/rollout`) that still creates a new rule version.

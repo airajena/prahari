@@ -197,46 +197,27 @@ CREATE TABLE backtest_jobs (
                                                  'FAILED', 'CANCELLED')),
     range_from                 TIMESTAMPTZ NOT NULL,
     range_to                   TIMESTAMPTZ NOT NULL,
-    candidate_rule_version_ids BIGINT[]    NOT NULL DEFAULT '{}',  -- saved rules
-    inline_rules               JSONB       NOT NULL DEFAULT '[]',  -- rules sent inline (05 B1)
+    rules                      JSONB       NOT NULL    -- a copy of every rule, in request order
+                               CHECK (jsonb_array_length(rules) BETWEEN 1 AND 50),
+    only_recorded_facts        BOOLEAN     NOT NULL,   -- replayMode FACTS
     replay_mode                TEXT        CHECK (replay_mode IN ('FACTS', 'RECOMPUTE')),
     label_file                 TEXT,       -- optional labels file name (plain name, no folders)
     progress_pct               SMALLINT    NOT NULL DEFAULT 0
                                CHECK (progress_pct BETWEEN 0 AND 100),
     records_read               BIGINT      NOT NULL DEFAULT 0,
-    warnings                   JSONB       NOT NULL DEFAULT '[]',
+    result                     JSONB,                  -- everything 05 B3 answers
     error_message              TEXT,
     requested_by               TEXT        NOT NULL,
     created_at                 TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
     started_at                 TIMESTAMPTZ,
     finished_at                TIMESTAMPTZ,
     CHECK (range_to > range_from),
-    CHECK (cardinality(candidate_rule_version_ids) + jsonb_array_length(inline_rules)
-           BETWEEN 1 AND 50)
+    CHECK ((status = 'SUCCEEDED') = (result IS NOT NULL))
 );
 -- The worker asks "what is the oldest job waiting?" This index answers it instantly.
 CREATE INDEX backtest_jobs_pending
     ON backtest_jobs (created_at) WHERE status IN ('QUEUED', 'RUNNING');
 CREATE INDEX backtest_jobs_recent ON backtest_jobs (created_at DESC);
-
-CREATE TABLE backtest_results (
-    job_id               BIGINT   NOT NULL REFERENCES backtest_jobs (job_id) ON DELETE CASCADE,
-    position             SMALLINT NOT NULL,   -- index in the job's candidate list
-    rule_id              TEXT     NOT NULL,
-    rule_version_id      BIGINT   REFERENCES rule_versions (rule_version_id),  -- NULL for an inline rule
-    requests_evaluated   BIGINT   NOT NULL,
-    matched              BIGINT   NOT NULL,
-    matched_amount_paise BIGINT   NOT NULL,
-    labelled_requests    BIGINT,              -- NULL when no label file was given
-    frauds_total         BIGINT,
-    frauds_caught        BIGINT,
-    honest_total         BIGINT,
-    honest_affected      BIGINT,
-    caught_by_scenario   JSONB,               -- {"ACCOUNT_TAKEOVER": 120, ...}
-    recomputed_not_live  TEXT[]   NOT NULL DEFAULT '{}',  -- counters rebuilt but never live
-    sample_request_ids   TEXT[]   NOT NULL DEFAULT '{}',  -- up to 20 matches to inspect
-    PRIMARY KEY (job_id, position)
-);
 ```
 
 There is **no API key table**. Admin API keys are `name:SHA-256-hash` pairs read from an environment variable or an external config file at startup ([12 Security and privacy](12-security-and-privacy.md) §6). Postgres only sees a key's **name**, in the `created_by` / `published_by` / `requested_by` columns.
@@ -349,28 +330,23 @@ WHERE status <> 'ACTIVE'
       LIMIT 7);
 ```
 
-#### `backtest_jobs` and `backtest_results`
+#### `backtest_jobs`
 
-| Column (jobs) | Meaning |
+This table is also the job queue: the worker takes the oldest `QUEUED` row. So waiting jobs survive a restart.
+
+| Column | Meaning |
 |---|---|
 | `status` | `QUEUED` → `RUNNING` → `SUCCEEDED` / `FAILED` / `CANCELLED`. |
-| `range_from`, `range_to` | The time range to test, `[from, to)`. Replay starts 24 hours earlier to warm up counters ([03 Design doc](03-design-doc.md) §8). If that warm-up start is older than the oldest segment, the job still runs with a `COUNTERS_NOT_WARM` warning ([05 API spec](05-api-spec.md) B1). |
-| `candidate_rule_version_ids` | The saved rule versions to test, usually drafts. A plain array, not a join table: jobs are short-lived reports, and the IDs are checked when the job is created. |
-| `inline_rules` | Rules sent inline in the request (05 B1). They are stored only with this job, never as rules. Saved plus inline rules: 1 to 50 per job. |
-| `replay_mode` | The mode used: the one requested, or for `AUTO`, `FACTS` if every feature the candidates need was recorded live, otherwise `RECOMPUTE`. |
-| `label_file` | Optional labels file name: a plain file name looked up in the configured labels folder (§7, [05 API spec](05-api-spec.md) B1). The labels are read only by the report step; they never enter the engine or the journal. |
-| `progress_pct`, `records_read` | Progress, so the API can show it. |
-| `warnings` | For example "counter `count(device,1h)` was recomputed, not live". |
+| `range_from`, `range_to` | The time range to test, `[from, to)`. |
+| `rules` | A copy of each rule: ID, version (null for an inline rule), checkpoint, condition, action. Rule versions never change, so a copy can't become wrong, and saved and inline rules stay in the order they were given. |
+| `only_recorded_facts` | The job must fail rather than rebuild a counter. |
+| `replay_mode` | How it was done: `FACTS` if everything the rules need was recorded live, otherwise `RECOMPUTE`. |
+| `label_file` | Optional labels file name: a plain file name looked up in the configured labels folder (§7, [05 API spec](05-api-spec.md) B1). The labels are read only for the report; they never enter the engine or the journal. |
+| `progress_pct`, `records_read` | Progress, saved about once a second. The same statement tells the worker whether the job was cancelled. |
+| `result` | All numbers and warnings. One JSON document, because it is only ever written and read as a whole. |
 | `error_message`, timestamps, `requested_by` | The usual. |
 
-| Column (results) | Meaning |
-|---|---|
-| `position`, `rule_id`, `rule_version_id` | Which candidate this row is for. `rule_version_id` is NULL for an inline rule. |
-| `requests_evaluated`, `matched`, `matched_amount_paise` | How many requests at the rule's checkpoint were checked, how many the rule matched, and their total amount (FR-42). |
-| `labelled_requests`, `frauds_total`, `frauds_caught`, `honest_total`, `honest_affected` | Filled only when a label file is given. "Caught" = fraud the rule matched. "Affected" = honest requests the rule matched. |
-| `caught_by_scenario` | Frauds caught per scenario (account takeover, mule…). |
-| `recomputed_not_live` | Counters this rule used that were never kept live, so they were built during replay ([03 Design doc](03-design-doc.md) §8). |
-| `sample_request_ids` | Up to 20 matched requests, so the analyst can look at real examples. |
+The first migration had other columns and a table `backtest_results`. `V2__backtests.sql` replaced them before anything used them.
 
 ### 2.4 Indexes and why
 
@@ -642,9 +618,9 @@ Notes:
 ### 3.8 Retention
 
 - The journal writer sweeps each time it starts a new file, so about once an hour. It deletes segments whose hour ended more than **7 days** ago (`prahari.journal.retention`).
-- A segment being read by a running back-test is skipped until the job finishes (each open reader holds a reference count on its files). Built with back-tests in M11.
+- While a back-test runs, the sweeper deletes nothing from 24 hours before its range onwards, not even when the disk is nearly full.
 - **Low-disk emergency mode:** if free disk space drops below a threshold (default 10% or 5 GB, whichever is larger), the sweeper deletes the oldest segments early, but **never anything from the last 48 hours**. Recovery needs 24 hours; the extra 24 hours are a safety margin. This trades back-test history for keeping the journal alive. See [07 Failure modes](07-failure-modes.md).
-- If a back-test's warm-up start (`from − 24h`) is older than the oldest remaining segment, the job still runs, and its result carries a `COUNTERS_NOT_WARM` warning ([05 API spec](05-api-spec.md) B1).
+- If a back-test must rebuild a counter and its warm-up start is older than the oldest remaining segment, the job still runs, and its result carries a `COUNTERS_NOT_WARM` warning ([05 API spec](05-api-spec.md) B1).
 - **A full disk never blocks decisions and never silently drops records.** If writes fail, the writer keeps retrying, its bounded queue fills, and new requests get `FALLBACK_OVERLOAD` before any counter is touched ([03 Design doc](03-design-doc.md) §11, [07 Failure modes](07-failure-modes.md) FM-JRN-1).
 
 ### 3.9 Reading the journal: torn writes vs real corruption (FR-39)
@@ -974,7 +950,7 @@ The run file holds the seed (FR-51), rate, scenario mix, start time, simulator v
 
 **Where the files live:** in the configured labels folder (`data/sim/` by default). Each file name is unique per run (start time + seed), so a back-test request can name one by its plain file name ([05 API spec](05-api-spec.md) B1). Names with `/`, `\` or `..` are refused, so the API can't read other files.
 
-**How back-testing uses it:** the job reads the file into a map from `requestId` hash to a one-byte label and scenario. Requests with no label are counted as "unlabelled" and left out of fraud and honest totals. Labels are used only for the report: they never enter the engine, rule evaluation or the journal (FR-49).
+**How back-testing uses it:** the job reads the file into a map from `requestId` hash to scenario and incident. Requests with no label are counted as "unlabelled" and left out of fraud and honest totals. Labels are used only for the report: they never enter the engine, rule evaluation or the journal (FR-49).
 
 ---
 
