@@ -388,6 +388,18 @@ public final class CounterTable {
         return slotByKey.size();
     }
 
+    /** About how much memory this table takes, for limits. */
+    public long memoryBytes() {
+        long perKey = 2 * Long.BYTES + (long) windows.length * Long.BYTES;
+        perKey += 4 * 2 * Long.BYTES; // the map from key to slot, at most a quarter full after it grew
+        for (CounterSpec spec : specs) {
+            perKey += spec.kind() == CounterKind.DISTINCT
+                    ? Window.BUCKETS * Integer.BYTES + Integer.BYTES + Long.BYTES
+                    : Window.BUCKETS * Long.BYTES;
+        }
+        return capacity * perKey + pool.memoryBytes();
+    }
+
     /** Events dropped because they were older than the whole window, per window in use. */
     public long outOfWindowDrops() {
         long total = 0;

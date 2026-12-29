@@ -59,6 +59,8 @@ public final class JournalWriter implements AutoCloseable {
     /** When the oldest record that is not on disk yet was handed over, or {@link #NOTHING_WAITS}. */
     private volatile long waitingSince = NOTHING_WAITS;
 
+    private volatile long heldFromMicros = Long.MAX_VALUE;
+
     private volatile boolean running;
     private volatile Throwable failure;
     private Thread thread;
@@ -90,6 +92,14 @@ public final class JournalWriter implements AutoCloseable {
         this.files = files;
         this.nanoTime = nanoTime;
         Files.createDirectories(config.dir());
+    }
+
+    /**
+     * Keeps every segment with records from this moment on, however old, until the next call.
+     * {@code Long.MAX_VALUE} keeps none. For a reader that works on old segments, such as a back-test.
+     */
+    public void holdFrom(long micros) {
+        heldFromMicros = micros;
     }
 
     public synchronized void start() {
@@ -182,7 +192,12 @@ public final class JournalWriter implements AutoCloseable {
     private boolean open(long hour) {
         try {
             JournalRetention.sweep(
-                    config.dir(), hour, config.retention(), JournalRetention.Disk.of(config.dir()), listener);
+                    config.dir(),
+                    hour,
+                    config.retention(),
+                    heldFromMicros,
+                    JournalRetention.Disk.of(config.dir()),
+                    listener);
         } catch (IOException e) {
             listener.writeFailed(e); // keeping old files does no harm
         }

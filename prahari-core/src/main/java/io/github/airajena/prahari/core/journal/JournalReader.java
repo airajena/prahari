@@ -6,6 +6,8 @@ import java.nio.ByteOrder;
 import java.nio.channels.FileChannel;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -76,7 +78,8 @@ public final class JournalReader {
      * @throws JournalFormatException if a newer build wrote a file
      */
     public void read(Visitor visitor) throws IOException {
-        read(SegmentName.list(dir), 0, visitor);
+        List<SegmentName> names = SegmentName.list(dir);
+        read(names, 0, names.size(), Long.MAX_VALUE, visitor);
     }
 
     /**
@@ -101,7 +104,42 @@ public final class JournalReader {
         if (first > 0) {
             visitor.olderFilesSkipped();
         }
-        read(names, first, visitor);
+        read(names, first, names.size(), Long.MAX_VALUE, visitor);
+    }
+
+    /**
+     * Reads the records received in {@code [fromMicros, untilMicros]}, and some around them, because it
+     * starts at a full hour. Records are only nearly sorted by receive time, so read a little further than
+     * the last moment that matters.
+     *
+     * <p>Works while the journal is being written: a half-written last record is a torn tail.
+     *
+     * @throws java.nio.file.NoSuchFileException if a file is deleted meanwhile
+     * @throws JournalFormatException if a newer build wrote a file
+     */
+    public void readRange(long fromMicros, long untilMicros, Visitor visitor) throws IOException {
+        List<SegmentName> names = SegmentName.list(dir);
+        int first = 0;
+        while (first < names.size() && names.get(first).hourStartMicros() < SegmentName.hourOf(fromMicros)) {
+            first++;
+        }
+        int end = first;
+        while (end < names.size() && names.get(end).hourStartMicros() <= untilMicros) {
+            end++;
+        }
+        if (first > 0) {
+            visitor.olderFilesSkipped();
+        }
+        // The file after the last one tells whether a torn end is normal. Older ones may be deleted any time.
+        read(names.subList(first, Math.min(end + 1, names.size())), 0, end - first, untilMicros, visitor);
+    }
+
+    /** The hours that have at least one file, oldest first. */
+    public List<Instant> hours() throws IOException {
+        return SegmentName.list(dir).stream()
+                .map(name -> Instant.EPOCH.plus(name.hourStartMicros(), ChronoUnit.MICROS))
+                .distinct()
+                .toList();
     }
 
     private boolean hasRecords(SegmentName name) throws IOException {
@@ -110,13 +148,15 @@ public final class JournalReader {
         }
     }
 
-    private void read(List<SegmentName> names, int first, Visitor visitor) throws IOException {
-        visitor.files(names.size() - first);
+    /** Reads the files from {@code first} up to {@code end}, each until the first record after {@code untilMicros}. */
+    private void read(List<SegmentName> names, int first, int end, long untilMicros, Visitor visitor)
+            throws IOException {
+        visitor.files(end - first);
         List<SegmentHeader> headers = new ArrayList<>(names.size());
         for (SegmentName name : names) {
             headers.add(header(name));
         }
-        for (int i = first; i < names.size(); i++) {
+        for (int i = first; i < end; i++) {
             SegmentHeader header = headers.get(i);
             SegmentHeader following = i + 1 < headers.size() ? headers.get(i + 1) : null;
             if (header == null) {
@@ -129,7 +169,7 @@ public final class JournalReader {
                                 names.get(i).toString(),
                                 midBoot ? before.bootId() : UNKNOWN_BOOT,
                                 midBoot ? before.shardCount() : 0);
-                        readRecords(names.get(i), file, 0, false, visitor);
+                        readRecords(names.get(i), file, 0, false, untilMicros, visitor);
                     } else {
                         visitor.damage(
                                 new Damage(Damage.Kind.TORN_TAIL, names.get(i).toString(), 0, file.size));
@@ -141,7 +181,7 @@ public final class JournalReader {
             boolean lastOfBoot = following == null || following.bootId() != header.bootId();
             visitor.segment(names.get(i).toString(), header.bootId(), header.shardCount());
             try (Window file = new Window(names.get(i))) {
-                readRecords(names.get(i), file, SegmentHeader.BYTES, lastOfBoot, visitor);
+                readRecords(names.get(i), file, SegmentHeader.BYTES, lastOfBoot, untilMicros, visitor);
             }
         }
     }
@@ -152,7 +192,8 @@ public final class JournalReader {
         }
     }
 
-    private static void readRecords(SegmentName name, Window file, long from, boolean mayBeTorn, Visitor visitor)
+    private static void readRecords(
+            SegmentName name, Window file, long from, boolean mayBeTorn, long untilMicros, Visitor visitor)
             throws IOException {
         long pos = from;
         while (pos < file.size) {
@@ -163,6 +204,9 @@ public final class JournalReader {
                     decision = RecordCodec.decode(file.buffer, file.index(pos));
                 } catch (JournalFormatException e) {
                     throw new JournalFormatException(name + " at byte " + pos + ": " + e.getMessage());
+                }
+                if (decision.receiveMicros() > untilMicros) {
+                    return;
                 }
                 visitor.decision(decision);
                 pos += length;

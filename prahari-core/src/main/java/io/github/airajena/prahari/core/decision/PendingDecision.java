@@ -202,23 +202,9 @@ public final class PendingDecision {
         PayeeProfile knownPayee = profiles.payees().get(request.payeeId());
         userProfileMissing = knownUser == null;
         payeeProfileMissing = knownPayee == null;
-        UserProfile user = knownUser == null ? UserProfile.MISSING : knownUser;
-        PayeeProfile payee = knownPayee == null ? PayeeProfile.MISSING : knownPayee;
         active.setRequestFacts(request, out);
         for (ActiveRules.FieldRead read : plan.profileFields()) {
-            int slot = read.slot();
-            switch (read.field()) {
-                case PROFILE_USER_EXISTS -> out.setBool(slot, knownUser != null);
-                case PROFILE_USER_ACCOUNT_AGE_DAYS -> out.setLong(slot, user.accountAgeDays());
-                case PROFILE_USER_TXN_COUNT_30D -> out.setLong(slot, user.txnCount30d());
-                case PROFILE_USER_AVG_AMOUNT_30D -> out.setLong(slot, user.avgAmount30dPaise());
-                case PROFILE_USER_MAX_AMOUNT_30D -> out.setLong(slot, user.maxAmount30dPaise());
-                case PROFILE_PAYEE_EXISTS -> out.setBool(slot, knownPayee != null);
-                case PROFILE_PAYEE_ACCOUNT_AGE_DAYS -> out.setLong(slot, payee.accountAgeDays());
-                case PROFILE_PAYEE_DISTINCT_PAYERS_30D -> out.setLong(slot, payee.distinctPayers30d());
-                case PROFILE_PAYEE_IS_MERCHANT -> out.setBool(slot, payee.merchant());
-                default -> throw new IllegalStateException(read.field() + " is not a profile field");
-            }
+            ActiveRules.setProfileFact(read.field(), read.slot(), knownUser, knownPayee, out);
         }
         return out;
     }

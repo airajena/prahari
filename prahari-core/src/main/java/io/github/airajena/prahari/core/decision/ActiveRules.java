@@ -3,6 +3,8 @@ package io.github.airajena.prahari.core.decision;
 import io.github.airajena.prahari.core.Checkpoint;
 import io.github.airajena.prahari.core.counter.CounterSpec;
 import io.github.airajena.prahari.core.counter.EntityType;
+import io.github.airajena.prahari.core.profile.PayeeProfile;
+import io.github.airajena.prahari.core.profile.UserProfile;
 import io.github.airajena.prahari.core.rule.CheckpointPlan;
 import io.github.airajena.prahari.core.rule.CompiledRule;
 import io.github.airajena.prahari.core.rule.Fact;
@@ -147,6 +149,30 @@ public final class ActiveRules {
                 case PAYEE_IS_NEW -> out.setBool(slot, request.payeeIsNew());
                 default -> throw new IllegalStateException(read.field() + " is not available yet");
             }
+        }
+    }
+
+    /**
+     * Fills in one fact from the profiles.
+     *
+     * @param knownUser the payer's profile, or {@code null} if there is none: rules then see the defaults (FR-25)
+     * @param knownPayee likewise for the payee
+     */
+    public static void setProfileFact(
+            FeatureField field, int slot, UserProfile knownUser, PayeeProfile knownPayee, Facts out) {
+        UserProfile user = knownUser == null ? UserProfile.MISSING : knownUser;
+        PayeeProfile payee = knownPayee == null ? PayeeProfile.MISSING : knownPayee;
+        switch (field) {
+            case PROFILE_USER_EXISTS -> out.setBool(slot, knownUser != null);
+            case PROFILE_USER_ACCOUNT_AGE_DAYS -> out.setLong(slot, user.accountAgeDays());
+            case PROFILE_USER_TXN_COUNT_30D -> out.setLong(slot, user.txnCount30d());
+            case PROFILE_USER_AVG_AMOUNT_30D -> out.setLong(slot, user.avgAmount30dPaise());
+            case PROFILE_USER_MAX_AMOUNT_30D -> out.setLong(slot, user.maxAmount30dPaise());
+            case PROFILE_PAYEE_EXISTS -> out.setBool(slot, knownPayee != null);
+            case PROFILE_PAYEE_ACCOUNT_AGE_DAYS -> out.setLong(slot, payee.accountAgeDays());
+            case PROFILE_PAYEE_DISTINCT_PAYERS_30D -> out.setLong(slot, payee.distinctPayers30d());
+            case PROFILE_PAYEE_IS_MERCHANT -> out.setBool(slot, payee.merchant());
+            default -> throw new IllegalStateException(field + " is not a profile field");
         }
     }
 

@@ -31,14 +31,17 @@ final class JournalRetention {
 
     private JournalRetention() {}
 
-    static void sweep(Path dir, long nowMicros, Duration keep, Disk disk, JournalListener listener) throws IOException {
+    /** @param heldFromMicros segments with records from here on are being read, so they stay */
+    static void sweep(Path dir, long nowMicros, Duration keep, long heldFromMicros, Disk disk, JournalListener listener)
+            throws IOException {
         List<SegmentName> oldestFirst = SegmentName.list(dir);
         long free = disk.free();
         for (SegmentName segment : oldestFirst) {
             long ageMicros = nowMicros - (segment.hourStartMicros() + SegmentName.HOUR_MICROS);
             boolean expired = ageMicros > keep.toNanos() / 1_000;
             boolean mayGoEarly = ageMicros > NEVER_DELETE.toNanos() / 1_000 && new Disk(free, disk.total()).isLow();
-            if (!expired && !mayGoEarly) {
+            boolean held = segment.hourStartMicros() + SegmentName.HOUR_MICROS > heldFromMicros;
+            if (held || !expired && !mayGoEarly) {
                 return; // the rest are newer
             }
             Path file = segment.in(dir);

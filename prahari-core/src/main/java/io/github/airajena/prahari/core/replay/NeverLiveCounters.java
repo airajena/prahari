@@ -27,6 +27,15 @@ public final class NeverLiveCounters implements JournalReader.Visitor {
 
     public static final String LABEL = "recomputed (not live)";
 
+    /**
+     * Once a record this much newer was read, no older one can follow. So whoever wants every decision up
+     * to some moment must read this much further.
+     */
+    public static final long HORIZON_MICROS = ShardOrder.HORIZON_MICROS;
+
+    /** A waiting record with its texts, facts and lists. */
+    private static final long BYTES_PER_RECORD = 1_000;
+
     /** Receives every decision, in global sequence order. */
     @FunctionalInterface
     public interface Listener {
@@ -115,6 +124,15 @@ public final class NeverLiveCounters implements JournalReader.Visitor {
             throw new IllegalArgumentException(spec + " is not one of " + specs);
         }
         return at;
+    }
+
+    /** About how much memory the counters and the waiting records take. */
+    public long memoryBytes() {
+        long bytes = waiting.size() * BYTES_PER_RECORD;
+        for (CounterTable table : tables) {
+            bytes += table == null ? 0 : table.memoryBytes();
+        }
+        return bytes;
     }
 
     /** Records found twice in the journal and counted once. */

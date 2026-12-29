@@ -34,6 +34,7 @@ final class LongSetPool {
     private final int[] freeArrayTop = new int[CLASSES];
 
     private long misses;
+    private long allocatedCells;
 
     /**
      * @param prefilledSmallSets how many minimum-size arrays to create up front, so warm-up doesn't
@@ -46,6 +47,7 @@ final class LongSetPool {
         for (int i = 0; i < prefilledSmallSets; i++) {
             pushFreeArray(new long[MIN_CAPACITY]);
         }
+        allocatedCells = (long) prefilledSmallSets * MIN_CAPACITY;
     }
 
     /** Returns a handle to a new, empty set. */
@@ -128,6 +130,11 @@ final class LongSetPool {
         return misses;
     }
 
+    /** About how much memory the sets take. Arrays are never given back. */
+    long memoryBytes() {
+        return allocatedCells * Long.BYTES + setArrays.length * (long) (Long.BYTES + Integer.BYTES);
+    }
+
     private long[] grow(int handle) {
         long[] old = setArrays[handle];
         if (old.length >= MAX_CAPACITY) {
@@ -167,6 +174,7 @@ final class LongSetPool {
             return array;
         }
         misses++;
+        allocatedCells += capacity;
         return new long[capacity];
     }
 

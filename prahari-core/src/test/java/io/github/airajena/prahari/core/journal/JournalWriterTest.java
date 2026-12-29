@@ -278,10 +278,16 @@ class JournalWriterTest {
         };
         Duration week = Duration.ofDays(7);
         long roomy = 1L << 40;
-        JournalRetention.sweep(dir, HOUR, week, new JournalRetention.Disk(roomy, roomy), listener);
+        long aBacktestReadsFrom = HOUR - 169 * SegmentName.HOUR_MICROS;
+        JournalRetention.sweep(dir, HOUR, week, aBacktestReadsFrom, new JournalRetention.Disk(1, roomy), listener);
+        assertThat(deleted).as("a segment that is being read stays").hasSize(2);
+        deleted.clear();
+        Files.write(new SegmentName(HOUR - 200 * SegmentName.HOUR_MICROS, 0).in(dir), new byte[10]);
+        Files.write(new SegmentName(HOUR - 170 * SegmentName.HOUR_MICROS, 0).in(dir), new byte[10]);
+        JournalRetention.sweep(dir, HOUR, week, Long.MAX_VALUE, new JournalRetention.Disk(roomy, roomy), listener);
         assertThat(deleted).as("older than 168 hours after their hour ended").hasSize(2);
 
-        JournalRetention.sweep(dir, HOUR, week, new JournalRetention.Disk(1, roomy), listener);
+        JournalRetention.sweep(dir, HOUR, week, Long.MAX_VALUE, new JournalRetention.Disk(1, roomy), listener);
         assertThat(SegmentName.list(dir))
                 .extracting(s -> (HOUR - s.hourStartMicros()) / SegmentName.HOUR_MICROS)
                 .containsExactly(49L, 48L, 1L);
