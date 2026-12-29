@@ -144,6 +144,65 @@ class CounterTableTest {
         assertThat(users.keyCount()).isEqualTo(100);
     }
 
+    /** A copy of a table this big takes some 100 ms, longer than any caller waits for its answer. */
+    @Test
+    void growingNeverCopiesTheKeysThatAreThere() {
+        com.sun.management.ThreadMXBean threads =
+                (com.sun.management.ThreadMXBean) java.lang.management.ManagementFactory.getThreadMXBean();
+        java.util.SplittableRandom random = new java.util.SplittableRandom(1);
+        long worst = 0;
+        for (int i = 0; i < 100_000; i++) {
+            long key = random.nextLong();
+            long before = threads.getCurrentThreadAllocatedBytes();
+            users.add(key, T0, PAYMENT, 1, 0);
+            worst = Math.max(worst, threads.getCurrentThreadAllocatedBytes() - before);
+        }
+        assertThat(users.keyCount()).isEqualTo(100_000);
+        assertThat(worst).as("most bytes that one event allocated").isBetween(1L, 200_000L);
+    }
+
+    @Test
+    void theCapIsForDifferentPayersNotForHowOftenTheyCome() {
+        CounterSpec distinct = spec(EntityType.PAYEE, CounterKind.DISTINCT, Window.ONE_HOUR, PAYMENT);
+        CounterTable payees = new CounterTable(EntityType.PAYEE, List.of(distinct), 1, 3);
+        long[] values = new long[1];
+        for (int i = 0; i < 12; i++) {
+            long mask = payees.readAndAdd(9L, T0 + i * 5 * MINUTE, PAYMENT, 1, i % 3, values);
+            assertThat(mask).isZero();
+        }
+        assertThat(values[0]).isEqualTo(3);
+        assertThat(payees.distinctSkips()).isZero();
+    }
+
+    @Test
+    void payerSetsOfEvictedKeysAndDroppedCountersAreUsedAgain() {
+        CounterSpec distinct = spec(EntityType.PAYEE, CounterKind.DISTINCT, Window.ONE_HOUR, PAYMENT);
+        CounterSpec count = spec(EntityType.PAYEE, CounterKind.COUNT, Window.ONE_HOUR, PAYMENT);
+        CounterTable payees = new CounterTable(EntityType.PAYEE, List.of(distinct, count), 1);
+        long empty = payees.memoryBytes();
+        payManyTo(payees, 1L, T0);
+        long made = payees.distinctPoolMisses();
+        assertThat(made).isPositive();
+        assertThat(payees.memoryBytes()).isGreaterThan(empty + 1_000 * 16);
+
+        assertThat(payees.sweep(1, T0 + 27 * HOUR)).isEqualTo(1);
+        // Two keys that both start small: one alone would get the slot, and with it a set that was kept.
+        payees.add(2L, T0 + 27 * HOUR, ADD_PAYEE, 0, 0);
+        payManyTo(payees, 3L, T0 + 27 * HOUR);
+        assertThat(payees.distinctPoolMisses()).as("after an eviction").isEqualTo(made);
+
+        CounterTable later = payees.withSpecs(List.of(count)).withSpecs(List.of(count, distinct));
+        later.add(3L, T0 + 27 * HOUR, ADD_PAYEE, 0, 0);
+        payManyTo(later, 4L, T0 + 27 * HOUR);
+        assertThat(later.distinctPoolMisses()).as("after a publish").isEqualTo(made);
+    }
+
+    private static void payManyTo(CounterTable payees, long payee, long time) {
+        for (long payer = 1; payer <= 1_000; payer++) {
+            payees.add(payee, time, PAYMENT, 1, payer);
+        }
+    }
+
     @Test
     void specsMustMatchTheTableEntity() {
         assertThatThrownBy(() -> new CounterTable(

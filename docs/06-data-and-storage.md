@@ -728,22 +728,21 @@ Why not simply send old events to the new shards? Because shards switch counters
 
 Each shard owns its keys. Inside, it keeps one **table per entity type** (user, device, payee, pair). Each table has:
 
-- **A primitive hash map** from `keyHash` (`long`) to a slot number (`int`). "Primitive" means no `Long` or `String` objects: the map stores raw numbers in arrays (Agrona or fastutil, picked by benchmark). Load factor 0.5.
-- **Slot arrays**, one entry per key, side by side ("column" layout):
+- **A primitive hash map** from `keyHash` (`long`) to a slot number. "Primitive" means no `Long` or `String` objects: the map stores raw numbers in arrays (Agrona). It is split into 64 smaller maps by the first bits of the hash, so growing one of them is quick. Load factor 0.5.
+- **Pages of 256 slots.** Each page has one array per item below, one entry per key, side by side ("column" layout):
 
 | Array | Per slot | Meaning |
 |---|---|---|
 | `keyHash[]` | `long` | The key's hash (needed when evicting). |
-| `lastEventMicros[]` | `long` | Receive time of the key's newest event. Used by eviction. |
-| `head1m[]`, `head1h[]`, `head24h[]` | `long` each, only for window sizes in use | The absolute bucket number of the newest bucket (event time ÷ bucket size). Shared by all counters of that window size on this key. |
-| One **counter column** per counter spec in use | 12 `long`s (96 bytes) | The 12-bucket ring for one counter, such as `count(user,1h)`. Stored as one big `long[]`: slot `s` uses positions `12s` to `12s+11`. |
-| `distinctHandles[]` (payee only) | 12 `int`s per distinct counter | Handles to the per-bucket sets (§4.3). |
-| `saturatedUntil[]` (payee only) | `long` | See §4.3. |
-| `freeSlots` | an `int` stack | Slot numbers freed by eviction, reused for new keys. |
+| `lastEventMicros[]` | `long` | Receive time of the key's newest event. Divided by the bucket size it gives the newest bucket of each window. Also used by eviction. |
+| One **counter column** per counter spec in use | 12 `long`s (96 bytes) | The 12-bucket ring for one counter, such as `count(user,1h)`. Stored as one `long[]` per page: slot `s` uses positions `12s` to `12s+11`. |
+| One **distinct column** per distinct counter (payee only) | the payer set, 12 `int`s and 3 more numbers | See §4.3. |
+
+The table also keeps `freeSlots`, a stack of slot numbers freed by eviction and reused for new keys.
 
 A **counter spec** is one counter as the compiler names it: entity type + kind (count, sum, distinct) + window + **checkpoint**, for example "count of `PAYMENT` events per user over 1 hour". The checkpoint is part of the spec because a counter can be limited to one checkpoint ([04 Rule language spec](04-rule-language-spec.md) §7.3, [03 Design doc](03-design-doc.md) §7). So `count(user, 24h, ADD_PAYEE)` (payees added in 24 hours) and `count(user, 24h, PAYMENT)` are two separate columns.
 
-All arrays are sized at startup from `prahari.shard.expected-keys` with room to spare. If a shard ever fills up, it doubles its arrays. That copy creates garbage and pauses the shard briefly, so the setting should be large enough that it never happens in a benchmark.
+**Why pages?** The first version had one big array per column and doubled all of them when a table was full. Under load that stopped the shard for 22 ms at 65,000 keys and for 145 ms at 262,000 keys, far longer than the time limit of 20 ms ([09](09-benchmark-plan.md) §7.3). With pages, a new key that finds no free slot adds one page of 256 slots, and nothing is ever copied. So no setting for the expected number of keys is needed.
 
 ### 4.2 Buckets and rollover
 
@@ -759,19 +758,21 @@ Reading a window "as of" the event's time is the sum of the buckets inside `(t �
 
 ### 4.3 Distinct sets
 
-The design doc keeps **one set of payer hashes per bucket** ([03 Design doc](03-design-doc.md) §7). Here is how that fits the allocation-free rule:
+Each payee key has **one set of payer hashes per distinct counter**. Next to each payer stands the newest bucket that payer paid in. Here is how that fits the allocation-free rule:
 
-- Each set is an open-addressed `long[]` (a hash set stored in a plain array, no objects per entry), with a power-of-two size: 8, 16, 32 … up to 16,384.
-- Sets come from a **per-shard pool** of free arrays, one free list per size. A set that fills past half its size moves to the next size: take a bigger array from the pool, copy, return the small one. When a bucket rolls over, its array goes back to the pool.
-- The pool is filled at startup. In steady state, no new arrays are created. Only if the pool runs dry does the shard allocate a new one, counted in `prahari_distinct_pool_misses_total`. The JFR allocation test (NFR-7) runs in steady state after warm-up.
-- **Reading** the distinct count means counting the union of up to 12 sets. The shard keeps one reusable scratch set for this, so the read creates no objects either.
-- **The cap (FR-21):** each key may hold at most 10,000 stored payer entries across its buckets. An insert that would go past the cap is skipped, and `saturatedUntil` is set to the current bucket + 12. The counter reports `saturated = true` until that bucket has left the window. After that, every bucket in the window was filled while unsaturated, so the count is honest again.
+- The set is an open-addressed `long[]` (a hash set stored in a plain array, no objects per entry): payer, bucket, payer, bucket, and so on, with a power of two of such cells, from 4 up to 16,384.
+- **Counting is free.** For each of the 12 buckets the shard keeps the number of payers whose newest bucket it is, and the total of all 12. When a bucket leaves the window, exactly those payers are gone, so the shard subtracts one number. Reading the distinct count is reading the total.
+- A payer that has left stays in the array until the array is two thirds full. Then the shard moves the payers that still count to an array that fits, larger or smaller, and forgets the rest.
+- Arrays come from a **per-table pool**, one free list per size. An array goes back to the pool when it is replaced, when its key is evicted, or when no payer is left. In steady state, no new arrays are created. Only if there is no free array of a size does the shard allocate one, counted in `prahari_distinct_pool_misses_total`. The allocation test (NFR-7) runs in steady state after warm-up.
+- **The cap (FR-21):** each key counts at most 10,000 different payers. A new payer past the cap is skipped, and `saturatedUntil` is set to the current bucket + 12. The counter reports `saturated = true` until that bucket has left the window. After that, nobody was skipped in any bucket of the window, so the count is honest again.
+
+**Why not one set per bucket?** That was the first version: 12 small sets, and a read counted the payers in all of them together. With 9,000 payers one read took 106 µs, and a popular shop is read with every payment to it. Now it takes about 50 ns, with any number of payers ([09](09-benchmark-plan.md) §7.3). It also counted a payer who came back in another bucket twice towards the cap.
 
 ### 4.4 When a publish changes which counters are kept
 
 Prahari keeps only counters some active rule uses (FR-19). So a publish can add or remove counter columns. Two things matter: a short pause, and exact replay.
 
-1. **A short pause.** The shard makes the new columns itself, between two messages. Measured on the reference laptop (15 tries each): with 50,000 keys in a table, a switch takes about 1 to 2 ms; with 200,000 keys, about 3 ms to add two columns and about 9 ms (worst 21 ms) to drop a distinct counter. A publish is a rare, human action, and the time limit covers the few requests that wait. The first plan was to have the publisher build the columns in advance. That needs a hand-over between threads while tables grow, so it is kept as the next step if this pause ever matters.
+1. **A short pause.** The shard only notes the new list of columns, which takes the same short time however many keys there are. Each page gets its new columns, and loses the old ones, when one of its 256 keys is used next. (The first version changed all keys at once, which took 9 ms, worst 21 ms, with 200,000 keys.) The memory of dropped columns is therefore freed little by little. A counter that is dropped and added again counts as a new one, also in pages that were not used in between.
 2. **Exact replay.** Every shard message carries its request's rule-set version. When a shard sees a message whose version is **higher** than its current layout version, it switches before applying that message: it attaches the new columns (new counters start at zero, the "cold start" of design doc §10) and drops columns no longer needed. Messages carrying an older version don't change the layout. Such a request (one in flight during the publish) gets its counters by name, and a counter that was just dropped reads as 0. No rule in the new rule set uses that counter, so only a rule that has just been removed or changed can see the 0, for a few milliseconds.
 
 The switch happens at a precise point in the shard's event order: the first event carrying the new version. That point is recorded in the journal (each record has `ruleSetVersion` and `shardSeq`), so recompute switches at exactly the same point. Removing a column and later adding it back starts it cold again, the same way in both.
@@ -784,43 +785,42 @@ NFR-6 says heap use must stay under 2 GB with 200,000 active users. Here is the 
 
 | Entity | Keys active in 24 h | Counters kept per key | Bytes per key |
 |---|---|---|---|
-| User | 200,000 | Payment count 1m / 1h / 24h, payment sum 1h / 24h, add-payee count 1h / 24h: 7 counters | 16 (hash, last event) + 24 (3 heads) + 7 × 96 = **712** |
-| Device | 240,000 (1.2 per user) | Count 1h / 24h | 16 + 16 + 2 × 96 = **224** |
-| Payee | 100,000 | Count 1h, sum 24h, distinct payers 1h | 16 + 16 + 2 × 96 + 48 (handles) + 8 = **280** |
-| Pair (user→payee) | 600,000 (3 per user) | Count 24h, sum 24h | 16 + 8 + 2 × 96 = **216** |
+| User | 200,000 | Payment count 1m / 1h / 24h, payment sum 1h / 24h, add-payee count 1h / 24h: 7 counters | 16 (hash, last event) + 7 × 96 = **688** |
+| Device | 240,000 (1.2 per user) | Count 1h / 24h | 16 + 2 × 96 = **208** |
+| Payee | 100,000 | Count 1h, sum 24h, distinct payers 1h | 16 + 2 × 96 + 68 (distinct column) = **276** |
+| Pair (user→payee) | 600,000 (3 per user) | Count 24h, sum 24h | 16 + 2 × 96 = **208** |
 
-Each key also costs about 24 bytes in the hash map (2 cells of 12 bytes at load factor 0.5).
+Each key also costs about 48 bytes in the hash map (cells of 16 bytes, a quarter to half of them in use).
 
 **Counter memory:**
 
 | Item | Calculation | Memory |
 |---|---|---|
-| Users | 200,000 × (712 + 24) | 147 MB |
-| Devices | 240,000 × (224 + 24) | 60 MB |
-| Payees | 100,000 × (280 + 24) | 30 MB |
-| Pairs | 600,000 × (216 + 24) | 144 MB |
-| Distinct sets, ordinary payees | 100,000 × about 4 non-empty buckets × 80 bytes | 32 MB |
-| Distinct sets, 100 saturated "mule-like" payees | 100 × 10,000 entries × about 24 bytes (sets kept under half full) | 24 MB |
-| **Subtotal** | | **437 MB** |
-| **With 1.5× room for array headroom** | | **~660 MB** |
+| Users | 200,000 × (688 + 48) | 147 MB |
+| Devices | 240,000 × (208 + 48) | 61 MB |
+| Payees | 100,000 × (276 + 48) | 32 MB |
+| Pairs | 600,000 × (208 + 48) | 154 MB |
+| Payer sets, ordinary payees | 100,000 × 80 bytes | 8 MB |
+| Payer sets, 100 saturated "mule-like" payees | 100 × 16,384 cells × 16 bytes | 26 MB |
+| **Total** | | **~430 MB** |
 
 **Whole heap:**
 
 | Part | At 1,000 req/s | At 5,000 req/s | Notes |
 |---|---|---|---|
-| Counters | 660 MB | 660 MB | Above. |
+| Counters | 430 MB | 430 MB | Above. Pages need no room to spare. |
 | Idempotency cache | 150 MB | 750 MB | 10 minutes of requests × ~250 bytes each (§5). Grows with request rate, not users. |
 | Profiles | 70 MB | 70 MB | ~35 MB steady; doubles briefly during a reload (old and new both in memory). |
 | Journal writer queue | 39 MB | 39 MB | Worst case: 65,536 queued records × ~600 bytes. Only full if the disk stalls. |
 | Back-test private counter store | 100 MB | 100 MB | Keeps only the counters candidate rules need (usually 1 to 3), not all of them. |
 | gRPC, Spring, caches, everything else | 150 MB | 150 MB | Rough guess. |
-| **Total** | **~1.17 GB** | **~1.77 GB** | |
+| **Total** | **~0.94 GB** | **~1.54 GB** | |
 
 What this tells us:
 
-- **It fits under 2 GB, but at 5,000 req/s the margin is only about 230 MB.** The biggest single item at high rates is the idempotency cache, not the counters.
+- **It fits under 2 GB, but at 5,000 req/s the margin is only about 460 MB.** The biggest single item at high rates is the idempotency cache, not the counters.
 - **First lever if the test fails:** shrink idempotency entries (§5 lists how).
-- **V2 snapshots** add a copy of one shard's state while it is being written (about 660 MB ÷ N, so ~165 MB with 4 shards). At 5,000 req/s that would bring the total near 1.93 GB. See §6.
+- **V2 snapshots** add a copy of one shard's state while it is being written (about 430 MB ÷ N, so ~110 MB with 4 shards). At 5,000 req/s that would bring the total near 1.65 GB. See §6.
 - Run with `-Xmx3g`. A garbage collector needs free space to work well, so "heap use under 2 GB" means the **live data after a full GC** stays under 2 GB.
 
 ### 4.6 The eviction sweep (FR-20)
@@ -891,8 +891,8 @@ data/snapshots/shard-03/snap-000000000088412.snap        (88412 = shardSeq)
 |---|---|
 | **Header** (64 bytes) | `magic` = `PRHS`, `formatVersion u16`, `headerLength u16`, `shardId u16`, `shardCount u16`, `bootId i64`, `shardSeq i64` (last event included), `newestEventMicros i64`, `layoutRuleSetVersion i64` (which counter columns exist), `keyCount u32`, reserved, `headerCrc u32`. |
 | **Layout section** | The list of counter specs (entity type, kind, window, checkpoint) in column order. |
-| **Per entity table** | `entityType u8`, `slotCount u32`, then per key: `keyHash i64`, `lastEventMicros i64`, the head values, then all 12 buckets of each column. Free slots are not written. |
-| **Distinct section** | Per payee key and bucket: `count u16`, then that many payer hashes (`i64`). |
+| **Per entity table** | `entityType u8`, `slotCount u32`, then per key: `keyHash i64`, `lastEventMicros i64`, then all 12 buckets of each column. Free slots are not written. |
+| **Distinct section** | Per payee key: `count u16`, then for that many payers: payer hash (`i64`) and the newest bucket it paid in (`i64`). |
 | **Footer** | `bodyCrc u32` (CRC32C of everything after the header), then ASCII `END!`. |
 
 **Writing safely:** write to `snap-….snap.tmp`, fsync the file, rename it to its final name (a rename is atomic: other readers see the old state or the new file, never half), then fsync the directory so the rename itself survives a crash. Keep the 2 newest snapshots per shard.
@@ -1000,7 +1000,7 @@ These fill gaps the design doc left open. Each is the smallest sensible choice. 
 17. **There is no API key table.** Keys come from configuration ([12 Security and privacy](12-security-and-privacy.md) §6); Postgres stores only key names in its "who did it" columns (§2.2).
 18. **Counters use a column layout**: one `long[]` per counter spec (entity, kind, window and checkpoint) per entity table, a shared bucket head per window size per key (§4.1).
 19. **Layout changes after a publish happen lazily and deterministically**: a shard switches layout on the first message carrying a higher rule-set version. New columns are pre-allocated by the publisher, so the shard never pauses or allocates for a publish (§4.4).
-20. **Distinct sets use pooled power-of-two `long[]` arrays.** Saturation is sticky until the saturated buckets leave the window (`saturatedUntil`) (§4.3).
+20. **One payer set per key, in pooled power-of-two `long[]` arrays, with the newest bucket of each payer** (since M12; before, one set per bucket). Saturation is sticky until the saturated buckets leave the window (`saturatedUntil`) (§4.3).
 21. **Eviction threshold is 26 hours of inactivity** by shard event time (24 h + one 2 h bucket) (§4.6).
 22. **Idempotency cache has a 5-million-entry safety cap** and caches fallback decisions too (§5).
 23. **V2 snapshots: the shard copies, a separate thread writes.** Chunked "fuzzy" snapshots with per-key sequence numbers are the planned fix if the copy pause is too long. Snapshots are ignored if the shard count changed (§6).

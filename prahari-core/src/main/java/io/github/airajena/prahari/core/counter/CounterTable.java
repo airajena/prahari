@@ -10,17 +10,17 @@ import org.agrona.collections.Long2LongHashMap;
 /**
  * All counters of one entity type inside one shard.
  *
- * <p>Keys are 64-bit hashes mapped to slot numbers. Each counter spec is a "column": one {@code
- * long[]} holding a 12-bucket ring per slot ({@code 12 * slot} to {@code 12 * slot + 11}). All
- * counters of the same window on a key share one bucket head (the absolute number of the newest
- * bucket).
+ * <p>Keys are 64-bit hashes mapped to slot numbers. Slots live in pages of {@link #PAGE_SLOTS}, and each page
+ * has one "column" per counter: for a count or sum one {@code long[]} with a 12-bucket ring per slot, for a
+ * distinct counter a {@link DistinctColumn}. A new key that finds no free slot adds a page, so nothing is ever
+ * copied, and growing never holds up the shard for long.
  *
  * <p>The central operation is {@link #readAndAdd}: return every counter's value <em>before</em>
  * the event, then add the event. Time comes only from the event's timestamp, never from the wall
  * clock, so replaying the same events in the same order gives exactly the same values.
  *
  * <p>Not thread-safe. Exactly one thread (the shard owner) may use a table. In steady state (keys
- * already present, set pool warm) {@code readAndAdd} allocates nothing.
+ * already present, payer sets warm) {@code readAndAdd} allocates nothing.
  */
 public final class CounterTable {
 
@@ -29,34 +29,94 @@ public final class CounterTable {
 
     public static final int DEFAULT_DISTINCT_CAP = 10_000;
 
-    private static final int NO_SET = -1;
+    /** Keys per page. Making a page takes some 10 µs, which is the longest that growing holds up an event. */
+    static final int PAGE_SLOTS = 256;
+
+    private static final int PAGE_SHIFT = Integer.numberOfTrailingZeros(PAGE_SLOTS);
+    private static final int INDEX_PARTS = 64;
+    private static final int INDEX_SHIFT = Long.SIZE - Integer.numberOfTrailingZeros(INDEX_PARTS);
     private static final long FREE = Long.MIN_VALUE;
 
+    /**
+     * One counter from the publish that brought it until the one that drops it. The same counter in a later
+     * rule set is another object, so nobody takes the old values for its own.
+     */
+    private static final class Column {
+        private final CounterSpec spec;
+
+        Column(CounterSpec spec) {
+            this.spec = spec;
+        }
+    }
+
+    /** The counters of {@link #PAGE_SLOTS} keys. */
+    private static final class Page {
+        private final long[] keyHashes = new long[PAGE_SLOTS];
+        private final long[] lastEventMicros = new long[PAGE_SLOTS];
+        private Column[] columns = {};
+        /** Per column, or {@code null} for a distinct counter: 12 buckets for each key. */
+        private long[][] rings = {};
+        /** Per column, or {@code null} for a count or sum. */
+        private DistinctColumn[] distinct = {};
+
+        Page() {
+            Arrays.fill(lastEventMicros, FREE);
+        }
+
+        /** Keeps the columns that are in both lists, starts the new ones at zero and drops the others. */
+        void changeTo(Column[] next, PayerCells pool) {
+            long[][] nextRings = new long[next.length][];
+            DistinctColumn[] nextDistinct = new DistinctColumn[next.length];
+            for (int i = 0; i < next.length; i++) {
+                int old = indexOf(columns, next[i]);
+                if (old >= 0) {
+                    nextRings[i] = rings[old];
+                    nextDistinct[i] = distinct[old];
+                } else if (next[i].spec.kind() == CounterKind.DISTINCT) {
+                    nextDistinct[i] = new DistinctColumn(PAGE_SLOTS);
+                } else {
+                    nextRings[i] = new long[PAGE_SLOTS * Window.BUCKETS];
+                }
+            }
+            for (int i = 0; i < columns.length; i++) {
+                if (distinct[i] != null && indexOf(next, columns[i]) < 0) {
+                    distinct[i].releaseAll(pool);
+                }
+            }
+            columns = next;
+            rings = nextRings;
+            distinct = nextDistinct;
+        }
+
+        private static int indexOf(Column[] columns, Column column) {
+            for (int i = 0; i < columns.length; i++) {
+                if (columns[i] == column) {
+                    return i;
+                }
+            }
+            return -1;
+        }
+    }
+
     private final EntityType entity;
-    private final CounterSpec[] specs;
+    private final Column[] columns;
+    private final List<CounterSpec> specs;
     private final Window[] windows;
-    private final int[] windowOfSpec;
+    private final int[] windowOfColumn;
     private final boolean[][] addsAt;
     private final int distinctCap;
 
-    private final Long2LongHashMap slotByKey;
-    private int capacity;
+    private final Long2LongHashMap[] slotByKey;
+    private Page[] pages;
+    private int pageCount;
     private int highWater;
+    private int keyCount;
     private int[] freeSlots;
     private int freeTop;
-
-    private long[] keyHashes;
-    private long[] lastEventMicros;
-    private long[][] heads;
-    private long[][] rings;
-    private int[][] setHandles;
-    private int[][] distinctEntries;
-    private long[][] saturatedUntil;
-
-    private final LongSetPool pool;
-    private final UnionCounter union;
+    private final PayerCells pool;
 
     private final long[] eventBucket;
+    private final long[] heads;
     private final boolean[] dropped;
     private long outOfWindowDrops;
     private long distinctSkips;
@@ -66,103 +126,56 @@ public final class CounterTable {
         this(entity, specs, initialCapacity, DEFAULT_DISTINCT_CAP);
     }
 
+    /** @param initialCapacity keys to make room for now. More are always possible */
     public CounterTable(EntityType entity, List<CounterSpec> specs, int initialCapacity, int distinctCap) {
+        this(entity, specs.stream().map(Column::new).toArray(Column[]::new), distinctCap, null, initialCapacity);
         if (initialCapacity < 1) {
             throw new IllegalArgumentException("initialCapacity must be positive");
         }
-        if (specs.size() > 64) {
+        int wanted = Math.ceilDiv(initialCapacity, PAGE_SLOTS);
+        while (pageCount < wanted) {
+            addPage();
+        }
+    }
+
+    /** @param from the table whose keys to take over, or {@code null} */
+    private CounterTable(EntityType entity, Column[] columns, int distinctCap, CounterTable from, int capacity) {
+        if (columns.length > 64) {
             throw new IllegalArgumentException("at most 64 counters per entity table");
         }
         this.entity = entity;
-        this.specs = specs.toArray(new CounterSpec[0]);
+        this.columns = columns;
+        this.specs = Arrays.stream(columns).map(c -> c.spec).toList();
         this.distinctCap = distinctCap;
         this.windows = windowsOf(entity, specs);
-        this.windowOfSpec = windowIndexes(this.specs, windows);
-        this.addsAt = addsByCheckpoint(this.specs);
-        this.eventBucket = new long[windows.length];
-        this.dropped = new boolean[windows.length];
-
-        this.capacity = initialCapacity;
-        this.slotByKey = new Long2LongHashMap(initialCapacity * 2, 0.5f, -1L);
-        this.freeSlots = new int[16];
-        this.keyHashes = new long[capacity];
-        this.lastEventMicros = new long[capacity];
-        Arrays.fill(lastEventMicros, FREE);
-        this.heads = new long[windows.length][capacity];
-        this.rings = new long[this.specs.length][];
-        this.setHandles = new int[this.specs.length][];
-        this.distinctEntries = new int[this.specs.length][];
-        this.saturatedUntil = new long[this.specs.length][];
-        for (int i = 0; i < this.specs.length; i++) {
-            newColumn(i);
-        }
-        boolean hasDistinct = hasDistinct(this.specs);
-        this.pool = new LongSetPool(hasDistinct ? initialCapacity : 0);
-        this.union = hasDistinct ? new UnionCounter(distinctCap) : null;
-    }
-
-    /** Takes over {@code from}'s keys and shared columns. See {@link #withSpecs}. */
-    private CounterTable(CounterTable from, List<CounterSpec> newSpecs) {
-        this.entity = from.entity;
-        this.specs = newSpecs.toArray(new CounterSpec[0]);
-        this.distinctCap = from.distinctCap;
-        this.windows = windowsOf(entity, newSpecs);
-        this.windowOfSpec = windowIndexes(specs, windows);
+        this.windowOfColumn = specs.stream()
+                .mapToInt(s -> Arrays.asList(windows).indexOf(s.window()))
+                .toArray();
         this.addsAt = addsByCheckpoint(specs);
         this.eventBucket = new long[windows.length];
+        this.heads = new long[windows.length];
         this.dropped = new boolean[windows.length];
-
-        this.capacity = from.capacity;
-        this.highWater = from.highWater;
-        this.slotByKey = from.slotByKey;
-        this.freeSlots = from.freeSlots;
-        this.freeTop = from.freeTop;
-        this.keyHashes = from.keyHashes;
-        this.lastEventMicros = from.lastEventMicros;
-        this.sweepCursor = from.sweepCursor;
-        this.distinctSkips = from.distinctSkips;
-        this.outOfWindowDrops = from.outOfWindowDrops;
-        this.pool = from.pool;
-        this.union = from.union != null ? from.union : hasDistinct(specs) ? new UnionCounter(distinctCap) : null;
-
-        this.heads = new long[windows.length][];
-        for (int w = 0; w < windows.length; w++) {
-            int old = Arrays.asList(from.windows).indexOf(windows[w]);
-            if (old >= 0) {
-                heads[w] = from.heads[old];
-            } else {
-                heads[w] = new long[capacity];
-                for (int slot = 0; slot < highWater; slot++) {
-                    if (lastEventMicros[slot] != FREE) {
-                        heads[w][slot] = windows[w].bucketOf(lastEventMicros[slot]);
-                    }
-                }
+        if (from == null) {
+            slotByKey = new Long2LongHashMap[INDEX_PARTS];
+            for (int i = 0; i < INDEX_PARTS; i++) {
+                slotByKey[i] = new Long2LongHashMap(Math.max(8, 2 * capacity / INDEX_PARTS), 0.5f, -1L);
             }
-        }
-
-        this.rings = new long[specs.length][];
-        this.setHandles = new int[specs.length][];
-        this.distinctEntries = new int[specs.length][];
-        this.saturatedUntil = new long[specs.length][];
-        for (int i = 0; i < from.specs.length; i++) {
-            if (from.specs[i].kind() == CounterKind.DISTINCT && !newSpecs.contains(from.specs[i])) {
-                for (int index = 0; index < highWater * Window.BUCKETS; index++) {
-                    if (from.setHandles[i][index] != NO_SET) {
-                        pool.release(from.setHandles[i][index]);
-                    }
-                }
-            }
-        }
-        for (int i = 0; i < specs.length; i++) {
-            int old = Arrays.asList(from.specs).indexOf(specs[i]);
-            if (old >= 0) {
-                rings[i] = from.rings[old];
-                setHandles[i] = from.setHandles[old];
-                distinctEntries[i] = from.distinctEntries[old];
-                saturatedUntil[i] = from.saturatedUntil[old];
-            } else {
-                newColumn(i);
-            }
+            pages = new Page[16];
+            freeSlots = new int[16];
+            boolean hasDistinct = specs.stream().anyMatch(s -> s.kind() == CounterKind.DISTINCT);
+            pool = new PayerCells(hasDistinct ? capacity : 0);
+        } else {
+            slotByKey = from.slotByKey;
+            pages = from.pages;
+            pageCount = from.pageCount;
+            highWater = from.highWater;
+            keyCount = from.keyCount;
+            freeSlots = from.freeSlots;
+            freeTop = from.freeTop;
+            pool = from.pool;
+            outOfWindowDrops = from.outOfWindowDrops;
+            distinctSkips = from.distinctSkips;
+            sweepCursor = from.sweepCursor;
         }
     }
 
@@ -170,10 +183,17 @@ public final class CounterTable {
      * Changes which counters are kept, for a rule-set publish (06 §4.4). Counters in both lists keep
      * their values, new counters start at zero for every key, and the others are dropped.
      *
-     * <p>The returned table takes over this one's arrays, so this table must not be used again.
+     * <p>Takes the same short time however many keys there are, because each page changes only when it is used
+     * next. The returned table takes over this one's pages, so this table must not be used again.
      */
     public CounterTable withSpecs(List<CounterSpec> newSpecs) {
-        return new CounterTable(this, newSpecs);
+        Column[] next = newSpecs.stream()
+                .map(spec -> {
+                    int old = specs.indexOf(spec);
+                    return old >= 0 ? columns[old] : new Column(spec);
+                })
+                .toArray(Column[]::new);
+        return new CounterTable(entity, next, distinctCap, this, 0);
     }
 
     /**
@@ -182,54 +202,29 @@ public final class CounterTable {
      */
     public void copyKeysTo(LongFunction<CounterTable> tableOf) {
         for (int slot = 0; slot < highWater; slot++) {
-            if (lastEventMicros[slot] != FREE) {
-                tableOf.apply(keyHashes[slot]).copyKeyFrom(this, slot);
+            Page page = pageOf(slot);
+            int s = slot % PAGE_SLOTS;
+            if (page.lastEventMicros[s] != FREE) {
+                tableOf.apply(page.keyHashes[s]).copyKeyFrom(this, page, s);
             }
         }
     }
 
-    private void copyKeyFrom(CounterTable from, int fromSlot) {
-        if (!Arrays.equals(specs, from.specs) || slotByKey.containsKey(from.keyHashes[fromSlot])) {
+    private void copyKeyFrom(CounterTable from, Page fromPage, int fromS) {
+        long keyHash = fromPage.keyHashes[fromS];
+        if (!specs.equals(from.specs) || indexPart(keyHash).containsKey(keyHash)) {
             throw new IllegalArgumentException("can only copy new keys between tables with the same counters");
         }
-        int slot = slotFor(from.keyHashes[fromSlot], from.lastEventMicros[fromSlot]);
-        for (int w = 0; w < windows.length; w++) {
-            heads[w][slot] = from.heads[w][fromSlot];
-        }
-        int base = slot * Window.BUCKETS;
-        int fromBase = fromSlot * Window.BUCKETS;
-        for (int i = 0; i < specs.length; i++) {
-            if (specs[i].kind() != CounterKind.DISTINCT) {
-                System.arraycopy(from.rings[i], fromBase, rings[i], base, Window.BUCKETS);
-                continue;
+        int slot = slotFor(keyHash, fromPage.lastEventMicros[fromS]);
+        Page page = pageOf(slot);
+        int s = slot % PAGE_SLOTS;
+        for (int i = 0; i < columns.length; i++) {
+            if (page.distinct[i] != null) {
+                page.distinct[i].copy(s, fromPage.distinct[i], fromS, pool);
+            } else {
+                System.arraycopy(
+                        fromPage.rings[i], fromS * Window.BUCKETS, page.rings[i], s * Window.BUCKETS, Window.BUCKETS);
             }
-            for (int p = 0; p < Window.BUCKETS; p++) {
-                int fromHandle = from.setHandles[i][fromBase + p];
-                if (fromHandle == NO_SET) {
-                    continue;
-                }
-                int handle = pool.acquire();
-                setHandles[i][base + p] = handle;
-                for (long value : from.pool.cells(fromHandle)) {
-                    if (value != 0) {
-                        pool.add(handle, value);
-                    }
-                }
-            }
-            distinctEntries[i][slot] = from.distinctEntries[i][fromSlot];
-            saturatedUntil[i][slot] = from.saturatedUntil[i][fromSlot];
-        }
-    }
-
-    private void newColumn(int i) {
-        if (specs[i].kind() == CounterKind.DISTINCT) {
-            setHandles[i] = new int[capacity * Window.BUCKETS];
-            Arrays.fill(setHandles[i], NO_SET);
-            distinctEntries[i] = new int[capacity];
-            saturatedUntil[i] = new long[capacity];
-            Arrays.fill(saturatedUntil[i], Long.MIN_VALUE);
-        } else {
-            rings[i] = new long[capacity * Window.BUCKETS];
         }
     }
 
@@ -246,24 +241,12 @@ public final class CounterTable {
         return used.toArray(new Window[0]);
     }
 
-    private static int[] windowIndexes(CounterSpec[] specs, Window[] windows) {
-        int[] indexes = new int[specs.length];
-        for (int i = 0; i < specs.length; i++) {
-            indexes[i] = Arrays.asList(windows).indexOf(specs[i].window());
-        }
-        return indexes;
-    }
-
-    private static boolean[][] addsByCheckpoint(CounterSpec[] specs) {
-        boolean[][] adds = new boolean[Checkpoint.values().length][specs.length];
-        for (int i = 0; i < specs.length; i++) {
-            adds[specs[i].checkpoint().ordinal()][i] = true;
+    private static boolean[][] addsByCheckpoint(List<CounterSpec> specs) {
+        boolean[][] adds = new boolean[Checkpoint.values().length][specs.size()];
+        for (int i = 0; i < specs.size(); i++) {
+            adds[specs.get(i).checkpoint().ordinal()][i] = true;
         }
         return adds;
-    }
-
-    private static boolean hasDistinct(CounterSpec[] specs) {
-        return Arrays.stream(specs).anyMatch(s -> s.kind() == CounterKind.DISTINCT);
     }
 
     /**
@@ -281,71 +264,101 @@ public final class CounterTable {
      */
     public long readAndAdd(
             long keyHash, long eventMicros, Checkpoint checkpoint, long amountPaise, long distinctValue, long[] out) {
-        int slot = moveTo(keyHash, eventMicros);
-        long saturatedMask = read(slot, out);
-        add(slot, checkpoint, amountPaise, distinctValue);
+        int slot = slotFor(keyHash, eventMicros);
+        Page page = pageOf(slot);
+        int s = slot % PAGE_SLOTS;
+        moveTo(page, s, eventMicros);
+        long saturatedMask = read(page, s, out);
+        add(page, s, checkpoint, amountPaise, distinctValue);
         return saturatedMask;
     }
 
-    /** Like {@link #readAndAdd}, but without reading, which is most of the work. For recovery. */
+    /** Like {@link #readAndAdd}, but without reading. For recovery. */
     public void add(long keyHash, long eventMicros, Checkpoint checkpoint, long amountPaise, long distinctValue) {
-        add(moveTo(keyHash, eventMicros), checkpoint, amountPaise, distinctValue);
+        int slot = slotFor(keyHash, eventMicros);
+        Page page = pageOf(slot);
+        int s = slot % PAGE_SLOTS;
+        moveTo(page, s, eventMicros);
+        add(page, s, checkpoint, amountPaise, distinctValue);
     }
 
-    /** Finds the key's slot and moves its windows forward to this event. */
-    private int moveTo(long keyHash, long eventMicros) {
-        int slot = slotFor(keyHash, eventMicros);
-        if (eventMicros > lastEventMicros[slot]) {
-            lastEventMicros[slot] = eventMicros;
-        }
-
+    /** Moves the key's windows forward to this event. The newest bucket is always that of the newest event. */
+    private void moveTo(Page page, int s, long eventMicros) {
+        long last = page.lastEventMicros[s];
         for (int w = 0; w < windows.length; w++) {
             long bucket = windows[w].bucketOf(eventMicros);
+            long head = windows[w].bucketOf(last);
             eventBucket[w] = bucket;
-            long head = heads[w][slot];
+            heads[w] = Math.max(head, bucket);
+            dropped[w] = bucket <= head - Window.BUCKETS;
             if (bucket > head) {
-                advance(slot, w, head, bucket);
-                dropped[w] = false;
-            } else if (bucket <= head - Window.BUCKETS) {
-                dropped[w] = true;
+                advance(page, s, w, head, bucket);
+            } else if (dropped[w]) {
                 outOfWindowDrops++;
-            } else {
-                dropped[w] = false;
             }
         }
-        return slot;
+        if (eventMicros > last) {
+            page.lastEventMicros[s] = eventMicros;
+        }
     }
 
-    private long read(int slot, long[] out) {
+    /** Empties the buckets that fall out of the window. */
+    private void advance(Page page, int s, int w, long oldHead, long newHead) {
+        long first = Math.max(oldHead, newHead - Window.BUCKETS) + 1;
+        for (int i = 0; i < columns.length; i++) {
+            if (windowOfColumn[i] != w) {
+                continue;
+            }
+            if (page.distinct[i] != null) {
+                page.distinct[i].advance(s, oldHead, newHead, pool);
+                continue;
+            }
+            for (long bucket = first; bucket <= newHead; bucket++) {
+                page.rings[i][s * Window.BUCKETS + Window.ringPosition(bucket)] = 0;
+            }
+        }
+    }
+
+    private long read(Page page, int s, long[] out) {
         long saturatedMask = 0L;
-        for (int i = 0; i < specs.length; i++) {
-            if (specs[i].kind() == CounterKind.DISTINCT) {
-                if (saturatedUntil[i][slot] > heads[windowOfSpec[i]][slot]) {
-                    saturatedMask |= 1L << i;
-                    out[i] = distinctCap;
-                } else {
-                    out[i] = distinctCount(i, slot);
-                }
+        for (int i = 0; i < columns.length; i++) {
+            DistinctColumn distinct = page.distinct[i];
+            if (distinct == null) {
+                out[i] = ringSum(page.rings[i], s * Window.BUCKETS);
+            } else if (distinct.isSaturated(s, heads[windowOfColumn[i]])) {
+                saturatedMask |= 1L << i;
+                out[i] = distinctCap;
             } else {
-                out[i] = ringSum(rings[i], slot);
+                out[i] = distinct.count(s);
             }
         }
         return saturatedMask;
     }
 
-    private void add(int slot, Checkpoint checkpoint, long amountPaise, long distinctValue) {
+    private static long ringSum(long[] ring, int base) {
+        long sum = 0;
+        for (int p = 0; p < Window.BUCKETS; p++) {
+            sum += ring[base + p];
+        }
+        return sum;
+    }
+
+    private void add(Page page, int s, Checkpoint checkpoint, long amountPaise, long distinctValue) {
         boolean[] adds = addsAt[checkpoint.ordinal()];
-        for (int i = 0; i < specs.length; i++) {
-            int w = windowOfSpec[i];
+        for (int i = 0; i < columns.length; i++) {
+            int w = windowOfColumn[i];
             if (!adds[i] || dropped[w]) {
                 continue;
             }
-            long bucket = eventBucket[w];
-            int index = slot * Window.BUCKETS + Window.ringPosition(bucket);
-            switch (specs[i].kind()) {
-                case COUNT -> rings[i][index]++;
-                case SUM -> rings[i][index] += amountPaise;
-                case DISTINCT -> addDistinct(i, slot, index, bucket, distinctValue);
+            int index = s * Window.BUCKETS + Window.ringPosition(eventBucket[w]);
+            switch (columns[i].spec.kind()) {
+                case COUNT -> page.rings[i][index]++;
+                case SUM -> page.rings[i][index] += amountPaise;
+                case DISTINCT -> {
+                    if (!page.distinct[i].add(s, distinctValue, eventBucket[w], heads[w], distinctCap, pool)) {
+                        distinctSkips++;
+                    }
+                }
             }
         }
     }
@@ -365,13 +378,33 @@ public final class CounterTable {
                 sweepCursor = 0;
             }
             int slot = sweepCursor++;
-            long last = lastEventMicros[slot];
+            Page page = pageOf(slot);
+            long last = page.lastEventMicros[slot % PAGE_SLOTS];
             if (last != FREE && newestEventMicros - last > EVICT_AFTER_MICROS) {
-                evict(slot);
+                evict(page, slot);
                 evicted++;
             }
         }
         return evicted;
+    }
+
+    private void evict(Page page, int slot) {
+        int s = slot % PAGE_SLOTS;
+        for (int i = 0; i < columns.length; i++) {
+            if (page.distinct[i] != null) {
+                page.distinct[i].clear(s, pool);
+            } else {
+                Arrays.fill(page.rings[i], s * Window.BUCKETS, (s + 1) * Window.BUCKETS, 0L);
+            }
+        }
+        long keyHash = page.keyHashes[s];
+        indexPart(keyHash).remove(keyHash);
+        keyCount--;
+        page.lastEventMicros[s] = FREE;
+        if (freeTop == freeSlots.length) {
+            freeSlots = Arrays.copyOf(freeSlots, freeTop * 2);
+        }
+        freeSlots[freeTop++] = slot;
     }
 
     public EntityType entity() {
@@ -379,23 +412,23 @@ public final class CounterTable {
     }
 
     public List<CounterSpec> specs() {
-        return List.of(specs);
+        return specs;
     }
 
     public int keyCount() {
-        return slotByKey.size();
+        return keyCount;
     }
 
     /** About how much memory this table takes, for limits. */
     public long memoryBytes() {
-        long perKey = 2 * Long.BYTES + (long) windows.length * Long.BYTES;
-        perKey += 4 * 2 * Long.BYTES; // the map from key to slot, at most a quarter full after it grew
+        long perKey = 2 * Long.BYTES;
+        perKey += 4 * 2 * Long.BYTES; // the index from key to slot, at most a quarter full after it grew
         for (CounterSpec spec : specs) {
             perKey += spec.kind() == CounterKind.DISTINCT
-                    ? Window.BUCKETS * Integer.BYTES + Integer.BYTES + Long.BYTES
+                    ? Window.BUCKETS * Integer.BYTES + 4 * Integer.BYTES + Long.BYTES
                     : Window.BUCKETS * Long.BYTES;
         }
-        return capacity * perKey + pool.memoryBytes();
+        return (long) pageCount * PAGE_SLOTS * perKey + pool.memoryBytes();
     }
 
     /** Events dropped because they were older than the whole window, counted once per window in use. */
@@ -408,13 +441,27 @@ public final class CounterTable {
         return distinctSkips;
     }
 
-    /** Times the distinct-set pool had to allocate a new array. */
+    /** Times a set for a distinct counter had to be allocated, because none of that size was free. */
     public long distinctPoolMisses() {
         return pool.misses();
     }
 
+    /** Hashes are random in every bit. The shard number comes from the low ones, so this uses the high ones. */
+    private Long2LongHashMap indexPart(long keyHash) {
+        return slotByKey[(int) (keyHash >>> INDEX_SHIFT)];
+    }
+
+    private Page pageOf(int slot) {
+        Page page = pages[slot >> PAGE_SHIFT];
+        if (page.columns != columns) {
+            page.changeTo(columns, pool);
+        }
+        return page;
+    }
+
     private int slotFor(long keyHash, long eventMicros) {
-        long existing = slotByKey.get(keyHash);
+        Long2LongHashMap index = indexPart(keyHash);
+        long existing = index.get(keyHash);
         if (existing != -1L) {
             return (int) existing;
         }
@@ -422,144 +469,25 @@ public final class CounterTable {
         if (freeTop > 0) {
             slot = freeSlots[--freeTop];
         } else {
-            if (highWater == capacity) {
-                grow(capacity * 2);
-            }
             slot = highWater++;
+            if (slot >> PAGE_SHIFT == pageCount) {
+                addPage();
+            }
         }
-        slotByKey.put(keyHash, slot);
-        keyHashes[slot] = keyHash;
-        lastEventMicros[slot] = eventMicros;
-        for (int w = 0; w < windows.length; w++) {
-            heads[w][slot] = windows[w].bucketOf(eventMicros);
-        }
+        index.put(keyHash, slot);
+        keyCount++;
+        Page page = pages[slot >> PAGE_SHIFT];
+        page.keyHashes[slot % PAGE_SLOTS] = keyHash;
+        page.lastEventMicros[slot % PAGE_SLOTS] = eventMicros;
         return slot;
     }
 
-    /** Moves a window's head forward, zeroing the buckets that fall out of the window. */
-    private void advance(int slot, int w, long head, long newHead) {
-        long steps = Math.min(newHead - head, Window.BUCKETS);
-        for (long k = 1; k <= steps; k++) {
-            int position = Window.ringPosition(newHead - steps + k);
-            int index = slot * Window.BUCKETS + position;
-            for (int i = 0; i < specs.length; i++) {
-                if (windowOfSpec[i] != w) {
-                    continue;
-                }
-                if (specs[i].kind() == CounterKind.DISTINCT) {
-                    releaseSet(i, slot, index);
-                } else {
-                    rings[i][index] = 0L;
-                }
-            }
+    private void addPage() {
+        if (pageCount == pages.length) {
+            pages = Arrays.copyOf(pages, pageCount * 2);
         }
-        heads[w][slot] = newHead;
-    }
-
-    private void addDistinct(int spec, int slot, int index, long bucket, long value) {
-        int handle = setHandles[spec][index];
-        if (handle != NO_SET && pool.contains(handle, value)) {
-            return;
-        }
-        if (distinctEntries[spec][slot] >= distinctCap) {
-            // Skipped values make the count too low until this bucket leaves the window.
-            saturatedUntil[spec][slot] = Math.max(saturatedUntil[spec][slot], bucket + Window.BUCKETS);
-            distinctSkips++;
-            return;
-        }
-        if (handle == NO_SET) {
-            handle = pool.acquire();
-            setHandles[spec][index] = handle;
-        }
-        pool.add(handle, value);
-        distinctEntries[spec][slot]++;
-    }
-
-    private long distinctCount(int spec, int slot) {
-        int base = slot * Window.BUCKETS;
-        int nonEmpty = 0;
-        int onlyHandle = NO_SET;
-        for (int p = 0; p < Window.BUCKETS; p++) {
-            int handle = setHandles[spec][base + p];
-            if (handle != NO_SET && pool.size(handle) > 0) {
-                nonEmpty++;
-                onlyHandle = handle;
-            }
-        }
-        if (nonEmpty == 0) {
-            return 0;
-        }
-        if (nonEmpty == 1) {
-            return pool.size(onlyHandle);
-        }
-        long count = 0;
-        for (int p = 0; p < Window.BUCKETS; p++) {
-            int handle = setHandles[spec][base + p];
-            if (handle != NO_SET) {
-                count += union.addAll(pool.cells(handle));
-            }
-        }
-        union.clear();
-        return count;
-    }
-
-    private static long ringSum(long[] ring, int slot) {
-        int base = slot * Window.BUCKETS;
-        long sum = 0;
-        for (int p = 0; p < Window.BUCKETS; p++) {
-            sum += ring[base + p];
-        }
-        return sum;
-    }
-
-    private void releaseSet(int spec, int slot, int index) {
-        int handle = setHandles[spec][index];
-        if (handle != NO_SET) {
-            distinctEntries[spec][slot] -= pool.size(handle);
-            pool.release(handle);
-            setHandles[spec][index] = NO_SET;
-        }
-    }
-
-    private void evict(int slot) {
-        int base = slot * Window.BUCKETS;
-        for (int i = 0; i < specs.length; i++) {
-            if (specs[i].kind() == CounterKind.DISTINCT) {
-                for (int p = 0; p < Window.BUCKETS; p++) {
-                    releaseSet(i, slot, base + p);
-                }
-                distinctEntries[i][slot] = 0;
-                saturatedUntil[i][slot] = Long.MIN_VALUE;
-            } else {
-                Arrays.fill(rings[i], base, base + Window.BUCKETS, 0L);
-            }
-        }
-        slotByKey.remove(keyHashes[slot]);
-        lastEventMicros[slot] = FREE;
-        if (freeTop == freeSlots.length) {
-            freeSlots = Arrays.copyOf(freeSlots, freeTop * 2);
-        }
-        freeSlots[freeTop++] = slot;
-    }
-
-    private void grow(int newCapacity) {
-        keyHashes = Arrays.copyOf(keyHashes, newCapacity);
-        lastEventMicros = Arrays.copyOf(lastEventMicros, newCapacity);
-        Arrays.fill(lastEventMicros, capacity, newCapacity, FREE);
-        for (int w = 0; w < windows.length; w++) {
-            heads[w] = Arrays.copyOf(heads[w], newCapacity);
-        }
-        for (int i = 0; i < specs.length; i++) {
-            if (specs[i].kind() == CounterKind.DISTINCT) {
-                setHandles[i] = Arrays.copyOf(setHandles[i], newCapacity * Window.BUCKETS);
-                Arrays.fill(setHandles[i], capacity * Window.BUCKETS, newCapacity * Window.BUCKETS, NO_SET);
-                distinctEntries[i] = Arrays.copyOf(distinctEntries[i], newCapacity);
-                saturatedUntil[i] = Arrays.copyOf(saturatedUntil[i], newCapacity);
-                Arrays.fill(saturatedUntil[i], capacity, newCapacity, Long.MIN_VALUE);
-            } else {
-                rings[i] = Arrays.copyOf(rings[i], newCapacity * Window.BUCKETS);
-            }
-        }
-        capacity = newCapacity;
+        Page page = new Page();
+        page.changeTo(columns, pool);
+        pages[pageCount++] = page;
     }
 }

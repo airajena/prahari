@@ -196,7 +196,7 @@ Each window is a ring of **12 buckets**:
 
 ### Distinct counters
 
-Each bucket keeps a small set of payer IDs (64-bit hashes). The distinct count for a window is the size of the union of its buckets' sets. Each key is capped at 10,000 values; past that, the counter reports `saturated` (FR-21). Exact sets were chosen over approximate structures like HyperLogLog to keep the logic simple and exact at this scale.
+Each payee keeps a set of payer IDs (64-bit hashes), each with the newest bucket that payer was seen in, and the number of payers per bucket. The distinct count for a window is the sum of those numbers. Each key is capped at 10,000 payers; past that, the counter reports `saturated` (FR-21). Exact sets were chosen over approximate structures like HyperLogLog to keep the logic simple and exact at this scale.
 
 ### Keys and memory
 

@@ -7,7 +7,7 @@ import java.lang.management.ManagementFactory;
 import org.junit.jupiter.api.Test;
 
 /**
- * NFR-7: in steady state (keys already present, set pool warm), {@code readAndAdd} must allocate
+ * NFR-7: in steady state (keys already present, payer sets warm), {@code readAndAdd} must allocate
  * nothing, so the garbage collector has no reason to pause a shard.
  */
 class CounterTableAllocationTest {
@@ -23,7 +23,7 @@ class CounterTableAllocationTest {
         long[] out = new long[table.specs().size()];
 
         // Warm-up covers more than 24 h of event time, so every window (including the 24 h one)
-        // has filled all 12 buckets and the set pool holds every array steady state needs.
+        // has filled all 12 buckets and the free lists hold every array steady state needs.
         long time = run(table, out, T0, 400_000);
 
         long before = threads.getCurrentThreadAllocatedBytes();

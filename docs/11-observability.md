@@ -174,7 +174,7 @@ Columns: **type** (counter / gauge / histogram), **labels**, and **why it matter
 | `prahari_shard_keys` | Gauge | `shard` | Number of counter keys held. Tracks memory use (NFR-6). It should rise and then level off as eviction catches up. |
 | `prahari_shard_evictions_total` | Counter | `shard` | Keys removed after 26 hours with no events, measured in event time (FR-20). If this stays at zero for more than a day while keys grow, the eviction sweep is broken (runbook §8.6). |
 | `prahari_distinct_saturations_total` | Counter | `shard` | Values that a distinct counter did not count because it already had 10,000 (FR-21). Expected for giant payees. A sudden rise can mean a rule is tracking the wrong thing. |
-| `prahari_distinct_pool_misses_total` | Counter | `shard` | Sets for distinct counters that had to be created because the pool was empty ([06 §4](06-data-and-storage.md)). Rises at the start and with new payees, then stays flat. |
+| `prahari_distinct_pool_misses_total` | Counter | `shard` | Payer sets that had to be created because no set of that size was free ([06 §4](06-data-and-storage.md)). Rises at the start and with new payees, then stays flat. |
 | `prahari_counter_out_of_window_drops_total` | Counter | `shard`, `source` (`request`; V2 adds `outcome`) | Events that a counter ignored because they were older than its whole window ([design §7](03-design-doc.md#7-counters-in-detail), FR-55). In V1 this should be almost zero. |
 | `prahari_shard_sequence` | Gauge | `shard` | The shard's last `shardSeq`. Useful for checking recovery replayed the expected number of events. |
 
