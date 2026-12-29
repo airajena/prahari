@@ -18,6 +18,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 public final class JournalQueue {
 
     private final MessageQueue<DecisionRecord> queue;
+    private final int capacity;
     private final Semaphore freeSlots;
     private final AtomicInteger unfinished = new AtomicInteger();
     private final FaultHooks hooks;
@@ -25,6 +26,7 @@ public final class JournalQueue {
 
     public JournalQueue(QueueType type, int capacity, FaultHooks hooks) {
         this.queue = type.create(capacity);
+        this.capacity = capacity;
         this.freeSlots = new Semaphore(capacity);
         this.hooks = Objects.requireNonNull(hooks, "hooks");
         this.parker = new ConsumerParker(queue);
@@ -85,6 +87,10 @@ public final class JournalQueue {
     /** Slots reserved by decisions whose record is not complete yet. */
     public int unfinished() {
         return unfinished.get();
+    }
+
+    public int capacity() {
+        return capacity;
     }
 
     public int freeSlots() {

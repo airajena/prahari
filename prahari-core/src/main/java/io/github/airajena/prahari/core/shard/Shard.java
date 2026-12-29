@@ -32,6 +32,9 @@ public final class Shard implements AutoCloseable {
     private final MessageQueue<ShardRequest> queue;
     private final FaultHooks hooks;
     private final ConsumerParker parker;
+    private final ShardStats stats = new ShardStats();
+    private long messages;
+    private long errors;
 
     private volatile boolean running;
     private volatile boolean closed;
@@ -82,8 +85,11 @@ public final class Shard implements AutoCloseable {
         ShardRequest request = queue.poll();
         if (request == null) {
             state.sweepStep();
+            stats.copyFrom(state, messages, errors);
             return false;
         }
+        long from = System.nanoTime();
+        stats.started(from);
         current = request;
         try {
             hooks.beforeShardApply(id);
@@ -93,10 +99,15 @@ public final class Shard implements AutoCloseable {
                 throw e;
             }
             lastError = e;
+            errors++;
             request.answer(id, ShardRequest.Reply.ERROR);
         }
         current = null;
-        state.afterMessage();
+        messages++;
+        if (state.afterMessage()) {
+            stats.copyFrom(state, messages, errors);
+        }
+        stats.finished(System.nanoTime() - from);
         return true;
     }
 
@@ -120,6 +131,7 @@ public final class Shard implements AutoCloseable {
             throw new IllegalStateException("shard " + id + " already started");
         }
         state = replayed;
+        stats.copyFrom(state, messages, errors);
     }
 
     /** Starts the owner thread. */
@@ -168,6 +180,7 @@ public final class Shard implements AutoCloseable {
             return processOne();
         } catch (Throwable t) {
             failure = t;
+            stats.died();
             if (current != null) {
                 current.answer(id, ShardRequest.Reply.DEAD);
             }
@@ -211,6 +224,11 @@ public final class Shard implements AutoCloseable {
     /** The latest exception that failed a single message without harming the shard, or {@code null}. */
     public RuntimeException lastError() {
         return lastError;
+    }
+
+    /** Safe from any thread. */
+    public ShardStats stats() {
+        return stats;
     }
 
     /** Messages waiting. Approximate; safe from any thread. */

@@ -46,7 +46,7 @@ public final class PendingDecision {
     private boolean addressed;
     private Fallback fallback = Fallback.NONE;
     private long gatherMicros;
-    private long latencyMicros;
+    private long latencyNanos;
     private Decision decision;
     private Facts facts;
     private boolean userProfileMissing;
@@ -155,12 +155,21 @@ public final class PendingDecision {
         for (int i = 0; i < accepted && fallback == Fallback.NONE; i++) {
             if (!sent[i].await(deadlineNanos)) {
                 fallback = Fallback.FALLBACK_TIMEOUT;
+                countLateReplies(i);
             } else if (sent[i].reply() != ShardRequest.Reply.OK) {
                 fallback = Fallback.FALLBACK_OVERLOAD;
             }
         }
         gatherMicros = (System.nanoTime() - from) / 1_000;
         return fallback == Fallback.NONE;
+    }
+
+    private void countLateReplies(int from) {
+        for (int i = from; i < accepted; i++) {
+            if (!sent[i].isDone()) {
+                shards.shard(sentTo[i]).stats().replyWasLate();
+            }
+        }
     }
 
     /** Runs the rules on the gathered facts, or applies the fallback if an earlier step failed. */
@@ -182,7 +191,7 @@ public final class PendingDecision {
                 profiles.version(),
                 fallback,
                 false);
-        latencyMicros = (System.nanoTime() - startNanos) / 1_000;
+        latencyNanos = System.nanoTime() - startNanos;
         return decision;
     }
 
@@ -207,6 +216,11 @@ public final class PendingDecision {
             ActiveRules.setProfileFact(read.field(), read.slot(), knownUser, knownPayee, out);
         }
         return out;
+    }
+
+    void countIn(DecisionStats stats) {
+        stats.decided(request.checkpoint(), decision, verdict, latencyNanos);
+        stats.profilesMissing(userProfileMissing, payeeProfileMissing);
     }
 
     /** {@code true} once every shard that accepted a message has answered, so {@link #record} may run. */
@@ -262,7 +276,7 @@ public final class PendingDecision {
                 userProfileMissing,
                 payeeProfileMissing,
                 touches,
-                latencyMicros,
+                latencyNanos / 1_000,
                 gatherMicros,
                 System.nanoTime()));
         reserved = false;

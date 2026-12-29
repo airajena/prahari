@@ -96,8 +96,8 @@ public final class DecisionDemo {
         System.out.printf(
                 "journal records %,d + unrecorded overloads %,d = %,d requests, warm-up included (%,d)%n",
                 recorded.sum(),
-                engine.unrecordedOverloads(),
-                recorded.sum() + engine.unrecordedOverloads(),
+                engine.stats().unrecorded(),
+                recorded.sum() + engine.stats().unrecorded(),
                 requests + warmUp.engine.getTotalCount());
     }
 

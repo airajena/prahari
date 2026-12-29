@@ -33,6 +33,12 @@ final class ShardState {
     private long shardSeq;
     private long newestEventMicros = Long.MIN_VALUE;
     private int sinceSweep;
+    private long evictions;
+
+    // What tables that are gone had counted, so that these numbers never go down.
+    private long pastDistinctSkips;
+    private long pastOutOfWindowDrops;
+    private long pastPoolMisses;
 
     ShardState(CounterLayout layout, int initialKeysPerTable) {
         for (EntityType entity : EntityType.values()) {
@@ -103,6 +109,11 @@ final class ShardState {
                 List<CounterSpec> specs = next.specsFor(entity);
                 CounterTable table = tables[entity.ordinal()];
                 if (specs.isEmpty()) {
+                    if (table != null) {
+                        pastDistinctSkips += table.distinctSkips();
+                        pastOutOfWindowDrops += table.outOfWindowDrops();
+                        pastPoolMisses += table.distinctPoolMisses();
+                    }
                     tables[entity.ordinal()] = null;
                 } else if (table == null) {
                     tables[entity.ordinal()] = new CounterTable(entity, specs, initialKeysPerTable);
@@ -134,11 +145,17 @@ final class ShardState {
         request.saturatedMask(key, wantedMask);
     }
 
-    /** Called after each message: runs a sweep step every {@link #BUSY_SWEEP_EVERY} messages. */
-    void afterMessage() {
+    /**
+     * Called after each message: runs a sweep step every {@link #BUSY_SWEEP_EVERY} messages.
+     *
+     * @return whether it did
+     */
+    boolean afterMessage() {
         if (++sinceSweep >= BUSY_SWEEP_EVERY) {
             sweepStep();
+            return true;
         }
+        return false;
     }
 
     /** Checks the next {@link #SWEEP_SLOTS} slots of every table for idle keys. */
@@ -150,6 +167,7 @@ final class ShardState {
                 evicted += table.sweep(SWEEP_SLOTS, newestEventMicros);
             }
         }
+        evictions += evicted;
         return evicted;
     }
 
@@ -196,6 +214,34 @@ final class ShardState {
 
     long layoutVersion() {
         return layoutVersion;
+    }
+
+    long evictions() {
+        return evictions;
+    }
+
+    long distinctSkips() {
+        long total = pastDistinctSkips;
+        for (CounterTable table : tables) {
+            total += table == null ? 0 : table.distinctSkips();
+        }
+        return total;
+    }
+
+    long outOfWindowDrops() {
+        long total = pastOutOfWindowDrops;
+        for (CounterTable table : tables) {
+            total += table == null ? 0 : table.outOfWindowDrops();
+        }
+        return total;
+    }
+
+    long distinctPoolMisses() {
+        long total = pastPoolMisses;
+        for (CounterTable table : tables) {
+            total += table == null ? 0 : table.distinctPoolMisses();
+        }
+        return total;
     }
 
     long newestEventMicros() {

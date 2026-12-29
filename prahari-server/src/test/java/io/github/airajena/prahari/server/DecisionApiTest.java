@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.catchThrowableOfType;
 
 import com.google.protobuf.Timestamp;
 import io.github.airajena.prahari.core.FaultHooks;
+import io.github.airajena.prahari.core.decision.DecisionStats;
 import io.github.airajena.prahari.core.journal.JournalReader;
 import io.github.airajena.prahari.core.journal.JournaledDecision;
 import io.grpc.Grpc;
@@ -305,7 +306,7 @@ class DecisionApiTest {
 
     @Test
     void copiesThatArriveTogetherGetOneDecision() throws Exception {
-        long replays = server.engine().idempotentReplays();
+        long before = repeats();
         List<Future<DecideResponse>> answers = new ArrayList<>();
         try (var callers = Executors.newVirtualThreadPerTaskExecutor()) {
             for (int i = 0; i < 100; i++) {
@@ -322,7 +323,12 @@ class DecisionApiTest {
             ids.add(answers.get(i).get().getDecisionId());
         }
         assertThat(ids).hasSize(100);
-        assertThat(server.engine().idempotentReplays() - replays).isEqualTo(100);
+        assertThat(repeats() - before).isEqualTo(100);
+    }
+
+    private static long repeats() {
+        DecisionStats stats = server.engine().stats();
+        return stats.repeatsAnswered() + stats.repeatsWaiting();
     }
 
     @Test

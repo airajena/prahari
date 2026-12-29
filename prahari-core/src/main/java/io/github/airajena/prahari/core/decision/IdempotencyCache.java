@@ -73,6 +73,11 @@ final class IdempotencyCache {
         claims.computeIfPresent(requestId, (id, claim) -> claim.decision() == mine ? null : claim);
     }
 
+    /** Counts some that are too old, until the cache gets to removing them. */
+    int size() {
+        return claims.size();
+    }
+
     long sizeEvictions() {
         return sizeEvictions.sum();
     }

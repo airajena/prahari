@@ -37,6 +37,9 @@ class ShardAllocationTest {
         assertThat(allocated)
                 .as("bytes allocated by 200,000 shard loop turns (%s)", type)
                 .isZero();
+        assertThat(shard.stats().messages())
+                .as("the numbers for metrics were kept")
+                .isEqualTo(600_000);
     }
 
     private static long run(Shard shard, ShardRequest request, long start, int events) {

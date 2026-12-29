@@ -162,7 +162,7 @@ class JournalEndToEndTest {
             Fallback fallback = engine.decide(payment("r" + i, "U1", "P1", 100)).fallback();
             assertThat(fallback).isEqualTo(i < 8 ? Fallback.NONE : Fallback.FALLBACK_OVERLOAD);
         }
-        assertThat(engine.unrecordedOverloads()).isEqualTo(12);
+        assertThat(engine.stats().unrecorded()).isEqualTo(12);
         release.countDown();
         engine.close();
         writer.close();

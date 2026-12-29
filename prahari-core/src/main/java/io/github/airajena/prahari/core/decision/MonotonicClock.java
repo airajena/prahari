@@ -49,9 +49,4 @@ public final class MonotonicClock implements ReceiveClock {
         }
         return anchorMicros.get() + elapsed / 1_000;
     }
-
-    /** How far this clock is ahead of the wall clock (negative: behind). For the skew metric. */
-    public long skewMicros() {
-        return nowMicros() - wallMicros.getAsLong();
-    }
 }

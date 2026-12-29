@@ -58,7 +58,7 @@ public final class CounterTable {
 
     private final long[] eventBucket;
     private final boolean[] dropped;
-    private final long[] outOfWindowDrops;
+    private long outOfWindowDrops;
     private long distinctSkips;
     private int sweepCursor;
 
@@ -81,7 +81,6 @@ public final class CounterTable {
         this.addsAt = addsByCheckpoint(this.specs);
         this.eventBucket = new long[windows.length];
         this.dropped = new boolean[windows.length];
-        this.outOfWindowDrops = new long[windows.length];
 
         this.capacity = initialCapacity;
         this.slotByKey = new Long2LongHashMap(initialCapacity * 2, 0.5f, -1L);
@@ -112,7 +111,6 @@ public final class CounterTable {
         this.addsAt = addsByCheckpoint(specs);
         this.eventBucket = new long[windows.length];
         this.dropped = new boolean[windows.length];
-        this.outOfWindowDrops = new long[windows.length];
 
         this.capacity = from.capacity;
         this.highWater = from.highWater;
@@ -123,6 +121,7 @@ public final class CounterTable {
         this.lastEventMicros = from.lastEventMicros;
         this.sweepCursor = from.sweepCursor;
         this.distinctSkips = from.distinctSkips;
+        this.outOfWindowDrops = from.outOfWindowDrops;
         this.pool = from.pool;
         this.union = from.union != null ? from.union : hasDistinct(specs) ? new UnionCounter(distinctCap) : null;
 
@@ -131,7 +130,6 @@ public final class CounterTable {
             int old = Arrays.asList(from.windows).indexOf(windows[w]);
             if (old >= 0) {
                 heads[w] = from.heads[old];
-                outOfWindowDrops[w] = from.outOfWindowDrops[old];
             } else {
                 heads[w] = new long[capacity];
                 for (int slot = 0; slot < highWater; slot++) {
@@ -310,7 +308,7 @@ public final class CounterTable {
                 dropped[w] = false;
             } else if (bucket <= head - Window.BUCKETS) {
                 dropped[w] = true;
-                outOfWindowDrops[w]++;
+                outOfWindowDrops++;
             } else {
                 dropped[w] = false;
             }
@@ -400,13 +398,9 @@ public final class CounterTable {
         return capacity * perKey + pool.memoryBytes();
     }
 
-    /** Events dropped because they were older than the whole window, per window in use. */
+    /** Events dropped because they were older than the whole window, counted once per window in use. */
     public long outOfWindowDrops() {
-        long total = 0;
-        for (long d : outOfWindowDrops) {
-            total += d;
-        }
-        return total;
+        return outOfWindowDrops;
     }
 
     /** Distinct values skipped because a key reached the cap (FR-21). */

@@ -42,7 +42,7 @@ class MonotonicClockTest {
             assertThat(now).isEqualTo(last + 5_000_000);
             last = now;
         }
-        assertThat(clock.skewMicros()).isEqualTo(HOUR);
+        assertThat(clock.nowMicros() - wall).isEqualTo(HOUR);
     }
 
     @Test

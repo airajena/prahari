@@ -8,7 +8,6 @@ import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.concurrent.atomic.LongAdder;
 import java.util.concurrent.locks.LockSupport;
 
 /**
@@ -32,9 +31,7 @@ public final class DecisionEngine implements AutoCloseable {
     private volatile boolean started;
     private volatile boolean closed;
 
-    private final LongAdder replays = new LongAdder();
-    private final LongAdder conflicts = new LongAdder();
-    private final LongAdder unrecorded = new LongAdder();
+    private final DecisionStats stats = new DecisionStats();
 
     public DecisionEngine(
             EngineConfig config, RuleSet ruleSet, ProfileSet profiles, Sequencer sequencer, FaultHooks hooks) {
@@ -46,6 +43,7 @@ public final class DecisionEngine implements AutoCloseable {
                 config.shardCount(), first.layout(), config.queueType(), config.shardQueueCapacity(), hooks);
         this.journal = new JournalQueue(config.queueType(), config.journalCapacity(), hooks);
         this.idempotency = new IdempotencyCache(sequencer.clock());
+        stats.rulesChanged(ruleSet);
     }
 
     /**
@@ -99,10 +97,11 @@ public final class DecisionEngine implements AutoCloseable {
                     pending.gather(pending.deadlineNanos());
                 }
             } else {
-                unrecorded.increment();
+                stats.notRecorded();
             }
             Decision decision = pending.decide();
             admission.answer().complete(decision);
+            pending.countIn(stats);
             if (pending.repliesArrived()) {
                 pending.record();
             } else {
@@ -149,10 +148,10 @@ public final class DecisionEngine implements AutoCloseable {
             return new Admission(begin(request, mine.fingerprint(), startNanos), mine.decision());
         }
         if (earlier.fingerprint() != mine.fingerprint()) {
-            conflicts.increment();
+            stats.conflicted();
             throw new IdempotencyConflictException(request.requestId());
         }
-        replays.increment();
+        stats.repeated(earlier.decision().isDone());
         return new Admission(null, earlier.decision());
     }
 
@@ -175,6 +174,7 @@ public final class DecisionEngine implements AutoCloseable {
      */
     public synchronized void publish(RuleSet ruleSet) {
         requireNewer("rule set", ruleSet.version(), rules.get().ruleSet().version());
+        stats.rulesChanged(ruleSet); // before anyone can decide with it
         rules.set(new ActiveRules(ruleSet));
     }
 
@@ -226,23 +226,22 @@ public final class DecisionEngine implements AutoCloseable {
         return shards;
     }
 
-    /** Repeated requests answered from the idempotency cache. */
-    public long idempotentReplays() {
-        return replays.sum();
+    public DecisionStats stats() {
+        return stats;
     }
 
-    /** Requests refused because their ID was used for different details. */
-    public long idempotencyConflicts() {
-        return conflicts.sum();
+    /** Receive time, in epoch microseconds. Never goes backwards, so it may differ from the wall clock. */
+    public long nowMicros() {
+        return sequencer.clock().nowMicros();
+    }
+
+    /** Requests that the idempotency cache remembers. */
+    public int idempotencyEntries() {
+        return idempotency.size();
     }
 
     /** IDs forgotten early because the cache was full. Should always be 0. */
     public long idempotencySizeEvictions() {
         return idempotency.sizeEvictions();
-    }
-
-    /** Overload fallbacks with no journal record, because the journal had no room. */
-    public long unrecordedOverloads() {
-        return unrecorded.sum();
     }
 }

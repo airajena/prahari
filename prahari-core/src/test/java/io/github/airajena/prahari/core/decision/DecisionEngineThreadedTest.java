@@ -215,7 +215,8 @@ class DecisionEngineThreadedTest {
                 assertThat(first).isEqualTo(1);
             }
             engine.close();
-            assertThat(engine.idempotentReplays()).isEqualTo((long) ids * (copies - 1));
+            assertThat(engine.stats().repeatsAnswered() + engine.stats().repeatsWaiting())
+                    .isEqualTo((long) ids * (copies - 1));
             List<DecisionRecord> records = drain(engine);
             assertThat(records).hasSize(ids);
             assertThat(records.stream()
@@ -237,7 +238,7 @@ class DecisionEngineThreadedTest {
             }
             assertThatThrownBy(() -> engine.decide(payment("r1", "U1", "P1", 101)))
                     .isInstanceOf(IdempotencyConflictException.class);
-            assertThat(engine.idempotencyConflicts()).isEqualTo(1);
+            assertThat(engine.stats().conflicts()).isEqualTo(1);
 
             clock.advance(Duration.ofSeconds(2));
             Decision later = engine.decide(payment("r1", "U1", "P1", 100));
