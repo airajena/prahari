@@ -674,9 +674,12 @@ Every requirement maps to at least one test suite. "BP" means the [benchmark pla
 | Coverage gate | JaCoCo line coverage of `prahari-core` ≥ 80% or the build fails (NFR-13). |
 | Dependency check | Build fails if `prahari-core` depends on Spring or any web framework (NFR-13). |
 | Secret scan | A secret scanner (for example gitleaks) fails the build on committed keys (NFR-11). |
+| OS matrix | All of the above on Linux, Windows and macOS (NFR-14, D-14). |
 | Results folder check | Every folder under `prahari-bench/results/` has `env.txt` and `reproduce.sh` (NFR-12). |
 
 ### 7.2 Nightly
+
+**Not automated yet.** There is no nightly job; these are the long versions of the tests, started by hand with the system properties named in this document. The strict timing test and the memory and recovery measurements run on the reference laptop.
 
 | Step | What |
 |---|---|
@@ -689,7 +692,6 @@ Every requirement maps to at least one test suite. "BP" means the [benchmark pla
 | Deadline timing | TS-07 timing version, 10 minutes at 5,000 req/s. |
 | Memory and recovery time | TS-15. |
 | End-to-end (long) | 30 minutes with the detection report. |
-| OS matrix | Fast tests (no Docker) on Windows and macOS runners (NFR-14). |
 | V2 (once V2 starts) | TS-17 suites; Kafka via Testcontainers. LLM eval set manually or weekly. |
 
 A nightly failure is treated like a broken build: fix it, or reproduce it with its seed and add the seed to the regression file, before new feature work.
@@ -719,4 +721,4 @@ These fill gaps in the requirements or design doc. Each is the smallest sensible
 | D-11 | LLM eval "match" means the generated rule matches exactly the same requests as the expected rule on a fixed recorded journal. | Two rules can be written differently and mean the same thing. Behaviour is what matters. |
 | D-12 | The simulation harness has two modes: `DETERMINISTIC` (one scheduler thread, fully reproducible) and `REAL_THREADS` (seeded inputs, real threads). The core exposes a single-step shard method and a step-by-step decision pipeline so the deterministic mode can drive it. | Real thread timing can't be controlled by a seed. This keeps one code path while making most failures reproduce exactly. |
 | D-13 | Fault injection uses a hooks interface passed in at construction, with a do-nothing production implementation. | No test-only branches in production code. |
-| D-14 | Per-commit CI runs on Linux. Windows and macOS run the fast tests (no Docker) nightly. | Docker-based tests are not available on every hosted runner; NFR-14 already lists Docker as a manual check. |
+| D-14 | Every push builds and tests on Linux, Windows and macOS. *Changed in M12, before: Windows and macOS nightly and without the database tests.* | Hosted Windows and macOS machines cannot run Linux containers, so they start a Postgres of their own. Only the test that freezes the database container needs Docker. |

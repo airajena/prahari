@@ -401,8 +401,8 @@ Each line is explained fully in its ADR.
 | Risk / question | Plan |
 |---|---|
 | The hand-written MPSC queue has a subtle concurrency bug | Stress tests plus comparison with JCTools; if in doubt, ship JCTools as the default and keep ours as a benchmarked experiment. **M2 outcome:** passed TS-09 on every shape, made default; JCTools remains one config switch away (§5). |
-| Latency targets are wrong for the laptop | Measure first, adjust targets, record why. |
-| Scatter-gather across 4 shards adds too much latency | Measure. Option: put `user` and `pair` keys on the user's shard (shard by user ID). Device keys stay on their own shard, because device rules count across users. Payee keys also stay separate. A request then touches 3 shards instead of 4. Write an ADR if changed. See [14 Multi-node design](14-multi-node-design.md). |
+| Latency targets are wrong for the laptop | Measure first, adjust targets, record why. **M12 outcome:** see [09](09-benchmark-plan.md) §7.4. |
+| Scatter-gather across 4 shards adds too much latency | Measure. Option: put `user` and `pair` keys on the user's shard (shard by user ID). Device keys stay on their own shard, because device rules count across users. Payee keys also stay separate. A request then touches 3 shards instead of 4. Write an ADR if changed. See [14 Multi-node design](14-multi-node-design.md). **M12 outcome:** 2.98 shards per request become 2.44, p99 falls by 2 to 3 µs. Not changed. |
 | Recovery takes too long at high rates | That's what V2 snapshots solve; measure both. |
 | Shards on a laptop compete with the load generator for CPU | Run the load generator on a separate machine where possible; always record the setup. |
 | A single machine is a single point of failure | Out of scope; see the [multi-node design](14-multi-node-design.md). |

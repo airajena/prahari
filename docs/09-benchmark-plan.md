@@ -36,7 +36,8 @@ Real payment traffic is an **open model**: users don't politely wait for Prahari
 1. **Fixed intended rate.** The load generator decides in advance when each request *should* be sent: request `i` at `start + i × (1 / rate)`.
 2. **Never wait to send.** Requests are sent asynchronously (non-blocking gRPC calls, or new virtual threads in engine-only mode). A slow answer never delays the next send.
 3. **Time from the intended send time.** Latency = `response time − intended send time`, not `− actual send time`. If the sender itself fell behind, that delay counts against the result. That's conservative: it can only make our numbers worse, never better.
-4. **Check the sender.** We also record **sender lag** = actual send time − intended send time. If sender lag p99.9 is above 1 ms, the load generator was the bottleneck. The run is marked invalid (too pessimistic) and re-run with more sender threads or on another machine.
+4. **Check the sender.** We also record **sender lag** = actual send time − intended send time. If sender lag p99.9 is above 1 ms, the load generator was the bottleneck. The run is marked invalid (too pessimistic). Result tables mark such rows with a star: the real latency is at most the number shown.
+5. **Stop a run that cannot be finished.** This sender never slows down, so an engine that cannot keep up would fill the memory with waiting requests. When a full second of requests is waiting, the run ends and is reported as *overloaded*, without latencies.
 
 The open-model sender is shared by this harness and the [simulator](10-simulator-spec.md#94-the-open-model-sender).
 
@@ -63,17 +64,19 @@ On top of that, classes load on first use, CPU caches and the OS page cache are 
 
 **What we do:**
 - **JMH** handles warm-up for micro-benchmarks (§2).
-- **Macro-benchmarks** run at the target rate for **60 seconds of warm-up** that is thrown away, then measure for **120 seconds**.
+- **Macro-benchmarks** run at the target rate for **8 seconds of warm-up** that are thrown away, then measure for **12 seconds**. The first plan was 60 and 120 seconds. The "latency over time" chart shows that p99 per second is steady after about 2 seconds. Longer runs would have shown the same and cost a day (D-6).
+- Since 2026-12-30 the rate **grows during the first half of the warm-up**. Before, a cold server that got 10,000 requests per second at once fell a second behind in its third second and never got to show that it can keep up with them.
+- Engine runs start with **a full day of counters** (`--recover-from`), not with empty tables, because empty tables are small and fast.
 - Fix the heap size (`-Xms` = `-Xmx`) and use `-XX:+AlwaysPreTouch` so the JVM touches all heap memory at startup instead of paying page faults during measurement.
-- We report warm-up separately once (a "latency over time" chart for the first 60 s), because a cold start *is* interesting for crash recovery, it just isn't steady state.
+- We report warm-up separately once (a "latency over time" chart that includes it), because a cold start *is* interesting for crash recovery, it just isn't steady state.
 
 ### 1.4 Multiple runs and variance
 
-One run is an anecdote. Every configuration runs **5 times**, each in a fresh JVM. We report the median, and the spread (min to max) of each percentile.
+One run is an anecdote. The headline numbers come from **5 runs**, comparisons from at least **3**, each in a fresh JVM. We report the median, and the spread (min to max) of each percentile. Configurations take turns (A, B, A, B), so that a warm laptop hits all of them alike.
 
 If the spread of p99 across runs is more than 20% of the median, something is noisy. Find it before trusting the number. Common causes on a laptop:
 - **Thermal throttling:** the CPU slows down when hot. Keep the laptop plugged in, on a hard surface, with the "best performance" power mode.
-- **Other programs:** browsers, IDE indexing, antivirus scans, OneDrive sync. Close them.
+- **Other programs:** browsers, IDE indexing, antivirus scans, a build in another window. `QuietRun` watches them: a run starts only when all other programs together use less than 1.5 processors, and a run that they disturbed is thrown away and repeated.
 - **The load generator on the same machine** competes with the shards for CPU ([design doc §17](03-design-doc.md#17-risks-and-open-questions)). Use a second machine when possible, and always record which setup was used.
 
 ### 1.5 Record everything, script everything
@@ -82,27 +85,15 @@ Every number must be reproducible by someone else (NFR-12). Each result folder c
 
 | File | Contents |
 |---|---|
-| `env.txt` | CPU model, core count, RAM, OS and version, JDK vendor and exact version, all JVM flags, GC, heap size, commit hash and whether the working tree had uncommitted changes, date, power mode, whether the load generator ran on the same machine. |
-| `config.yaml` | Prahari config (shard count, queue type, time limit, group-commit interval), rule set version, simulator seed and rate. |
-| `reproduce.sh` | One command that re-runs exactly this experiment. |
-| `*.hlog` | Raw HdrHistogram logs. |
-| `summary.md` | The result table (§6 format). |
-| `gc.log`, `*.jfr` | GC log and JFR recording when collected. |
+| `env.txt` | CPU, cores, memory, disk, OS, JDK with its exact version, JVM flags, power mode, commit hash and whether code had uncommitted changes, date, and that the load generator ran on the same machine. |
+| `reproduce.sh` | One command that repeats exactly this experiment. |
+| `runs.csv` | One line per run: all percentiles, sender lag, fallbacks, processors used, garbage collection. |
+| `raw/*.hlog`, `raw/*.seconds.csv` | The full HdrHistogram of each run, and its p99 second by second. |
+| `summary.md`, `charts/*.svg` | Tables and charts, made from the files above by a program (`Report`), never by hand. |
 
-`env.txt` is written by a script (`prahari-bench/scripts/capture-env.sh`), not by hand, so it's never forgotten. Scripts are bash. On Windows, run them in WSL or Git Bash (D-1).
+`env.txt` is written by a script (`prahari-bench/scripts/capture-env.sh`), so it's never forgotten. Scripts are bash. On Windows, run them in Git Bash (D-1).
 
-**Folder layout:**
-
-```
-prahari-bench/results/
-└── 2027-03-14-exp01-redis-baseline/
-    ├── env.txt
-    ├── config.yaml
-    ├── reproduce.sh
-    ├── run1.hlog … run5.hlog
-    ├── summary.md
-    └── charts/
-```
+One script runs every experiment: `prahari-bench/scripts/run.sh <experiment>`. Its results go to `prahari-bench/results/<date>-<experiment>/`.
 
 ---
 
@@ -148,7 +139,7 @@ Stop increasing the rate when either:
 
 The knee rate is the honest "maximum throughput" of the setup. Don't report a throughput number above the knee.
 
-**Each point:** 60 s warm-up + 120 s measured, 5 runs, standard rule set, simulator in its default population (200,000 users), fixed seed.
+**Each point:** 8 s warm-up + 12 s measured, 5 runs, standard rule set, simulator in its default population (200,000 users), fixed seed.
 
 **Client timeout:** the load generator gives up on a request after 1 s and records it as an error with latency 1 s. With a 20 ms server time limit this should never happen. If it does, it means a stall outside Prahari's control (GC, OS, network) and is worth investigating (D-2).
 
@@ -180,10 +171,10 @@ Unless stated otherwise: engine-only level, 5,000 req/s, standard rule set, 5 ru
 | | |
 |---|---|
 | **Hypothesis** | In-process counters give much lower p50 and p99 than Redis, because they remove a network round trip and serialisation per request. Redis will also add tail latency from the network and its client. |
-| **Setup** | A `RedisCounterStore` that implements the same counter interface. Each bucket is a Redis key (for example `cnt:USER:U123:1h:<bucketNumber>`) with an `EXPIRE` set to the window length. To keep the **same semantics** as Prahari's atomic read-then-add, one Lua script per key reads the 12 buckets and increments the current one (`INCRBY` + `EXPIRE`) in one step; scripts for all keys in a request are pipelined in one round trip (D-3). Redis runs in Docker from the project's Docker Compose file. Same traffic, same rules. |
+| **Setup** | A `RedisStore` behind the same interface as the in-memory stores. To keep the **same semantics** as Prahari's atomic read-then-add, one Lua script per key reads and updates all counters of that key in one step. The scripts of a request are sent together, in one round trip (D-3). Same traffic, same counters. Both sides run without rules and journal, in Linux containers next to Redis. |
 | **Metric** | p50/p99/p99.9/max per decision; throughput knee for each store. |
 | **Chart** | Latency vs throughput, two lines per percentile (in-memory vs Redis). |
-| **Fairness notes** | Docker on Windows and macOS runs inside a virtual machine, which adds network overhead and makes Redis look slower than on Linux. Record this in `env.txt`, and if possible also run once with Redis native on Linux. Also say clearly what Redis gives that Prahari doesn't: state shared between many machines and survival of an engine crash. This is a tradeoff, not a knockout ([ADR-002](adr/ADR-002-in-memory-counters.md)). |
+| **Fairness notes** | Docker on Windows runs inside a virtual machine. A JVM outside it reaches Redis only through a proxy, which costs more than Redis itself. So the JVM runs inside too, and so does Prahari's side of the comparison. The price: this virtual machine wakes threads late, so its tail latencies say more about it than about either store. Medians and throughput can be compared. Also say clearly what Redis gives that Prahari doesn't: state shared between many machines and survival of an engine crash. This is a tradeoff, not a knockout ([ADR-002](adr/ADR-002-in-memory-counters.md)). |
 
 ### Experiment 2: single-owner shards vs locks vs ConcurrentHashMap + atomics
 
@@ -193,6 +184,7 @@ Unless stated otherwise: engine-only level, 5,000 req/s, standard rule set, 5 ru
 | **Setup** | Three counter-store versions behind the same interface: (a) single-owner shards (the design); (b) one `HashMap` per stripe guarded by a `ReentrantLock` (16 stripes); (c) `ConcurrentHashMap` with per-key `compute` for read-then-add. Request threads: 8, 32, 128. Rates: 1k, 5k, 10k, 20k. |
 | **Metric** | p99, p99.9; throughput knee; and a determinism column: does the [TS-04](08-test-plan.md#43-ts-04-determinism-fr-40-fr-41-nfr-4) recompute check pass (yes/no)? |
 | **Chart** | p99 vs request-thread count, one line per version. A small table for the determinism column. |
+| **Result** ([data](../prahari-bench/results/2026-12-29-locks/summary.md)) | **Not confirmed: speed is no reason for shards.** At fixed rates all three are equal within the noise: p99 at 5,000/s is 83 µs (shards), 82 µs (locks) and 80 µs (map); at 20,000/s 49, 65 and 64 µs with overlapping ranges. Flat out with 32 threads, shards and 16 lock stripes do about the same (559,000 and 595,000 requests/s) and the map does 1.45 million, because a hand-over to another thread costs more than a short wait. 10,000/s was left out, and the numbers of request threads (8, 32, 128) were compared flat out only. What shards do give: one order of events per shard, which exact replay needs, and counter code that only ever runs on one thread. The map has no such order. Locks could number events inside each stripe, so they would be a fair second choice. See [ADR-003](adr/ADR-003-single-owner-shards.md). |
 
 ### Experiment 3: queue implementations
 
@@ -204,6 +196,7 @@ Unless stated otherwise: engine-only level, 5,000 req/s, standard rule set, 5 ru
 | **Chart** | Bar chart of handoff p99 per queue per producer count; latency vs throughput with one line per queue. |
 | **Outcome** | The fastest *correct* queue becomes the default ([design doc §5](03-design-doc.md#5-threading-model)). |
 | **Interim result (M2, micro only)** | Hypothesis half right. `ArrayBlockingQueue` is clearly slowest. Our ring and JCTools are tied within error, so "JCTools is fastest" was not confirmed. Our ring is the default; see §7.2 entries 2–3. Handoff percentiles (`SampleTime`) and the engine-level runs come with M12. |
+| **Result, whole engine** ([data](../prahari-bench/results/2026-12-29-queues/summary.md)) | No clear difference. p99 at 5,000/s: 96 µs (`ArrayBlockingQueue`), 100 µs (JCTools), 100 µs (ours); at 20,000/s 83, 87 and 80 µs, with overlapping ranges. The queue is too small a part of a decision to matter at these rates. |
 
 ### Experiment 4: G1 vs Generational ZGC
 
@@ -213,6 +206,7 @@ Unless stated otherwise: engine-only level, 5,000 req/s, standard rule set, 5 ru
 | **Setup** | `-XX:+UseG1GC` vs `-XX:+UseZGC` (in Java 25, ZGC is generational). Same heap size. End-to-end level, at 5k and at the knee rate. GC logging on (§5). |
 | **Metric** | p99, p99.9, max; GC pause times and counts from the GC log; CPU use; allocation rate. |
 | **Chart** | Percentile distribution, one line per GC. Table of pause stats. |
+| **Result** ([data](../prahari-bench/results/2026-12-29-gc/summary.md)) | **Confirmed for the tail: ZGC.** Engine level, a day of counters, 1.3 GB heap. p99.9 at 5,000/s: ZGC 0.23 ms, G1 9.0 ms, G1 with a 5 ms pause goal 2.8 ms. At 20,000/s: 3.8, 26.8 and 4.8 ms. Longest pause at 20,000/s: ZGC 0.035 ms, G1 31 ms, G1 with the goal 6.4 ms. A 31 ms pause is longer than the whole time limit. G1 allocates about a quarter less per request and its p50 is the same. |
 
 ### Experiment 5: shard count scaling
 
@@ -222,6 +216,7 @@ Unless stated otherwise: engine-only level, 5,000 req/s, standard rule set, 5 ru
 | **Setup** | Shard count 1, 2, 4, 8. Record the core count. Rates up to the knee. |
 | **Metric** | Knee throughput and p99 at 5k for each count. |
 | **Chart** | Knee throughput vs shard count (with the "perfect scaling" line for comparison); p99 vs shard count. |
+| **Result** ([data](../prahari-bench/results/2026-12-29-shards/summary.md)) | **Not confirmed up to 20,000/s.** With 1, 2, 4, 6 and 8 shards p99 is 79, 81, 64, 76 and 77 µs at 5,000/s, and 51 to 56 µs at 20,000/s. One shard thread is far from busy at these rates, so more of them change nothing. The knee for each count was not measured. |
 
 ### Experiment 6: latency during a rule-set publish storm
 
@@ -231,6 +226,7 @@ Unless stated otherwise: engine-only level, 5,000 req/s, standard rule set, 5 ru
 | **Setup** | 5k req/s. Publish a new rule set every 1 s, every 100 ms, and every 10 ms, compared with no publishes. Run the [TS-05](08-test-plan.md#44-ts-05-rule-set-and-profile-hot-swap-fr-5-fr-10-fr-23-fr-34) "no mix" check on the journal afterwards, so the benchmark also proves correctness under load. |
 | **Metric** | p99, p99.9 vs publish rate; compile time per publish; number of mixed decisions (must be 0). |
 | **Chart** | Latency over time with publish moments marked; bar chart of p99 per publish rate. |
+| **Result** ([data](../prahari-bench/results/2026-12-29-publish/summary.md)) | **Confirmed.** p99 is 96 to 97 µs without publishes, and with one every second, every 100 ms and every 10 ms. Compiling ten rules takes 2.0 ms when it happens rarely and 0.16 ms when it happens all the time, because Java has optimised it by then. That no decision mixes two rule sets is checked by TS-05, not in this run. |
 
 ### Experiment 7: journal group-commit interval and fsync cost
 
@@ -241,6 +237,7 @@ Unless stated otherwise: engine-only level, 5,000 req/s, standard rule set, 5 ru
 | **Metric** | Decision p99; fsync latency histogram (time each fsync call); fsyncs per second; **journal lag** (records waiting in the writer queue); data at risk = interval × rate. |
 | **Chart** | Table per interval; fsync latency distribution; journal lag over time. |
 | **Note** | fsync speed differs a lot between operating systems and disks. Some laptop disks also cache writes in a way that makes fsync look faster than it really is. Report what was measured and on what. |
+| **Result** ([data](../prahari-bench/results/2026-12-29-commit/summary.md)) | **Confirmed.** p99 is 73, 94 and 95 µs for 1, 5 and 20 ms at 5,000/s, with overlapping ranges. A record is safe on disk after 2.6, 6.5 and 21 ms (p50), with 396, 158 and 46 fsyncs per second. One fsync per record manages about 1,800 per second: at 5,000/s records wait 9 seconds for the disk, and at 20,000/s 91% of the requests are turned away because the journal is full. 5 ms stays the default. |
 
 ### Experiment 8: shard by key hash vs co-locating by user ID
 
@@ -251,6 +248,7 @@ Unless stated otherwise: engine-only level, 5,000 req/s, standard rule set, 5 ru
 | **Metric** | Average shards touched per request; p50/p99; per-shard share of events (load balance); max queue depth per shard. |
 | **Chart** | p99 per mode; bar chart of events per shard per mode. |
 | **Outcome** | If co-location wins clearly, write an ADR and update the design doc. |
+| **Result** ([data](../prahari-bench/results/2026-12-30-pairs/summary.md)) | **Fewer shards per request, but hardly faster.** 2.98 becomes 2.44. p99 at 5,000/s goes from 82 to 79 µs, at 20,000/s from 66 to 64 µs; flat out 586,000 becomes 656,000 requests/s. Too little for a second routing rule, so keys stay where their hash puts them. Load per shard was not measured. |
 
 ### Experiment 9: V1 full replay vs V2 snapshot recovery
 
@@ -260,6 +258,7 @@ Unless stated otherwise: engine-only level, 5,000 req/s, standard rule set, 5 ru
 | **Setup** | Journals of 6, 12 and 24 hours at the NFR-8 pace (5 million decisions per 24 hours, about 58 req/s), generated in fast-forward mode ([simulator spec](10-simulator-spec.md#3-run-modes)). Measure from process start to "decision port open". Also one 24-hour journal at 1,000 req/s (about 86 million decisions) to show why snapshots are needed at high rates. V2: same journals with snapshots every 5 minutes. Also measure the snapshot pause: p99 during a live run while snapshots are taken. |
 | **Metric** | Recovery time (seconds); replay rate (events/s); live p99 with and without snapshot pauses. |
 | **Chart** | Recovery time vs journal hours, one line per method. |
+| **Result, V1 part** ([data](../prahari-bench/results/2026-12-30-recovery/recovery.txt)) | 5,011,200 decisions of 200,000 users over 24 hours, 1,824 MB: **21.0 to 22.2 s** in five runs, about 233,000 decisions per second (NFR-8: under 60 s). Afterwards 3.0 million counter keys need **about 710 MB of heap** (NFR-6: under 2 GB). The journal was in the file cache. Shorter journals and 1,000/s over a day were not measured. |
 
 ### Experiment 10: back-test impact on live latency
 
@@ -319,22 +318,17 @@ Turn on GC logging for every macro-benchmark run:
 
 ## 6. Results template
 
-Every experiment's `summary.md` uses this table. One row per configuration (median of 5 runs, with min–max range for p99).
+`Report` writes the `summary.md` of every experiment from `runs.csv`: one row per configuration and rate, with the median of the runs and the lowest and highest p99 and p99.9.
 
 ```markdown
-| Date | Commit | Experiment | Config | Level | Rate (req/s) | p50 | p99 (min–max) | p99.9 | max | Fallback % | Runs | Notes |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| 2027-03-14 | a1b2c3d | exp01 | in-memory, 4 shards, ZGC | engine | 5,000 | … µs | … µs (…–…) | … µs | … µs | 0.00% | 5 | |
-| 2027-03-14 | a1b2c3d | exp01 | redis, lua+pipeline | engine | 5,000 | … µs | … µs (…–…) | … µs | … µs | 0.00% | 5 | Redis in Docker (VM) |
+| Configuration | Requests/s | p50 | p99 (min–max) | p99.9 (min–max) | max | inside p99 | fallbacks | runs |
+|---|---|---|---|---|---|---|---|---|
+| G1 | 5,000 * | … µs | … µs (… µs–… µs) | … ms (… ms–… ms) | … ms | … µs | 0.000% | 5 |
 ```
 
-**Charts to produce** (saved as PNG in `charts/`, made by a script from the `.hlog` files, never by hand):
+*Inside* is the time in `decide` alone, without the way from the sender to it. A second table has everything else that was measured: processors used, bytes per request, garbage collection pauses, fsync times.
 
-1. Latency vs throughput, engine-only and end-to-end (§3.3).
-2. Percentile distribution at 5,000 req/s (§3.3).
-3. Latency over time, including warm-up (§3.3).
-4. Fallback rate vs throughput (§3.3).
-5. One chart per comparison experiment (§4, "Chart" row).
+**Charts** (SVG, so that they stay sharp and small in Git): latency against rate, latency by percentile, and p99 of each second including the warm-up.
 
 ---
 
@@ -379,6 +373,9 @@ Fill this in as results come in. Never delete an old entry; if a number turns ou
 | 19 | 2026-12-29 | Experiment 10, first version: live traffic at 5,000/s with and without back-tests over 23 hours of journal that never rest, `BacktestLoadTest`, 4 runs each, alternating, 9 s measured per run, ZGC | Test output | Inside Prahari p99: **72 to 84 µs alone, 92 to 101 µs with a back-test**. End to end p99, median of 4: 661 and 782 µs, but the sender was late at p99.9 in 7 of 8 runs. No fallbacks. Back-test speed: about 300,000 records per second. At 1,000/s: 96 to 107 and 105 to 113 µs. | **Fail** (D-4): about 20% more, 10% allowed |
 | 20 | 2026-12-29 | Same at 5,000/s, the back-test works a quarter of the time | Test output | Inside Prahari p99: **70 to 76 µs alone, 75 to 78 µs with a back-test** (+4%). End to end: 447 to 500 and 498 to 549 µs (+11%); the sender, on the same laptop, was late at p99.9 in 4 of 8 runs. No fallbacks. Back-test speed: about 50,000 records per second. | **Pass** inside Prahari. End to end just over the limit, and not a valid measurement: repeat in M12 |
 | 21 | 2026-12-29 | What the metrics cost (M11): the engine before and after, 5 runs each, alternating, one caller, 2 rules, ZGC | Console output (not archived) | One shard message: 113 to 124 ns before, **176 to 202 ns** after. A whole decision: p50 16.8 to 17.5 µs before, 16.8 to 17.6 µs after; p99 50 to 51 µs before, 46 to 53 µs after. | About 75 ns per message, mostly for reading the time twice. Nothing to see in a decision |
+| 22 | 2026-12-29 | Counting distinct payers, before and after the change in §7.3 (JMH, short trial) | Console output (not archived) | One call with 10, 1,000, 3,000 and 9,000 payers: **0.3, 4.3, 20.6 and 106 µs before, 43 to 75 ns after**, for any number. | Entry 25 has the real run |
+| 23 | 2026-12-29 | Growing a counter table, before and after (one insert per call, 1 million keys) | Console output (not archived) | Longest insert **145 ms before** (at 262,144 keys), 1.5 ms after, apart from one of 5 ms. | See §7.3 |
+| 24 | 2026-12-29 | NFR-3, `DeadlineLoadTest` strict version again, after the change in §7.3 | Test output | Later than 21 ms: 2 and 6 of 200,000 answers. p99.9 18.5 ms, worst 26.3 ms. Before: 11 to 49. | Pass, with the new target (§7.4) |
 
 ### 7.3 Surprises
 
@@ -400,6 +397,15 @@ Things that didn't match the hypothesis. These make the best interview stories, 
 | 2026-12-28 | Garbage collector for the server | ZGC clearly better, as in entry 14 | No clear winner: G1 had the better p99.9, ZGC the shorter pauses | G1 stopped the server for 5 to 10 ms at a time, with 250 MB of live data. Its pauses grow with that amount, ZGC's do not. The server uses ZGC because a pause near 20 ms breaks the time limit for everybody at once. M12 decides again with a full day of counters. |
 | 2026-12-29 | Experiment 10 | A back-test on its own core, at the lowest priority, hardly shows | Live p99 inside Prahari a fifth higher | Not measured in detail. No shard waited for a processor for long (no fallbacks, p50 only 4 µs higher), so the likely cause is what cores share: the last-level cache, memory bandwidth and the clock rate. Priority can't help with that; only doing less at a time can. |
 | 2026-12-29 | First look at the commit delay in Grafana | p99 of 7 to 8 ms, because M5 measured a p50 of 6.6 ms | 10 ms | The metric was right and the graph was wrong. Of 11,043 values, 99 % are between 5 and 8 ms, but the buckets had edges only at 5 and 10 ms, and Prometheus spreads a bucket's values evenly over it. With more edges at 6, 7 and 8 ms the graph shows 8.0 ms. A percentile from a histogram is only as good as the edges near it. |
+| 2026-12-29 | First runs above 5,000/s | Smooth | Single inserts of up to 145 ms, long enough to miss the time limit for everything in that shard | A counter table doubled its arrays when it was full and copied everything. Tables now grow by pages of 256 keys, and only small index maps are ever copied. |
+| 2026-12-29 | Distinct payers of a big merchant (open since entry 13) | Cost grows a little with the number of payers | 106 µs per call with 9,000 payers, 350 times the price of a small one | Every read united 12 sets, one per bucket. Now each payer is stored once, with the newest bucket it paid in, and a running count per bucket: 43 to 75 ns for any number. |
+| 2026-12-29 | NFR-3, answers after the limit (open since M4) | The engine is late somewhere | The operating system is | A bare 20 ms wait on this laptop ends more than 1 ms late in 4 to 5% of cases, up to 8 ms, with nothing else in the program. A request therefore now stops waiting at 90% of its limit and has the last 10% for writing the fallback. |
+| 2026-12-29 | Sender lag | A spinning thread is always on time | Late by up to 30 ms, 92 times in 30 s, with most processors idle | Windows gave its processor to others. At the highest thread priority: 0 times. |
+| 2026-12-29 | Comparing garbage collectors | One run each is enough to see the difference | The first comparison said G1, five alternating runs on a quiet machine said ZGC, clearly | One run is an anecdote (§1.4). The noise of the laptop was bigger than the effect. |
+| 2026-12-29 | gRPC, several runs against one server | Every run alike | Each round worse than the one before | The answers of the last 10 minutes stay in the idempotency cache. After a few runs at 20,000/s they filled the heap. Every run now gets its own server. In production, 10 minutes at the highest expected rate must fit into the heap. |
+| 2026-12-29 | Redis in Docker | Slower by one network round trip | Standing still for up to 1.5 s | Not Redis: Docker's small virtual machine ran out of memory because of the benchmark's own heap. Then another program that kept 4 processors busy did the same. Redis' own slow log told them apart. |
+| 2026-12-29 | Our own probe | Reading the processor load costs nothing | The first call took up to 4 s on Windows, on the sender's thread, just when measuring began | Found because sender lag is part of every result. It now runs before the warm-up. |
+| 2026-12-29 | Experiment 2 | Shards beat locks | Equal, and a plain concurrent map has 2.6 times the throughput | See Experiment 2. The design stays for the order of events, not for speed. |
 
 ### 7.4 Target changes
 
@@ -409,7 +415,7 @@ NFR-1 and NFR-2 (and other first targets) may be revised after the first real me
 |---|---|---|---|---|---|
 | NFR-1 | p99 ≤ 5 ms end-to-end at 5,000 req/s | (unchanged) | | | |
 | NFR-2 | p99 ≤ 500 µs engine-only at 5,000 req/s | (unchanged) | | | |
-| NFR-3 | No response after time limit + 1 ms | (unchanged, not met) | | | Entry 17 |
+| NFR-3 | No response after time limit + 1 ms | At most 1 in 10,000 responses after time limit + 1 ms | 2026-12-29 | An ordinary operating system does not promise when it wakes a thread. On the reference laptop a bare wait is more than 1 ms late in 4 to 5% of cases (§7.3), so "none" cannot be kept by any program that waits. | Entries 17 and 24 |
 | NFR-8 | Recovery from a 24 h journal of 5M decisions < 60 s | (unchanged) | | | |
 | NFR-9 | Snapshot recovery ≥ 5x faster (V2) | (unchanged) | | | |
 
@@ -445,7 +451,7 @@ Why it's bad:
 |---|---|---|
 | D-1 | Benchmark scripts are bash. On Windows they run in WSL or Git Bash. Reference numbers come from one recorded machine. | One script language keeps `reproduce.sh` simple; NFR-14 portability is about running Prahari, not about the benchmark scripts. |
 | D-2 | The load generator's client timeout is 1 s. A timed-out request is recorded as an error with latency 1 s, never dropped from the histogram. A run is invalid if sender lag p99.9 > 1 ms. | Dropping slow requests would be a form of coordinated omission. The sender-lag check keeps the load generator from becoming the bottleneck unnoticed. |
-| D-3 | The Redis baseline uses one Lua script per key (read 12 buckets + increment current bucket + set expiry) and pipelines all keys of a request in one round trip. | Gives the same atomic read-then-add semantics as Prahari, so the comparison is fair, and uses Redis at its best (one round trip). |
+| D-3 | The Redis baseline uses one Lua script per key and sends all scripts of a request in one round trip. All counters of a key are packed into one value, so a script needs one `GET` and one `SET`; only distinct payers use a sorted set. *Changed in M12, before: one Redis key per bucket, which would have needed 12 reads per counter.* | Gives the same atomic read-then-add semantics as Prahari, so the comparison is fair, and uses Redis at its best (one round trip). |
 | D-4 | FR-43's "not noticeably" means live p99 rises by no more than 10% while a 24-hour back-test runs at 5,000 req/s. | FR-43 needs a number to be testable. 10% is small enough that a caller wouldn't feel it. |
 | D-5 | "Stop increasing the rate" rule for finding the knee: p99 above 10x its 1,000 req/s value, or fallbacks above 0.1%. | Gives every run the same stopping rule, so knees are comparable across experiments. |
-| D-6 | Every macro configuration: 60 s warm-up, 120 s measured, 5 runs in fresh JVMs; results reported as the median of runs with min–max spread. Spread above 20% triggers investigation. | Fixed rules prevent picking the best run. |
+| D-6 | Every macro configuration: 8 s warm-up, 12 s measured, in fresh JVMs that start with a day of counters; 5 runs for headline numbers, at least 3 for comparisons; results reported as the median of runs with min–max spread. *Changed in M12, before: 60 s and 120 s.* | Fixed rules prevent picking the best run. Latency is steady after about 2 s (§1.3), and many short runs that take turns show more about noise than one long one. |

@@ -55,12 +55,23 @@ Defaults: N = half the CPU cores, at least 2. Shard threads are platform threads
 - If the lock-based version's p99 is within about 10% of the shard design at 5,000 requests/second **and** at twice that rate, the extra complexity isn't paying for itself. Revisit.
 - If scatter-gather makes up most of the engine-only latency (NFR-2) in profiling, revisit the key-to-shard layout.
 
+## What the measurements said (M12)
+
+The first condition above came true. At 5,000 and 20,000 requests/second the p99 of shards, locks and a concurrent map is the same within the noise. Flat out, 16 lock stripes are as fast as the shards, and the map is 2.6 times as fast ([benchmark plan, Experiment 2](../09-benchmark-plan.md#experiment-2-single-owner-shards-vs-locks-vs-concurrenthashmap--atomics)). So we looked at the decision again.
+
+**It stays, but not for speed:**
+- Exact replay needs one order of events per part of the counters. A shard has it by nature. The map does not have it at all.
+- The counter code runs on one thread, so it can be tested step by step with a seed and compared with a simple reference.
+- At 20,000 requests/second, four times the target, shards cost nothing that a caller could notice.
+
+**What we would do differently:** stripes of locks that hand out a number while they hold the lock would replay just as exactly, with less code: no queue, no waking of threads. If this were built again, that version deserves to be tried first.
+
 ## Interview angle
 
-- **"Why not just use locks?"** Locks are simpler, and I built a lock-based version to compare. The problem is waiting under contention, which shows up in p99. With one owner per shard, nothing waits on a lock, and read-and-add is atomic by construction.
+- **"Why not just use locks?"** I expected locks to lose, built that version, and measured: no difference up to 20,000 requests/second. Shards stay because each one has a single order of events, which exact replay needs, and because its code is single-threaded and easy to test. Locks with a counter inside would be a fair second design.
 - **"Isn't this just the actor model?"** Close. Each shard behaves like an actor that owns its state and processes messages one at a time. I use bounded queues and a tight loop instead of a framework, to control allocation and latency.
 - **"What happens with a hot key?"** It overloads its shard. V1 sheds load when the queue fills. V2 detects heavy keys and splits count/sum counters across sub-keys. Distinct counters can't be split, so they saturate at a cap instead.
-- **"What did you measure?"** Shard design vs locks vs a Redis baseline, plus three queue implementations. (Fill in the real numbers after milestone benchmarks.)
+- **"What did you measure?"** Shard design vs locks vs a concurrent map vs Redis, plus three queue implementations. The numbers are in the [benchmark plan](../09-benchmark-plan.md) §4, including the ones that surprised me.
 
 ## Related
 
