@@ -28,6 +28,7 @@ import java.time.Duration;
 import java.util.Comparator;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.locks.LockSupport;
 import java.util.stream.Stream;
 import org.HdrHistogram.ConcurrentHistogram;
@@ -43,6 +44,7 @@ final class EngineTarget implements Target {
     private final SnapshotWatch snapshotWatch = new SnapshotWatch();
     private final SnapshotWriter snapshots;
     private final JvmWatch jvm;
+    private final ShardWatch shardWatch;
     private final Thread publisher;
     private volatile boolean closing;
     private volatile Histogram inside = new ConcurrentHistogram(3);
@@ -54,16 +56,16 @@ final class EngineTarget implements Target {
                 options.number("shards", ShardGroup.defaultShardCount()),
                 QueueType.valueOf(options.text("queue", QueueType.DEFAULT.name())),
                 defaults.shardQueueCapacity(),
-                defaults.journalCapacity());
+                defaults.journalCapacity(),
+                Boolean.parseBoolean(options.text("split-hot", "false")) ? Set.of(LoadBenchmark.HOT_PAYEE) : Set.of());
+        FaultHooks hooks = slower(options.number("shard-micros", 0));
         RuleSet rules = StandardRules.compile(1);
         ProfileSet profiles = population.profileSet(1);
         Path recoverFrom = options.path("recover-from");
         if (recoverFrom == null) {
-            engine = new DecisionEngine(
-                    config, rules, profiles, new Sequencer(new MonotonicClock(0), 0), FaultHooks.NONE);
+            engine = new DecisionEngine(config, rules, profiles, new Sequencer(new MonotonicClock(0), 0), hooks);
         } else {
-            engine = Recovery.run(recoverFrom, RuleSetHistory.of(rules))
-                    .engine(config, rules, profiles, FaultHooks.NONE);
+            engine = Recovery.run(recoverFrom, RuleSetHistory.of(rules)).engine(config, rules, profiles, hooks);
         }
         // Never in the project folder: that one may be synced to a cloud, which makes fsync slow.
         journalDir = Files.createTempDirectory("prahari-bench-journal");
@@ -94,9 +96,26 @@ final class EngineTarget implements Target {
         if (snapshots != null) {
             snapshots.start();
         }
+        shardWatch = new ShardWatch(engine.shards());
         int publishEvery = options.number("publish-every-millis", 0);
         publisher =
                 publishEvery == 0 ? null : Thread.ofPlatform().name("publisher").start(() -> publish(publishEvery));
+    }
+
+    /** Makes every message cost more, as if shards had more to do or the processor were slower. */
+    private static FaultHooks slower(int micros) {
+        if (micros == 0) {
+            return FaultHooks.NONE;
+        }
+        return new FaultHooks() {
+            @Override
+            public void beforeShardApply(int shardId) {
+                long until = System.nanoTime() + micros * 1_000L;
+                while (System.nanoTime() < until) {
+                    Thread.onSpinWait();
+                }
+            }
+        };
     }
 
     private void publish(int everyMillis) {
@@ -126,6 +145,7 @@ final class EngineTarget implements Target {
         inside = new ConcurrentHistogram(3);
         journalWatch.startMeasuring();
         snapshotWatch.measuring = true;
+        shardWatch.startMeasuring();
         jvm.startMeasuring();
     }
 
@@ -142,6 +162,7 @@ final class EngineTarget implements Target {
             keys += engine.shards().shard(i).stats().keys();
         }
         notes.put("keys", Long.toString(keys));
+        notes.putAll(shardWatch.notes());
         notes.putAll(journalWatch.notes());
         if (snapshots != null) {
             notes.putAll(snapshotWatch.notes());
@@ -161,6 +182,7 @@ final class EngineTarget implements Target {
         if (snapshots != null) {
             snapshots.close();
         }
+        shardWatch.close();
         engine.close();
         journal.close();
         jvm.close();
@@ -172,6 +194,79 @@ final class EngineTarget implements Target {
             for (Path file : files.sorted(Comparator.reverseOrder()).toList()) {
                 Files.delete(file);
             }
+        }
+    }
+
+    /** How evenly the shards are loaded. */
+    private static final class ShardWatch implements AutoCloseable {
+
+        private final ShardGroup shards;
+        private final Histogram longestQueue = new Histogram(3);
+        private final long[] messagesBefore;
+        private final long[] busyBefore;
+        private long startNanos;
+        private volatile boolean measuring;
+        private volatile boolean closed;
+        private final Thread thread;
+
+        ShardWatch(ShardGroup shards) {
+            this.shards = shards;
+            this.messagesBefore = new long[shards.size()];
+            this.busyBefore = new long[shards.size()];
+            this.thread = Thread.ofPlatform().name("queue-watch").start(() -> {
+                while (!closed) {
+                    LockSupport.parkNanos(1_000_000);
+                    if (measuring) {
+                        int longest = 0;
+                        for (int i = 0; i < shards.size(); i++) {
+                            longest = Math.max(longest, shards.shard(i).queueSize());
+                        }
+                        longestQueue.recordValue(longest);
+                    }
+                }
+            });
+        }
+
+        void startMeasuring() {
+            for (int i = 0; i < shards.size(); i++) {
+                messagesBefore[i] = shards.shard(i).stats().messages();
+                busyBefore[i] = shards.shard(i).stats().serviceNanos().sum();
+            }
+            startNanos = System.nanoTime();
+            measuring = true;
+        }
+
+        /** Stops measuring. */
+        Map<String, String> notes() throws InterruptedException {
+            double took = System.nanoTime() - startNanos;
+            close();
+            thread.join();
+            long all = 0;
+            long most = 0;
+            double busiest = 0;
+            for (int i = 0; i < shards.size(); i++) {
+                long messages = shards.shard(i).stats().messages() - messagesBefore[i];
+                all += messages;
+                most = Math.max(most, messages);
+                busiest = Math.max(
+                        busiest, (shards.shard(i).stats().serviceNanos().sum() - busyBefore[i]) / took);
+            }
+            return Map.of(
+                    "messagesPerSecond",
+                    String.format(Locale.ROOT, "%.0f", all / took * 1e9),
+                    "busiestShardPercentOfMessages",
+                    String.format(Locale.ROOT, "%.1f", 100.0 * most / all),
+                    "busiestShardPercentBusy",
+                    String.format(Locale.ROOT, "%.1f", 100 * busiest),
+                    "longestQueueP99",
+                    Long.toString(longestQueue.getValueAtPercentile(99)),
+                    "longestQueueMax",
+                    Long.toString(longestQueue.getMaxValue()));
+        }
+
+        @Override
+        public void close() {
+            closed = true;
         }
     }
 

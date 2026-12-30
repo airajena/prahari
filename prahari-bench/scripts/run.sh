@@ -3,7 +3,7 @@
 #
 #   prahari-bench/scripts/run.sh <experiment> [result folder]
 #
-# Experiments: engine grpc redis locks queues gc shards publish commit pairs recovery snapshots backtest
+# Experiments: engine grpc redis locks queues gc shards publish commit pairs recovery snapshots hotkeys backtest
 # Every run is a new JVM. Configurations take turns, so that a laptop getting warm hits all of them alike.
 #
 # JAVA_HOME must be a JDK 25. redis, grpc and backtest need Docker for throwaway containers, about 1 GB of memory for it.
@@ -270,6 +270,21 @@ case "$experiment" in
       for rate in ${RATES:-5000 20000}; do
         engine "$run" "no snapshots" "$rate"
         engine "$run" "all shards every 3 s" "$rate" --snapshot-every-millis 3000
+      done
+    done
+    ;;
+  hotkeys)
+    day
+    hot=(--hot-percent 60)
+    # The second half is a model: every message takes 40 µs longer, so that one shard is not enough for the payee.
+    for run in $(seq "${RUNS:-3}"); do
+      for rate in ${RATES:-20000}; do
+        for micros in 0 40; do
+          name=$([ "$micros" = 0 ] && echo "real shards" || echo "shards slowed by $micros µs")
+          engine "$run" "$name, usual traffic" "$rate" --shard-micros "$micros"
+          engine "$run" "$name, 60% to one payee" "$rate" --shard-micros "$micros" "${hot[@]}"
+          engine "$run" "$name, 60% to one split payee" "$rate" --shard-micros "$micros" "${hot[@]}" --split-hot true
+        done
       done
     done
     ;;

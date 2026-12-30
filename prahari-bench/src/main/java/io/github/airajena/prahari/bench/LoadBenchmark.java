@@ -10,6 +10,7 @@ import io.github.airajena.prahari.sim.traffic.TrafficConfig;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Random;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.LongAdder;
 
@@ -27,11 +28,15 @@ import java.util.concurrent.atomic.LongAdder;
  *   <li>{@code --threads}: only for counters. No fixed rate, but this many threads as fast as they can
  *   <li>{@code engine}: {@code --shards --queue --commit-millis --commit-records --publish-every-millis
  *       --recover-from <journal> --sample-allocations true}
+ *   <li>{@code engine}, for hot keys: {@code --hot-percent} of all requests go to one payee, {@code --split-hot true}
+ *       spreads its counters over all shards, and every shard message takes {@code --shard-micros} longer
  *   <li>{@code counters}: {@code --store shards|shards-by-user|locks|map|redis --shards --redis <uri>}
  *   <li>{@code grpc}: {@code --target <host:port>}
  * </ul>
  */
 public final class LoadBenchmark {
+
+    static final String HOT_PAYEE = "ONE-GIANT-PAYEE";
 
     private LoadBenchmark() {}
 
@@ -61,19 +66,28 @@ public final class LoadBenchmark {
             case "grpc" -> new GrpcTarget(options);
             default -> throw new IllegalArgumentException("unknown level: " + level);
         }) {
+            int hotPercent = options.number("hot-percent", 0);
             options.refuseLeftovers();
             if (threads > 0) {
                 flatOut(target, population, seed, threads, warmUp, measured, log);
             } else {
-                atFixedRate(target, population, seed, rate, warmUp, measured, log);
+                atFixedRate(target, population, seed, rate, hotPercent, warmUp, measured, log);
             }
         }
         System.exit(0); // clients leave threads behind
     }
 
     private static void atFixedRate(
-            Target target, Population population, long seed, int rate, Duration warmUp, Duration measured, RunLog log)
+            Target target,
+            Population population,
+            long seed,
+            int rate,
+            int hotPercent,
+            Duration warmUp,
+            Duration measured,
+            RunLog log)
             throws Exception {
+        Random hot = new Random(seed);
         Duration all = warmUp.plus(measured);
         Traffic traffic = new Traffic(population, TrafficConfig.of(seed, rate, all));
         LatencyTimeline latency = new LatencyTimeline(all, warmUp);
@@ -97,7 +111,9 @@ public final class LoadBenchmark {
                 warm = true;
                 target.startMeasuring();
             }
-            var _ = sender.send(next.offsetMicros(), next.request());
+            DecisionRequest request =
+                    hot.nextInt(100) < hotPercent ? withPayee(next.request(), HOT_PAYEE) : next.request();
+            var _ = sender.send(next.offsetMicros(), request);
             if (sender.waiting() > rate) { // a second behind, the most that a caller waits (09 D-2)
                 log.writeOverload(next.offsetMicros() / 1_000_000);
                 System.exit(0);
@@ -106,6 +122,21 @@ public final class LoadBenchmark {
         var notes = target.notes();
         sender.close();
         log.write(sender, latency, target.inside(), measured.toNanos() / 1e9, notes);
+    }
+
+    private static DecisionRequest withPayee(DecisionRequest r, String payeeId) {
+        return new DecisionRequest(
+                r.requestId(),
+                r.checkpoint(),
+                r.userId(),
+                r.deviceId(),
+                payeeId,
+                r.amountPaise(),
+                r.merchantCategory(),
+                r.deviceIsNew(),
+                r.payeeIsNew(),
+                r.clientTimeMicros(),
+                r.metadata());
     }
 
     /** How much is possible: every thread sends its next request as soon as it has the last answer. */
