@@ -93,6 +93,8 @@ final class RuleViews {
             RuleAction action,
             RuleMode mode,
             String description,
+            int rolloutPercent,
+            String segment,
             String source,
             Instant createdAt,
             String createdBy,
@@ -114,6 +116,8 @@ final class RuleViews {
                     r.action(),
                     r.mode(),
                     r.description(),
+                    r.rollout().percent(),
+                    r.rollout().segment(),
                     HUMAN,
                     r.createdAt(),
                     r.createdBy(),
@@ -131,12 +135,21 @@ final class RuleViews {
             RuleAction action,
             RuleMode mode,
             String description,
+            int rolloutPercent,
             String source,
             Instant createdAt) {
 
         static RuleListItem of(StoredRule r) {
             return new RuleListItem(
-                    r.id(), r.version(), r.checkpoint(), r.action(), r.mode(), r.description(), HUMAN, r.createdAt());
+                    r.id(),
+                    r.version(),
+                    r.checkpoint(),
+                    r.action(),
+                    r.mode(),
+                    r.description(),
+                    r.rollout().percent(),
+                    HUMAN,
+                    r.createdAt());
         }
     }
 
@@ -149,6 +162,8 @@ final class RuleViews {
             String condition,
             String action,
             String description,
+            Integer rolloutPercent,
+            String segment,
             String fromMode,
             String toMode,
             String reason) {
@@ -162,6 +177,8 @@ final class RuleViews {
                     e.condition(),
                     e.action(),
                     e.description(),
+                    e.rolloutPercent(),
+                    e.segment(),
                     e.fromMode(),
                     e.toMode(),
                     e.reason());
@@ -177,9 +194,16 @@ final class RuleViews {
 
     record Summary(int live, int shadow) {}
 
-    /** {@code condition} and {@code action} are left out right after a publish. */
+    /** {@code segment}, {@code action} and {@code condition} are left out right after a publish. */
     @JsonInclude(JsonInclude.Include.NON_NULL)
-    record RuleSetRule(String id, int version, RuleMode mode, RuleAction action, String condition) {}
+    record RuleSetRule(
+            String id,
+            int version,
+            RuleMode mode,
+            int rolloutPercent,
+            String segment,
+            RuleAction action,
+            String condition) {}
 
     record RuleSetView(
             long version,

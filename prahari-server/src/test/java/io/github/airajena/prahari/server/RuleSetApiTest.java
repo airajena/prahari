@@ -5,11 +5,15 @@ import static org.assertj.core.api.Assertions.assertThat;
 import io.github.airajena.prahari.core.decision.Decision;
 import io.github.airajena.prahari.core.decision.DecisionAction;
 import io.github.airajena.prahari.core.decision.Fallback;
+import io.github.airajena.prahari.core.replay.ReplayCheck;
+import io.github.airajena.prahari.core.replay.RuleSetHistory;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -68,8 +72,8 @@ class RuleSetApiTest {
         assertThat(published.get("publishedBy").asString()).isEqualTo("tester");
         assertThat(published.get("summary").toString()).isEqualTo("{\"live\":1,\"shadow\":1}");
         assertThat(published.get("rules").toString())
-                .isEqualTo("[{\"id\":\"LIVE_RULE\",\"version\":1,\"mode\":\"LIVE\"},"
-                        + "{\"id\":\"SHADOW_RULE\",\"version\":1,\"mode\":\"SHADOW\"}]");
+                .isEqualTo("[{\"id\":\"LIVE_RULE\",\"version\":1,\"mode\":\"LIVE\",\"rolloutPercent\":100},"
+                        + "{\"id\":\"SHADOW_RULE\",\"version\":1,\"mode\":\"SHADOW\",\"rolloutPercent\":100}]");
 
         Decision after = server.pay("after", "U1", "P1", 20_000);
         assertThat(after.ruleSetVersion()).isEqualTo(2);
@@ -240,6 +244,53 @@ class RuleSetApiTest {
         assertThat(three.get("active").asBoolean()).isFalse();
         assertThat(three.at("/rules/0/condition").asString()).isEqualTo("txn.amount > 1");
         server.get("/api/v1/rule-sets/99").expectError(404, "NOT_FOUND");
+    }
+
+    /** The way a rule goes live: to 10%, to everyone, and back when it was too much (FR-36, FR-35). */
+    @Test
+    void aRuleGoesLiveStepByStepAndARollbackBringsBackTheStepBefore() throws Exception {
+        server.rule("STEPS", "txn.amount > 1", "BLOCK", "LIVE");
+        server.rollout("STEPS", 1, 10, null).expect(200);
+        server.publish(); // 2
+        Set<Integer> atTen = blocked("a");
+        assertThat(atTen).hasSizeBetween(1, 30);
+        assertThat(blocked("b")).as("the same payers every time").isEqualTo(atTen);
+
+        server.rollout("STEPS", 2, 50, null).expect(200);
+        assertThat(blocked("c")).as("not published yet").isEqualTo(atTen);
+        server.publish(); // 3
+        assertThat(blocked("d")).hasSizeBetween(30, 70).containsAll(atTen);
+
+        server.rollout("STEPS", 3, 100, "txn.merchant_category == \"games\"").expect(200);
+        server.publish(); // 4
+        assertThat(blocked("e")).as("no payment here is for games").isEmpty();
+
+        JsonNode back = server.post("/api/v1/rule-sets/2/rollback", "{}").expect(201);
+        assertThat(back.at("/rules/0/rolloutPercent").asInt()).isEqualTo(10);
+        assertThat(blocked("f")).isEqualTo(atTen);
+        JsonNode four = server.get("/api/v1/rule-sets/4").expect(200);
+        assertThat(four.at("/rules/0/rolloutPercent").asInt()).isEqualTo(100);
+        assertThat(four.at("/rules/0/segment").asString()).isEqualTo("txn.merchant_category == \"games\"");
+
+        // The journal knows nothing about rollouts. The rule sets in Postgres do, and that is enough.
+        server.close();
+        server = TestServer.start(database, data);
+        RuleSetHistory history = server.history();
+        server.close();
+        ReplayCheck.Report replay = ReplayCheck.run(data.resolve("journal"), history);
+        assertThat(replay.decisions()).isEqualTo(600);
+        assertThat(replay.matches()).as(replay.toString()).isTrue();
+    }
+
+    /** Which of 100 payers are blocked. */
+    private Set<Integer> blocked(String round) {
+        Set<Integer> blocked = new HashSet<>();
+        for (int i = 0; i < 100; i++) {
+            if (server.pay(round + i, "U" + i, "P1", 200).action() == DecisionAction.BLOCK) {
+                blocked.add(i);
+            }
+        }
+        return blocked;
     }
 
     @Test

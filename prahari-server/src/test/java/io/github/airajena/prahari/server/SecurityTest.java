@@ -125,6 +125,7 @@ class SecurityTest {
                 .expect(409);
         server.publish();
         server.post("/api/v1/rule-sets/1/rollback", "{}").expect(201);
+        server.rollout("AUDITED", 1, 25, "txn.amount > 87654").expect(200);
         server.post("/api/v1/profiles/reload", null).expect(200);
         server.send("GET", "/api/v1/rules", null, "prh_a-wrong-key").expect(401);
 
@@ -133,14 +134,15 @@ class SecurityTest {
                 .filter(line -> line.contains("prahari.audit"))
                 .toList();
         assertThat(audit)
-                .hasSize(6)
+                .hasSize(7)
                 .allMatch(line -> line.contains("\"actor\":\"tester\"") && line.contains("\"sourceIp\":\"127.0.0.1\""));
         assertThat(audit.get(0)).contains("\"action\":\"rule.create\"", "\"target\":\"rule AUDITED v1\"", "success");
         assertThat(audit.get(1)).contains("\"fromMode\":\"DRAFT\"", "\"toMode\":\"SHADOW\"");
         assertThat(audit.get(2)).contains("\"result\":\"rejected\",\"reason\":\"ALREADY_EXISTS\"");
         assertThat(audit.get(3)).contains("\"action\":\"ruleset.publish\"", "\"shadow\":1", "\"timeLimitMs\":200");
         assertThat(audit.get(4)).contains("\"action\":\"ruleset.rollback\"", "\"rollbackOf\":1");
-        assertThat(audit.get(5)).contains("\"action\":\"profiles.reload\"");
+        assertThat(audit.get(5)).contains("\"action\":\"rule.rollout_change\"", "v2", "\"rolloutPercent\":25");
+        assertThat(audit.get(6)).contains("\"action\":\"profiles.reload\"");
         assertThat(output.toString())
                 .doesNotContain("98765", TestServer.KEY, "prh_a-wrong-key", TestServer.hash(TestServer.KEY));
     }

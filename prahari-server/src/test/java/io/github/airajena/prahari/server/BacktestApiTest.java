@@ -136,6 +136,18 @@ class BacktestApiTest {
     }
 
     @Test
+    void aRuleIsTestedInItsSegmentAsIfItWereLiveForEveryone() throws Exception {
+        for (int i = 0; i < 5; i++) {
+            server.pay("r" + i, "U" + i, "P1", 100 * (i + 1));
+        }
+        server.rule("PARTIAL", "txn.amount >= 2", "REVIEW", "DRAFT");
+        server.rollout("PARTIAL", 1, 0, "txn.amount <= 4").expect(200);
+        JsonNode results = run("{\"ruleId\": \"PARTIAL\", \"version\": 1}, {\"ruleId\": \"PARTIAL\"}", "");
+        assertThat(results.at("/rules/0/matched").asInt()).isEqualTo(4);
+        assertThat(results.at("/rules/1/matched").asInt()).isEqualTo(3);
+    }
+
+    @Test
     void withoutLabelsThereAreOnlyMatchCounts() throws Exception {
         server.pay("r1", "U1", "P1", 50_000);
         JsonNode results = run(inline("txn.amount > 100"), ", \"replayMode\": \"FACTS\"");

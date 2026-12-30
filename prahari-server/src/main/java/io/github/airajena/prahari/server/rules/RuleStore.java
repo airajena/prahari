@@ -1,6 +1,7 @@
 package io.github.airajena.prahari.server.rules;
 
 import io.github.airajena.prahari.core.Checkpoint;
+import io.github.airajena.prahari.core.rule.Rollout;
 import io.github.airajena.prahari.core.rule.RuleAction;
 import io.github.airajena.prahari.core.rule.RuleDefinition;
 import io.github.airajena.prahari.core.rule.RuleMode;
@@ -23,7 +24,7 @@ class RuleStore {
     private static final String RULE = """
             SELECT r.rule_id, r.created_at AS rule_created_at,
                    v.version_no, v.rule_version_id, v.checkpoint, v.condition, v.action, v.description,
-                   v.created_at, v.created_by,
+                   v.rollout_percent, v.segment, v.created_at, v.created_by,
                    m.to_mode, m.changed_at
             FROM rules r
             JOIN rule_versions v ON v.rule_id = r.rule_id
@@ -62,6 +63,8 @@ class RuleStore {
             String condition,
             String action,
             String description,
+            Integer rolloutPercent,
+            String segment,
             String fromMode,
             String toMode,
             String reason) {}
@@ -91,8 +94,9 @@ class RuleStore {
     void insertVersion(RuleDefinition rule, int version, String by) {
         jdbc.sql("""
                         INSERT INTO rule_versions
-                            (rule_id, version_no, checkpoint, action, condition, description, created_by)
-                        VALUES (?, ?, ?, ?, ?, ?, ?)""")
+                            (rule_id, version_no, checkpoint, action, condition, description,
+                             rollout_percent, segment, created_by)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""")
                 .params(
                         rule.id(),
                         version,
@@ -100,6 +104,8 @@ class RuleStore {
                         rule.action().name(),
                         rule.condition(),
                         rule.description(),
+                        rule.rollout().percent(),
+                        rule.rollout().segment(),
                         by)
                 .update();
     }
@@ -155,12 +161,12 @@ class RuleStore {
         return jdbc.sql("""
                         SELECT * FROM (
                             SELECT 2 * rule_version_id AS id, created_at AS at, created_by AS by, version_no,
-                                   condition, action, description,
+                                   condition, action, description, rollout_percent, segment,
                                    NULL AS from_mode, NULL AS to_mode, NULL AS reason
                             FROM rule_versions WHERE rule_id = :rule
                             UNION ALL
                             SELECT 2 * change_id + 1, changed_at, changed_by, NULL,
-                                   NULL, NULL, NULL,
+                                   NULL, NULL, NULL, NULL, NULL,
                                    from_mode, to_mode, reason
                             FROM rule_mode_changes WHERE rule_id = :rule) AS events
                         WHERE (at, id) < (:at, :id)
@@ -177,6 +183,8 @@ class RuleStore {
                         row.getString("condition"),
                         row.getString("action"),
                         row.getString("description"),
+                        row.getObject("rollout_percent", Integer.class),
+                        row.getString("segment"),
                         row.getString("from_mode"),
                         row.getString("to_mode"),
                         row.getString("reason")))
@@ -192,6 +200,7 @@ class RuleStore {
                 row.getString("condition"),
                 RuleAction.valueOf(row.getString("action")),
                 row.getString("description"),
+                new Rollout(row.getInt("rollout_percent"), row.getString("segment")),
                 instant(row, "created_at"),
                 row.getString("created_by"),
                 RuleMode.valueOf(row.getString("to_mode")),

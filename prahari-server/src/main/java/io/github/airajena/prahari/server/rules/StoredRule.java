@@ -1,6 +1,7 @@
 package io.github.airajena.prahari.server.rules;
 
 import io.github.airajena.prahari.core.Checkpoint;
+import io.github.airajena.prahari.core.rule.Rollout;
 import io.github.airajena.prahari.core.rule.RuleAction;
 import io.github.airajena.prahari.core.rule.RuleDefinition;
 import io.github.airajena.prahari.core.rule.RuleMode;
@@ -21,6 +22,7 @@ record StoredRule(
         String condition,
         RuleAction action,
         String description,
+        Rollout rollout,
         Instant createdAt,
         String createdBy,
         RuleMode mode,
@@ -28,6 +30,6 @@ record StoredRule(
         Instant ruleCreatedAt) {
 
     RuleDefinition definition() {
-        return new RuleDefinition(id, checkpoint, condition, action, mode, description);
+        return new RuleDefinition(id, checkpoint, condition, action, mode, description, rollout);
     }
 }

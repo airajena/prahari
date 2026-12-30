@@ -129,7 +129,8 @@ class BacktestService {
                 found.version(),
                 found.rule().checkpoint(),
                 found.rule().condition(),
-                found.rule().action());
+                found.rule().action(),
+                found.rule().rollout().segment());
     }
 
     private Candidate inline(InlineRule asked) {
@@ -137,7 +138,7 @@ class BacktestService {
         Checkpoint checkpoint = checks.oneOf("checkpoint", asked.checkpoint(), Checkpoint.class);
         RuleAction action = checks.oneOf("action", asked.action(), RuleAction.class);
         checks.storable("condition", asked.condition()).done();
-        Candidate candidate = new Candidate(asked.id(), null, checkpoint, asked.condition(), action);
+        Candidate candidate = new Candidate(asked.id(), null, checkpoint, asked.condition(), action, null);
         rules.compile(candidate.definition());
         return candidate;
     }

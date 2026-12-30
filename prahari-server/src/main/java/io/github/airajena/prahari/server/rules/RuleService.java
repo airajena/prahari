@@ -5,6 +5,7 @@ import io.github.airajena.prahari.core.rule.CompileResult;
 import io.github.airajena.prahari.core.rule.CompiledRule;
 import io.github.airajena.prahari.core.rule.Diagnostic;
 import io.github.airajena.prahari.core.rule.FeaturePlan;
+import io.github.airajena.prahari.core.rule.Rollout;
 import io.github.airajena.prahari.core.rule.RuleAction;
 import io.github.airajena.prahari.core.rule.RuleCompiler;
 import io.github.airajena.prahari.core.rule.RuleDefinition;
@@ -77,15 +78,38 @@ public class RuleService {
                 .storable("condition", request.condition())
                 .storable("description", request.description())
                 .done();
-        StoredRule current = findLocked(ruleId);
-        if (current.version() != request.baseVersion()) {
-            throw new ApiException(
-                    ErrorCode.VERSION_CONFLICT,
-                    "The latest version of " + ruleId + " is " + current.version() + ", not " + request.baseVersion()
-                            + ". Read it again and repeat your edit.");
-        }
-        CompiledRule compiled = compile(new RuleDefinition(
-                ruleId, current.checkpoint(), request.condition(), action, current.mode(), request.description()));
+        StoredRule current = findLocked(ruleId, request.baseVersion());
+        return saveNextVersion(
+                current,
+                new RuleDefinition(
+                        ruleId,
+                        current.checkpoint(),
+                        request.condition(),
+                        action,
+                        current.mode(),
+                        request.description(),
+                        current.rollout()),
+                by);
+    }
+
+    /** Saves the same rule for other payers or requests (05 V2-2). */
+    @Transactional
+    public RuleView changeRollout(String ruleId, RuleController.RolloutRequest request, String by) {
+        Integer percent = request.rolloutPercent();
+        new Checks()
+                .require(request.baseVersion() != null, "baseVersion", "is required")
+                .require(
+                        percent != null && percent >= 0 && percent <= 100,
+                        "rolloutPercent",
+                        "is required and must be 0 to 100")
+                .storable("segment", request.segment())
+                .done();
+        StoredRule current = findLocked(ruleId, request.baseVersion());
+        return saveNextVersion(current, current.definition().with(new Rollout(percent, request.segment())), by);
+    }
+
+    private RuleView saveNextVersion(StoredRule current, RuleDefinition next, String by) {
+        CompiledRule compiled = compile(next);
         store.insertVersion(compiled.definition(), current.version() + 1, by);
         List<Warning> warnings = new ArrayList<>(warnings(compiled));
         if (current.mode().isActive()) {
@@ -93,7 +117,7 @@ public class RuleService {
                     "UNPUBLISHED_CHANGE",
                     "This rule is " + current.mode() + ". The new version takes effect at the next publish."));
         }
-        return RuleView.of(find(ruleId), compiled.plan(), warnings, null);
+        return RuleView.of(find(current.id()), compiled.plan(), warnings, null);
     }
 
     /** What a mode change did. */
@@ -166,15 +190,24 @@ public class RuleService {
         checks.require(request.condition() != null, "condition", "is required").done();
         String id = request.id() == null ? "RULE" : request.id();
         CompileResult result = compiler.compile(new RuleDefinition(
-                id, checkpoint, request.condition(), action, RuleMode.DRAFT, "Only validated, never saved."));
+                id,
+                checkpoint,
+                request.condition(),
+                action,
+                RuleMode.DRAFT,
+                "Only validated, never saved.",
+                new Rollout(100, request.segment())));
         List<ValidationError> errors = result.diagnostics().stream()
                 .filter(Diagnostic::isError)
                 .map(d -> new ValidationError(
                         d.field(),
-                        d.field() == null ? d.line() : null,
-                        d.field() == null ? d.column() : null,
+                        d.hasPosition() ? d.line() : null,
+                        d.hasPosition() ? d.column() : null,
                         d.message(),
-                        d.format(id, request.condition()).lines().findFirst().orElse("")))
+                        d.format(id, d.field() == null ? request.condition() : request.segment())
+                                .lines()
+                                .findFirst()
+                                .orElse("")))
                 .toList();
         List<Warning> warnings = result.diagnostics().stream()
                 .filter(d -> !d.isError())
@@ -217,6 +250,17 @@ public class RuleService {
         return find(ruleId);
     }
 
+    private StoredRule findLocked(String ruleId, int baseVersion) {
+        StoredRule current = findLocked(ruleId);
+        if (current.version() != baseVersion) {
+            throw new ApiException(
+                    ErrorCode.VERSION_CONFLICT,
+                    "The latest version of " + ruleId + " is " + current.version() + ", not " + baseVersion
+                            + ". Read it again and repeat your edit.");
+        }
+        return current;
+    }
+
     /**
      * What a stored rule reads, or {@code null} if it does not compile any more. Such a rule must stay
      * readable, and it must still be possible to disable it.
@@ -236,7 +280,7 @@ public class RuleService {
                 result.diagnostics().stream().filter(Diagnostic::isError).toList();
         List<ErrorDetail> details =
                 errors.stream().map(d -> ErrorDetail.of(rule, d)).toList();
-        if (errors.stream().anyMatch(d -> d.field() != null)) {
+        if (!errors.stream().allMatch(Diagnostic::hasPosition)) {
             throw new ApiException(ErrorCode.VALIDATION_FAILED, "The request is not valid.", details);
         }
         throw new ApiException(

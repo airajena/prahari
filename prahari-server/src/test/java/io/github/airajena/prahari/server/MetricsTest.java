@@ -345,6 +345,27 @@ class MetricsTest {
                 .isEqualTo(17);
     }
 
+    /** What the design doc §14.1 asks for: the rule inside and outside its rollout, side by side. */
+    @Test
+    void aRolloutShowsWhatTheRuleDoesInsideAndWhatItWouldDoOutside() {
+        start();
+        server.rule("HALF", "txn.amount > 1", "REVIEW", "LIVE");
+        server.rollout("HALF", 1, 50, null).expect(200);
+        server.publish();
+        for (int i = 0; i < 60; i++) {
+            server.pay("r" + i, "U" + i, "P1", 200);
+        }
+        Scrape now = Scrape.of(server);
+        double live = now.value("prahari_rule_matches_total", "rule_id", "HALF", "mode", "live");
+        assertThat(live).isBetween(10.0, 50.0);
+        assertThat(now.value("prahari_rule_matches_total", "rule_id", "HALF", "mode", "shadow"))
+                .isEqualTo(60 - live);
+        assertThat(now.value("prahari_rule_rollout_percent", "rule_id", "HALF")).isEqualTo(50);
+        server.mode("HALF", "SHADOW").expect(200);
+        server.publish();
+        assertThat(Scrape.of(server).samples).doesNotContainKey("prahari_rule_rollout_percent");
+    }
+
     @Test
     void damageInTheJournalIsCountedAndLogged(CapturedOutput output) throws IOException {
         TestDatabase database = new TestDatabase();

@@ -2,6 +2,7 @@ package io.github.airajena.prahari.server.backtest;
 
 import io.github.airajena.prahari.core.Checkpoint;
 import io.github.airajena.prahari.core.backtest.BacktestResult;
+import io.github.airajena.prahari.core.rule.Rollout;
 import io.github.airajena.prahari.core.rule.RuleAction;
 import io.github.airajena.prahari.core.rule.RuleDefinition;
 import io.github.airajena.prahari.core.rule.RuleMode;
@@ -45,11 +46,23 @@ record BacktestJob(
      *
      * @param version {@code null} for a rule that is not saved anywhere
      */
-    record Candidate(String ruleId, Integer version, Checkpoint checkpoint, String condition, RuleAction action) {
+    record Candidate(
+            String ruleId,
+            Integer version,
+            Checkpoint checkpoint,
+            String condition,
+            RuleAction action,
+            String segment) {
 
         RuleDefinition definition() {
             return new RuleDefinition(
-                    ruleId, checkpoint, condition, action, RuleMode.DRAFT, "A candidate of a back-test.");
+                    ruleId,
+                    checkpoint,
+                    condition,
+                    action,
+                    RuleMode.DRAFT,
+                    "A candidate of a back-test.",
+                    new Rollout(100, segment));
         }
 
         String name() {

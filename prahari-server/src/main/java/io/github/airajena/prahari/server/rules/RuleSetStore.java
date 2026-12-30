@@ -114,7 +114,7 @@ class RuleSetStore {
     List<StoredRule> rulesOf(long version) {
         return jdbc.sql("""
                         SELECT v.rule_id, v.version_no, v.rule_version_id, v.checkpoint, v.condition, v.action,
-                               v.description, v.created_at, v.created_by,
+                               v.description, v.rollout_percent, v.segment, v.created_at, v.created_by,
                                p.mode AS to_mode, s.published_at AS changed_at, v.created_at AS rule_created_at
                         FROM rule_set_rules p
                         JOIN rule_versions v USING (rule_version_id)

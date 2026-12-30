@@ -131,7 +131,13 @@ class RuleSetController {
                 new Summary(header.live(), header.shadow()),
                 set.rules().stream()
                         .map(r -> new RuleSetRule(
-                                r.id(), r.version(), r.mode(), full ? r.action() : null, full ? r.condition() : null))
+                                r.id(),
+                                r.version(),
+                                r.mode(),
+                                r.rollout().percent(),
+                                full ? r.rollout().segment() : null,
+                                full ? r.action() : null,
+                                full ? r.condition() : null))
                         .toList(),
                 plan,
                 full ? null : set.warnings(),

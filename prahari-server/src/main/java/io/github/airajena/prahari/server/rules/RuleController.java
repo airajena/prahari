@@ -32,7 +32,10 @@ class RuleController {
 
     record ModeRequest(String mode, String reason) {}
 
-    record ValidateRequest(String id, String checkpoint, String condition, String action) {}
+    /** Both values are set, so a missing {@code segment} removes the one there was. */
+    record RolloutRequest(Integer baseVersion, Integer rolloutPercent, String segment) {}
+
+    record ValidateRequest(String id, String checkpoint, String condition, String action, String segment) {}
 
     private final RuleService rules;
     private final AuditLog audit;
@@ -79,6 +82,21 @@ class RuleController {
                 "rule " + ruleId,
                 () -> rules.edit(ruleId, request, caller.name()),
                 RuleController::versionSaved);
+    }
+
+    @PutMapping("/{ruleId}/rollout")
+    RuleView changeRollout(
+            @PathVariable String ruleId,
+            @RequestBody RolloutRequest request,
+            @RequestAttribute(Caller.ATTRIBUTE) Caller caller) {
+        return audit.run(
+                caller,
+                "rule.rollout_change",
+                "rule " + ruleId,
+                () -> rules.changeRollout(ruleId, request, caller.name()),
+                rule -> new AuditLog.Entry(
+                        "rule " + rule.id() + " v" + rule.version(),
+                        Map.of("mode", rule.mode(), "rolloutPercent", rule.rolloutPercent())));
     }
 
     @PostMapping("/{ruleId}/mode")

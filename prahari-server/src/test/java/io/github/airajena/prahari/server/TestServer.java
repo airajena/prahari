@@ -7,7 +7,9 @@ import io.github.airajena.prahari.core.FaultHooks;
 import io.github.airajena.prahari.core.decision.Decision;
 import io.github.airajena.prahari.core.decision.DecisionEngine;
 import io.github.airajena.prahari.core.decision.DecisionRequest;
+import io.github.airajena.prahari.core.replay.RuleSetHistory;
 import io.github.airajena.prahari.server.decision.DecisionPort;
+import io.github.airajena.prahari.server.rules.Publisher;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.net.URI;
@@ -174,6 +176,19 @@ public final class TestServer implements AutoCloseable {
 
     public Answer mode(String id, String mode) {
         return post("/api/v1/rules/" + id + "/mode", "{\"mode\": \"" + mode + "\", \"reason\": \"test\"}");
+    }
+
+    public Answer rollout(String id, Integer baseVersion, Integer percent, String segment) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("baseVersion", baseVersion);
+        body.put("rolloutPercent", percent);
+        body.put("segment", segment);
+        return put("/api/v1/rules/" + id + "/rollout", JSON.writeValueAsString(body));
+    }
+
+    /** Every rule set there ever was, as this start read it from Postgres. */
+    RuleSetHistory history() {
+        return new RuleSetHistory(context.getBean(Publisher.class).published());
     }
 
     /** Publishes with a time limit that a busy test machine does not run into. */

@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
@@ -127,6 +128,78 @@ class RuleApiTest {
                 {"baseVersion": 2, "condition": "txn.amount >", "action": "BLOCK", "description": "Broken."}""").expectError(422, "RULE_COMPILE_FAILED");
         assertThat(server.get("/api/v1/rules/EDITED").expect(200).get("version").asInt())
                 .isEqualTo(2);
+    }
+
+    @Test
+    void aRolloutIsANewVersionWithTheSameCondition() {
+        server.rule("ROLLED", "txn.amount > 100", "REVIEW", "LIVE");
+        JsonNode first = server.get("/api/v1/rules/ROLLED").expect(200);
+        assertThat(first.get("rolloutPercent").asInt()).isEqualTo(100);
+        assertThat(first.get("segment").isNull()).isTrue();
+
+        JsonNode tenth = server.rollout("ROLLED", 1, 10, "payee.is_new && !device.is_new")
+                .expect(200);
+        assertThat(tenth.get("version").asInt()).isEqualTo(2);
+        assertThat(tenth.get("rolloutPercent").asInt()).isEqualTo(10);
+        assertThat(tenth.get("segment").asString()).isEqualTo("payee.is_new && !device.is_new");
+        assertThat(tenth.get("condition").asString()).isEqualTo("txn.amount > 100");
+        assertThat(tenth.at("/warnings/0/code").asString()).isEqualTo("UNPUBLISHED_CHANGE");
+        assertThat(tenth.at("/featurePlan/requestFields").toString())
+                .isEqualTo("[\"txn.amount\",\"device.is_new\",\"payee.is_new\"]");
+
+        JsonNode edited = server.put("/api/v1/rules/ROLLED", """
+                {"baseVersion": 2, "condition": "txn.amount > 200", "action": "BLOCK", "description": "Stricter."}""").expect(200);
+        assertThat(edited.get("rolloutPercent").asInt())
+                .as("an edit is not a rollout")
+                .isEqualTo(10);
+        assertThat(edited.get("segment").asString()).isEqualTo("payee.is_new && !device.is_new");
+
+        JsonNode everywhere = server.rollout("ROLLED", 3, 0, null).expect(200);
+        assertThat(everywhere.get("rolloutPercent").asInt()).isZero();
+        assertThat(everywhere.get("segment").isNull()).isTrue();
+        assertThat(everywhere.get("condition").asString()).isEqualTo("txn.amount > 200");
+
+        JsonNode history = server.get("/api/v1/rules/ROLLED/history").expect(200);
+        assertThat(history.get("items")
+                        .valueStream()
+                        .filter(e -> e.has("version"))
+                        .map(e -> e.get("rolloutPercent") + " " + e.get("segment")))
+                .containsExactly(
+                        "0 null",
+                        "10 \"payee.is_new && !device.is_new\"",
+                        "10 \"payee.is_new && !device.is_new\"",
+                        "100 null");
+        assertThat(server.get("/api/v1/rules?mode=LIVE")
+                        .expect(200)
+                        .get("items")
+                        .valueStream())
+                .anyMatch(r -> r.get("id").asString().equals("ROLLED")
+                        && r.get("rolloutPercent").asInt() == 0);
+    }
+
+    @Test
+    void badRolloutsAreRefused() {
+        server.rule("BAD_ROLLOUT", "txn.amount > 100", "REVIEW", "SHADOW");
+        for (Integer percent : Arrays.asList(null, -1, 101)) {
+            var answer = server.rollout("BAD_ROLLOUT", 1, percent, null);
+            answer.expectError(400, "VALIDATION_FAILED");
+            assertThat(answer.body().at("/error/details/0/field").asString()).isEqualTo("rolloutPercent");
+        }
+        server.rollout("BAD_ROLLOUT", null, 10, null).expectError(400, "VALIDATION_FAILED");
+        server.rollout("BAD_ROLLOUT", 1, 10, "device.is_new\0").expectError(400, "VALIDATION_FAILED");
+        server.rollout("BAD_ROLLOUT", 2, 10, null).expectError(409, "VERSION_CONFLICT");
+        server.rollout("NO_SUCH_RULE", 1, 10, null).expectError(404, "NOT_FOUND");
+
+        var counter = server.rollout("BAD_ROLLOUT", 1, 10, "device.is_new && count(user, 1h) > 1");
+        counter.expectError(422, "RULE_COMPILE_FAILED");
+        JsonNode detail = counter.body().at("/error/details/0");
+        assertThat(detail.get("field").asString()).isEqualTo("segment");
+        assertThat(detail.get("column").asInt()).isEqualTo(18);
+        assertThat(server.get("/api/v1/rules/BAD_ROLLOUT")
+                        .expect(200)
+                        .get("version")
+                        .asInt())
+                .isEqualTo(1);
     }
 
     @Test
@@ -259,6 +332,11 @@ class RuleApiTest {
                 .expect(200);
         assertThat(good.get("valid").asBoolean()).isTrue();
         assertThat(good.at("/warnings/0/code").asString()).isEqualTo("COMPILER_WARNING");
+
+        JsonNode segment = server.post("/api/v1/rules/validate", """
+                {"checkpoint": "PAYMENT", "condition": "device.is_new", "segment": "payee.blocklisted"}""").expect(200);
+        assertThat(segment.at("/errors/0/field").asString()).isEqualTo("segment");
+        assertThat(segment.at("/errors/0/text").asString()).startsWith("RULE:segment:1:1: error: ");
 
         server.post("/api/v1/rules/validate", "{\"checkpoint\": \"PAYMENT\"}").expectError(400, "VALIDATION_FAILED");
         server.get("/api/v1/rules/TRY").expectError(404, "NOT_FOUND");

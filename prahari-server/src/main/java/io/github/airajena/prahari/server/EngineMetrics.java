@@ -124,12 +124,16 @@ class EngineMetrics implements MultiCollector {
         long wallMicros = ChronoUnit.MICROS.between(Instant.EPOCH, Instant.now());
         int live = 0;
         int shadow = 0;
+        var rollouts = GaugeSnapshot.builder()
+                .name("prahari_rule_rollout_percent")
+                .help("For how many percent of the payers a live rule is live");
         for (Checkpoint checkpoint : Checkpoint.values()) {
             for (CompiledRule rule : engine.ruleSet().rules(checkpoint)) {
                 if (rule.definition().mode() == RuleMode.SHADOW) {
                     shadow++;
                 } else {
                     live++;
+                    rollouts.dataPoint(level(rule.definition().rollout().percent(), "rule_id", rule.id()));
                 }
             }
         }
@@ -155,6 +159,7 @@ class EngineMetrics implements MultiCollector {
                         .dataPoint(level(live, "mode", "live"))
                         .dataPoint(level(shadow, "mode", "shadow"))
                         .build())
+                .metricSnapshot(rollouts.build())
                 .metricSnapshot(gauge(
                         "prahari_profile_version",
                         "The active profile version, 0 for none",
