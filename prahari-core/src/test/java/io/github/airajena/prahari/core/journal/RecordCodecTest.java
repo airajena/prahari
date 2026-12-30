@@ -5,7 +5,11 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import io.github.airajena.prahari.core.Checkpoint;
 import io.github.airajena.prahari.core.EventType;
+import io.github.airajena.prahari.core.counter.CounterKind;
+import io.github.airajena.prahari.core.counter.CounterSpec;
 import io.github.airajena.prahari.core.counter.EntityType;
+import io.github.airajena.prahari.core.counter.KeyHistory;
+import io.github.airajena.prahari.core.counter.Window;
 import io.github.airajena.prahari.core.decision.DecisionAction;
 import io.github.airajena.prahari.core.decision.DecisionRequest;
 import io.github.airajena.prahari.core.decision.Fallback;
@@ -21,6 +25,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.stream.IntStream;
+import java.util.stream.LongStream;
 import java.util.zip.CRC32C;
 import org.junit.jupiter.api.Test;
 
@@ -106,6 +111,27 @@ class RecordCodecTest {
         assertThat(RecordCodec.receiveMicros(ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN), 0))
                 .as("at the same place as in a decision")
                 .isEqualTo(merge.receiveMicros());
+    }
+
+    @Test
+    void theBiggestBackfillSurvivesARoundTrip() {
+        for (CounterKind kind : CounterKind.values()) {
+            CounterSpec counter = new CounterSpec(EntityType.PAYEE, kind, Window.ONE_DAY, EventType.CHARGEBACK);
+            List<KeyHistory.Cell> cells = LongStream.range(0, KeyHistory.MAX_CELLS)
+                    .mapToObj(i -> new KeyHistory.Cell(i, -i))
+                    .toList();
+            JournaledBackfill backfill = new JournaledBackfill(
+                    1L << 60,
+                    1_766_000_000_000_001L,
+                    7,
+                    new KeyHistory(counter, -5, 1_765_999_999_000_000L, cells),
+                    List.of(new ShardTouch(3, 99, List.of(new ShardTouch.Key(EntityType.PAYEE, -5)))));
+            byte[] bytes = Journals.encoded(backfill);
+            assertThat(decode(bytes)).isEqualTo(backfill);
+            assertThat(RecordCodec.receiveMicros(ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN), 0))
+                    .as("at the same place as in a decision")
+                    .isEqualTo(backfill.receiveMicros());
+        }
     }
 
     /** The example of 06 §3.7, byte by byte. */

@@ -4,6 +4,7 @@ import io.github.airajena.prahari.core.Checkpoint;
 import io.github.airajena.prahari.core.EventType;
 import io.github.airajena.prahari.core.counter.CounterTable;
 import io.github.airajena.prahari.core.counter.EntityType;
+import io.github.airajena.prahari.core.counter.KeyHistory;
 import java.util.Arrays;
 import java.util.Objects;
 import java.util.concurrent.locks.LockSupport;
@@ -60,6 +61,7 @@ public final class ShardRequest {
     private long count;
     private long amountPaise;
     private long payerHash;
+    private KeyHistory history;
     private int feedPartition = NO_FEED;
     private long feedOffset;
 
@@ -100,6 +102,7 @@ public final class ShardRequest {
         this.count = 1;
         this.amountPaise = amountPaise;
         this.payerHash = payerHash;
+        this.history = null;
         this.feedPartition = NO_FEED;
         this.keyCount = 0;
         this.shardId = -1;
@@ -123,6 +126,13 @@ public final class ShardRequest {
         event(eventMicros, type, amountPaise, CounterTable.MANY_PAYERS); // only requests count payers
         this.feedPartition = partition;
         this.feedOffset = offset;
+        return this;
+    }
+
+    /** Starts a message that adds what a counter has missed. Its key must be added, too. */
+    public ShardRequest history(KeyHistory missed) {
+        event(missed.newestMicros(), missed.counter().event(), 0, CounterTable.MANY_PAYERS);
+        this.history = missed;
         return this;
     }
 
@@ -247,6 +257,11 @@ public final class ShardRequest {
 
     public long payerHash() {
         return payerHash;
+    }
+
+    /** What to add instead of an event, or {@code null}. */
+    KeyHistory history() {
+        return history;
     }
 
     /** The partition of the feed this comes from, or {@link #NO_FEED}. */

@@ -2,7 +2,11 @@ package io.github.airajena.prahari.core.journal;
 
 import io.github.airajena.prahari.core.Checkpoint;
 import io.github.airajena.prahari.core.EventType;
+import io.github.airajena.prahari.core.counter.CounterKind;
+import io.github.airajena.prahari.core.counter.CounterSpec;
 import io.github.airajena.prahari.core.counter.EntityType;
+import io.github.airajena.prahari.core.counter.KeyHistory;
+import io.github.airajena.prahari.core.counter.Window;
 import io.github.airajena.prahari.core.decision.DecisionAction;
 import io.github.airajena.prahari.core.decision.DecisionRequest;
 import io.github.airajena.prahari.core.decision.Fallback;
@@ -28,6 +32,7 @@ final class RecordCodec {
 
     static final byte TYPE_DECISION = 1;
     static final byte TYPE_OUTCOME = 2;
+    static final byte TYPE_BACKFILL = 4;
     static final byte TYPE_PAYEE_MERGE = 6;
 
     /** Largest value of the length field. */
@@ -66,6 +71,10 @@ final class RecordCodec {
                 out.put(TYPE_PAYEE_MERGE);
                 putMerge(m, out);
             }
+            case JournaledBackfill b -> {
+                out.put(TYPE_BACKFILL);
+                putBackfill(b, out);
+            }
         }
         int length = out.position() - start - Integer.BYTES;
         if (length > MAX_LENGTH) {
@@ -89,7 +98,7 @@ final class RecordCodec {
             return -1;
         }
         byte type = in.get(at + Integer.BYTES);
-        if (type != TYPE_DECISION && type != TYPE_OUTCOME && type != TYPE_PAYEE_MERGE) {
+        if (type != TYPE_DECISION && type != TYPE_OUTCOME && type != TYPE_BACKFILL && type != TYPE_PAYEE_MERGE) {
             return -1;
         }
         int end = at + Integer.BYTES + length;
@@ -109,6 +118,7 @@ final class RecordCodec {
         return switch (type) {
             case TYPE_DECISION -> getDecision(payload);
             case TYPE_OUTCOME -> getOutcome(payload);
+            case TYPE_BACKFILL -> getBackfill(payload);
             default -> getMerge(payload);
         };
     }
@@ -311,6 +321,53 @@ final class RecordCodec {
                 byCode(EventType.values(), EventType::code, in.get()),
                 in.getLong(),
                 in.getLong(),
+                getTouches(in));
+    }
+
+    private static void putBackfill(JournaledBackfill b, ByteBuffer out) {
+        KeyHistory missed = b.missed();
+        CounterSpec counter = missed.counter();
+        out.put(PAYLOAD_VERSION);
+        out.put((byte) (b.hasUnknownShardSeq() ? FLAG_SHARD_SEQ_UNKNOWN : 0));
+        out.putLong(b.sequence());
+        out.putLong(b.receiveMicros());
+        out.putLong(b.ruleSetVersion());
+        out.put(counter.entity().code());
+        out.put((byte) counter.kind().ordinal());
+        out.put((byte) counter.window().ordinal());
+        out.put(counter.event().code());
+        out.putLong(missed.keyHash());
+        out.putLong(missed.newestMicros());
+        out.putShort((short) missed.cells().size());
+        for (KeyHistory.Cell cell : missed.cells()) {
+            out.putLong(cell.bucket());
+            out.putLong(cell.value());
+        }
+        putTouches(b.shardTouches(), out);
+    }
+
+    private static JournaledBackfill getBackfill(ByteBuffer in) {
+        in.get(); // flags, only for people
+        long sequence = in.getLong();
+        long receiveMicros = in.getLong();
+        long ruleSetVersion = in.getLong();
+        CounterSpec counter = new CounterSpec(
+                byCode(EntityType.values(), EntityType::code, in.get()),
+                byCode(CounterKind.values(), CounterKind::ordinal, in.get()),
+                byCode(Window.values(), Window::ordinal, in.get()),
+                byCode(EventType.values(), EventType::code, in.get()));
+        long keyHash = in.getLong();
+        long newestMicros = in.getLong();
+        int count = Short.toUnsignedInt(in.getShort());
+        List<KeyHistory.Cell> cells = new ArrayList<>(count);
+        for (int i = 0; i < count; i++) {
+            cells.add(new KeyHistory.Cell(in.getLong(), in.getLong()));
+        }
+        return new JournaledBackfill(
+                sequence,
+                receiveMicros,
+                ruleSetVersion,
+                new KeyHistory(counter, keyHash, newestMicros, cells),
                 getTouches(in));
     }
 

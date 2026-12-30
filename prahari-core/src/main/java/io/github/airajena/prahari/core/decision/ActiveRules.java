@@ -202,7 +202,7 @@ public final class ActiveRules {
     }
 
     /** Whose counters change with an event of this type. */
-    List<EntityType> countedBy(EventType type) {
+    public List<EntityType> countedBy(EventType type) {
         return countedBy.get(type);
     }
 

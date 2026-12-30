@@ -4,6 +4,7 @@ import io.github.airajena.prahari.core.snapshot.SnapshotInput;
 import io.github.airajena.prahari.core.snapshot.SnapshotOutput;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
+import java.util.List;
 
 /**
  * One distinct counter for the keys of one page: how many different values each key saw in its window.
@@ -58,8 +59,7 @@ final class DistinctColumn {
             return true;
         }
         if (live[slot] >= cap) {
-            // The count is too low until this bucket leaves the window.
-            saturatedUntil[slot] = Math.max(saturatedUntil[slot], bucket + Window.BUCKETS);
+            leftOut(slot, bucket);
             return false;
         }
         if (at < 0) {
@@ -75,6 +75,37 @@ final class DistinctColumn {
         live[slot]++;
         perBucket[indexOf(slot, bucket)]++;
         return true;
+    }
+
+    /** A value of this bucket is not in the set, so the count is too low until the bucket leaves the window. */
+    void leftOut(int slot, long bucket) {
+        saturatedUntil[slot] = Math.max(saturatedUntil[slot], bucket + Window.BUCKETS);
+    }
+
+    /**
+     * Finds the values that another column does not have, or knows only from an older bucket.
+     *
+     * @param oldest the first bucket that matters
+     * @param other {@code null} if there is none
+     */
+    void missing(int slot, long oldest, DistinctColumn other, int otherSlot, List<KeyHistory.Cell> out) {
+        long lastLeftOut = saturatedUntil[slot] - Window.BUCKETS;
+        if (saturatedUntil[slot] != Long.MIN_VALUE
+                && lastLeftOut >= oldest
+                && (other == null || other.saturatedUntil[otherSlot] < saturatedUntil[slot])) {
+            out.add(new KeyHistory.Cell(lastLeftOut, CounterTable.MANY_PAYERS));
+        }
+        long[] mine = cells[slot];
+        long[] theirs = other == null ? null : other.cells[otherSlot];
+        for (int i = 0; mine != null && i < mine.length; i += 2) {
+            if (mine[i] == 0 || mine[i + 1] < oldest) {
+                continue;
+            }
+            int at = theirs == null ? -1 : PayerCells.find(theirs, mine[i]);
+            if (at < 0 || theirs[at + 1] < mine[i + 1]) {
+                out.add(new KeyHistory.Cell(mine[i + 1], mine[i]));
+            }
+        }
     }
 
     private static boolean isLive(long bucket, long head) {

@@ -108,6 +108,10 @@ final class ShardState {
                 request.clearValues(k);
                 continue;
             }
+            if (request.history() != null) {
+                table.add(request.history());
+                continue;
+            }
             if (!request.wantsValues()) {
                 table.add(
                         request.keyHash(k),
@@ -339,6 +343,11 @@ final class ShardState {
             }
         }
         return to;
+    }
+
+    /** {@code null} if no counter of this entity is kept. */
+    CounterTable table(EntityType entity) {
+        return tables[entity.ordinal()];
     }
 
     long shardSeq() {

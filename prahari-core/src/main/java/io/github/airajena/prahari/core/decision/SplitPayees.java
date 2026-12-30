@@ -94,6 +94,12 @@ final class SplitPayees {
         return byId.isEmpty() ? null : byId.get(payeeId);
     }
 
+    /** The keys that the shards count this payee under. */
+    long[] keysOf(String payeeId) {
+        Parts parts = find(payeeId);
+        return parts == null ? new long[] {KeyHashing.payee(payeeId)} : parts.keyHashes.clone();
+    }
+
     Collection<Parts> all() {
         return byId.values();
     }

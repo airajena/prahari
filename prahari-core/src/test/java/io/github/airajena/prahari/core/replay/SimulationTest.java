@@ -43,23 +43,32 @@ class SimulationTest {
         long refused = 0;
         long outcomes = 0;
         long readAgain = 0;
-        for (int seed = 1; seed <= 20; seed++) {
+        long backfills = 0;
+        long histories = 0;
+        for (int i = 1; i <= 20; i++) {
+            // Seeds next to each other would begin with much the same random numbers.
+            long seed = i * 0x9E3779B97F4A7C15L;
             Simulation.Stats run =
-                    Simulation.run(seed, Simulate.REQUESTS, EnumSet.allOf(Fault.class), dir.resolve("run-" + seed));
+                    Simulation.run(seed, Simulate.REQUESTS, EnumSet.allOf(Fault.class), dir.resolve("run-" + i));
             used += run.snapshotRecoveries();
             refused += run.rejectedSnapshots();
             outcomes += run.outcomes();
             readAgain += run.outcomesReadAgain();
+            backfills += run.backfills();
+            histories += run.histories();
         }
         System.out.printf(
-                "simulation: %d recoveries from snapshots, %d snapshots refused, %d outcomes, %d read again%n",
-                used, refused, outcomes, readAgain);
+                "simulation: %d recoveries from snapshots, %d snapshots refused, %d outcomes, %d read again,"
+                        + " %d backfills, %d histories added%n",
+                used, refused, outcomes, readAgain, backfills, histories);
         assertThat(used).isGreaterThan(5);
         assertThat(refused).isGreaterThan(5);
         assertThat(outcomes).isGreaterThan(1_000);
         assertThat(readAgain)
                 .as("outcomes that a crash took out of the journal")
                 .isGreaterThan(5);
+        assertThat(backfills).isGreaterThan(5);
+        assertThat(histories).isGreaterThan(200);
     }
 
     @Test

@@ -1,5 +1,6 @@
 package io.github.airajena.prahari.core.replay;
 
+import io.github.airajena.prahari.core.counter.CounterSpec;
 import io.github.airajena.prahari.core.counter.CounterTable;
 import io.github.airajena.prahari.core.decision.ActiveRules;
 import io.github.airajena.prahari.core.decision.ShardTouch;
@@ -15,6 +16,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
+import java.util.function.Predicate;
 
 /**
  * Rebuilds the counters from a journal by repeating what each shard did, in the shard's own order
@@ -70,6 +72,7 @@ public final class CounterReplay implements JournalReader.Visitor {
 
     private final RuleSetHistory history;
     private final Listener listener;
+    private final Predicate<CounterSpec> wanted;
     private ShardGroup shards;
     private final List<ShardOrder> orders = new ArrayList<>();
 
@@ -97,7 +100,12 @@ public final class CounterReplay implements JournalReader.Visitor {
     private long duplicates;
 
     public CounterReplay(RuleSetHistory history, Listener listener) {
-        this(history, listener, null, List.of());
+        this(history, listener, _ -> true);
+    }
+
+    /** @param wanted the counters to rebuild. They get the same values as if all were rebuilt */
+    CounterReplay(RuleSetHistory history, Listener listener, Predicate<CounterSpec> wanted) {
+        this(history, listener, wanted, null, List.of());
     }
 
     /**
@@ -105,8 +113,18 @@ public final class CounterReplay implements JournalReader.Visitor {
      * @param snapshots one of every shard. Every event that is not in them must be read
      */
     CounterReplay(RuleSetHistory history, Listener listener, ShardGroup restored, List<SnapshotHeader> snapshots) {
+        this(history, listener, _ -> true, restored, snapshots);
+    }
+
+    private CounterReplay(
+            RuleSetHistory history,
+            Listener listener,
+            Predicate<CounterSpec> wanted,
+            ShardGroup restored,
+            List<SnapshotHeader> snapshots) {
         this.history = Objects.requireNonNull(history, "history");
         this.listener = Objects.requireNonNull(listener, "listener");
+        this.wanted = wanted;
         this.shards = restored;
         this.ahead = snapshots.toArray(new SnapshotHeader[0]);
         this.snapshotsAhead = ahead.length;
@@ -282,7 +300,9 @@ public final class CounterReplay implements JournalReader.Visitor {
         }
         if (rules != requestRules) {
             requestRules = rules;
-            request = new ShardRequest(rules.ruleSet().version(), rules.layout(), listener.readsCounters());
+            CounterLayout layout = new CounterLayout(
+                    rules.layout().specs().stream().filter(wanted).toList());
+            request = new ShardRequest(rules.ruleSet().version(), layout, listener.readsCounters());
         }
         // All keys of the event are in one shard, unless a damaged file hid how many shards there were.
         List<ShardTouch.Key> keys = event.touch().keys();

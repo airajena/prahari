@@ -7,6 +7,7 @@ import io.github.airajena.prahari.core.counter.CounterKind;
 import io.github.airajena.prahari.core.counter.CounterSpec;
 import io.github.airajena.prahari.core.counter.EntityType;
 import io.github.airajena.prahari.core.counter.KeyHashing;
+import io.github.airajena.prahari.core.counter.KeyHistory;
 import io.github.airajena.prahari.core.counter.Window;
 import io.github.airajena.prahari.core.decision.Decision;
 import io.github.airajena.prahari.core.decision.DecisionAction;
@@ -20,6 +21,7 @@ import io.github.airajena.prahari.core.decision.PendingDecision;
 import io.github.airajena.prahari.core.decision.ReceiveClock;
 import io.github.airajena.prahari.core.decision.ShardTouch;
 import io.github.airajena.prahari.core.journal.JournalReader;
+import io.github.airajena.prahari.core.journal.JournaledBackfill;
 import io.github.airajena.prahari.core.journal.JournaledDecision;
 import io.github.airajena.prahari.core.journal.JournaledEvent;
 import io.github.airajena.prahari.core.journal.JournaledMerge;
@@ -95,6 +97,8 @@ final class Simulation {
             long rejectedSnapshots,
             long outcomes,
             long outcomesReadAgain,
+            long backfills,
+            long histories,
             long fingerprint) {}
 
     private static final long TEN_MINUTES = 600_000_000L;
@@ -165,6 +169,11 @@ final class Simulation {
     private PaymentOutcome underWay;
     private final List<Blocklist.Entry> blocked = new ArrayList<>();
 
+    // a backfill of all counters, for those that came with the last rule sets
+    private final Deque<KeyHistory> toBackfill = new ArrayDeque<>();
+    private KeyHistory historyUnderWay;
+    private long backfilledVersion;
+
     // what the checks expect
     private final Map<String, Known> known = new HashMap<>();
     private final List<String> knownIds = new ArrayList<>();
@@ -189,6 +198,8 @@ final class Simulation {
     private long rejectedSnapshots;
     private long outcomes;
     private long outcomesReadAgain;
+    private long backfills;
+    private long histories;
     private ReplayCheck.Report lastCheck;
 
     Simulation(long seed, int requests, Set<Fault> faults, Path dir) {
@@ -272,11 +283,16 @@ final class Simulation {
                 injectFault();
             } else if (choice == 999) {
                 stepSnapshot();
+            } else if (choice == 998) {
+                startBackfill();
             } else if (choice < 997) {
                 quiet();
                 long jump = random.nextInt(4) == 0 ? random.nextLong(3 * 3_600_000_000L) : random.nextLong(90_000_000);
                 clock.addAndGet(jump);
                 log("time jumps by " + jump + " µs");
+            }
+            if (step % 4 == 0) {
+                stepBackfill();
             }
         }
         for (int round = 0; feedHasMore(); round++) {
@@ -311,6 +327,8 @@ final class Simulation {
                 rejectedSnapshots,
                 outcomes,
                 outcomesReadAgain,
+                backfills,
+                histories,
                 fingerprint);
     }
 
@@ -344,8 +362,61 @@ final class Simulation {
         }
     }
 
+    /** The records of all that was counted before the last publish must be on the disk first. */
+    private void startBackfill() throws IOException {
+        if (historyUnderWay != null || !toBackfill.isEmpty()) {
+            return;
+        }
+        quiet();
+        if (anyShardIsDead()) {
+            return;
+        }
+        toBackfill.addAll(missing());
+        backfilledVersion = rules.version();
+        log("backfill of " + toBackfill.size() + " histories");
+    }
+
+    private List<KeyHistory> missing() throws IOException {
+        while (engine.journal().size() > 0) {
+            journal.step();
+        }
+        nanos += 1_000_000_000L;
+        journal.step();
+        CounterBackfill backfill =
+                new CounterBackfill(history, rules.counterLayout().specs(), engine::payeeKeys);
+        new JournalReader(dir).read(backfill);
+        backfill.finish();
+        List<KeyHistory> all = new ArrayList<>();
+        backfill.forEachMissing(all::add);
+        return all;
+    }
+
+    /** Payments, publishes, snapshots and crashes go on in between. */
+    private void stepBackfill() throws IOException {
+        if (historyUnderWay == null) {
+            KeyHistory next = toBackfill.peek();
+            if (next != null && engine.histories().begin(next)) {
+                historyUnderWay = toBackfill.poll();
+            }
+        } else if (engine.histories().step()) {
+            log("history of " + historyUnderWay + " is added");
+            historyUnderWay = null;
+            histories++;
+            if (toBackfill.isEmpty() && rules.version() == backfilledVersion) {
+                quiet();
+                if (!anyShardIsDead()) {
+                    backfills++;
+                    List<KeyHistory> still = missing();
+                    expect(still.isEmpty(), "TS-17f", "missing after a backfill: " + still);
+                }
+            }
+        }
+    }
+
     private void boot(Recovery recovery) throws IOException {
         snapshot = null;
+        toBackfill.clear();
+        historyUnderWay = null;
         int shardQueue = has(Fault.FULL_QUEUE) && random.nextInt(4) == 0 ? 2 << random.nextInt(3) : 1_024;
         int journalQueue = has(Fault.FULL_QUEUE) && random.nextInt(4) == 0 ? 8 << random.nextInt(3) : 1_024;
         FaultHooks hooks = new FaultHooks() {
@@ -760,7 +831,12 @@ final class Simulation {
         journal.diskFull(false);
         journal.syncFails(false);
         nanos += 1_000_000_000L;
-        while (!active.isEmpty() || underWay != null) {
+        while (!active.isEmpty() || underWay != null || historyUnderWay != null) {
+            if (historyUnderWay != null && engine.histories().step()) {
+                log("history of " + historyUnderWay + " is added");
+                historyUnderWay = null;
+                histories++;
+            }
             if (underWay != null) {
                 stepFeed();
             }
@@ -1001,6 +1077,8 @@ final class Simulation {
                         sum += o.outcome().amountPaise();
                     }
                 }
+                case JournaledBackfill b ->
+                    expect(!b.missed().counter().equals(spec), "TS-17f", "was always kept, but is backfilled: " + b);
             }
         }
         return spec.kind() == CounterKind.COUNT ? count : spec.kind() == CounterKind.SUM ? sum : payers.size();

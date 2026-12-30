@@ -1,6 +1,8 @@
 package io.github.airajena.prahari.core.shard;
 
 import io.github.airajena.prahari.core.FaultHooks;
+import io.github.airajena.prahari.core.counter.CounterTable;
+import io.github.airajena.prahari.core.counter.EntityType;
 import io.github.airajena.prahari.core.counter.KeyHashing;
 import io.github.airajena.prahari.core.queue.QueueType;
 import java.util.Arrays;
@@ -56,6 +58,14 @@ public final class ShardGroup implements AutoCloseable {
         for (int i = 0; i < shards.length; i++) {
             shards[i].adopt(to[i]);
         }
+    }
+
+    /**
+     * The table that a key belongs to, or {@code null} if its shard keeps no counters of that entity. Only before
+     * {@link #start}.
+     */
+    public CounterTable table(EntityType entity, long keyHash) {
+        return shards[shardOf(keyHash)].state().table(entity);
     }
 
     /** The newest layout version any shard has switched to. Only before {@link #start}. */

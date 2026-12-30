@@ -31,6 +31,7 @@ public final class DecisionEngine implements AutoCloseable {
     private final SplitPayees splitPayees;
     private final PayeeMerger merger;
     private final OutcomeFeed outcomes;
+    private final HistoryFeed histories;
     private final Blocklist blocklist = new Blocklist();
     private final JournalQueue journal;
     private final IdempotencyCache idempotency;
@@ -51,6 +52,7 @@ public final class DecisionEngine implements AutoCloseable {
         this.splitPayees = new SplitPayees(config.splitPayees(), config.shardCount());
         this.merger = new PayeeMerger(splitPayees, shards, journal, sequencer, rules::get);
         this.outcomes = new OutcomeFeed(shards, splitPayees, journal, sequencer, rules::get);
+        this.histories = new HistoryFeed(shards, journal, sequencer, rules::get);
         this.idempotency = new IdempotencyCache(sequencer.clock());
         stats.rulesChanged(ruleSet);
     }
@@ -243,6 +245,16 @@ public final class DecisionEngine implements AutoCloseable {
     /** For the one thread that reads the outcome feed. Stop it before {@link #close}. */
     public OutcomeFeed outcomes() {
         return outcomes;
+    }
+
+    /** For the one thread that fills new counters. Stop it before {@link #close}. */
+    public HistoryFeed histories() {
+        return histories;
+    }
+
+    /** The keys that the shards count a payee under: one, or one per part if it is split. */
+    public long[] payeeKeys(String payeeId) {
+        return splitPayees.keysOf(payeeId);
     }
 
     /** Who is on it is up to the caller. At first it is empty. */

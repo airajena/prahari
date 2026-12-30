@@ -19,6 +19,7 @@ import io.github.airajena.prahari.core.rule.RuleSet;
 import io.github.airajena.prahari.core.snapshot.SnapshotListener;
 import io.github.airajena.prahari.core.snapshot.SnapshotWriter;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -159,6 +160,7 @@ final class ThreadedRun {
         journal.start();
         AtomicBoolean feedStops = new AtomicBoolean();
         Thread feed = Thread.ofPlatform().start(() -> feed(engine, feedStops));
+        Thread backfill = Thread.ofPlatform().start(() -> backfill(engine, feedStops));
 
         boolean cutPower = faults.contains(Fault.POWER_LOSS) && !lastBoot;
         int from = nextRequest.get();
@@ -183,6 +185,7 @@ final class ThreadedRun {
             if (cutPower && round == ROUNDS) {
                 feedStops.set(true);
                 feed.join();
+                backfill.join();
                 snapshots.close();
                 engine.shards().close();
                 try {
@@ -196,6 +199,7 @@ final class ThreadedRun {
         }
         feedStops.set(true);
         feed.join();
+        backfill.join();
         snapshots.close();
         engine.close();
         journal.close();
@@ -229,6 +233,31 @@ final class ThreadedRun {
                 }
             }
             LockSupport.parkNanos(100_000);
+        }
+    }
+
+    /**
+     * Fills all counters again and again. It never waits until the journal has everything, so it may add too much.
+     * That does not matter here: whatever it adds, a replay must give the same.
+     */
+    private void backfill(DecisionEngine engine, AtomicBoolean stops) {
+        while (!stops.get()) {
+            CounterBackfill backfill = new CounterBackfill(
+                    history, engine.ruleSet().counterLayout().specs(), engine::payeeKeys);
+            try {
+                new JournalReader(dir).read(backfill);
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+            backfill.finish();
+            backfill.forEachMissing(missed -> {
+                synchronized (feeding) {
+                    if (!stops.get()) {
+                        engine.histories().apply(missed, () -> stops.get() || aboutToJump);
+                    }
+                }
+            });
+            LockSupport.parkNanos(5_000_000);
         }
     }
 

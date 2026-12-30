@@ -9,6 +9,7 @@ import io.github.airajena.prahari.core.decision.DecisionRequest;
 import io.github.airajena.prahari.core.decision.OutcomeFeed;
 import io.github.airajena.prahari.core.decision.PaymentOutcome;
 import io.github.airajena.prahari.core.journal.JournalReader;
+import io.github.airajena.prahari.core.journal.JournaledBackfill;
 import io.github.airajena.prahari.core.journal.JournaledDecision;
 import io.github.airajena.prahari.core.journal.JournaledEvent;
 import io.github.airajena.prahari.core.journal.JournaledMerge;
@@ -80,7 +81,7 @@ public final class NeverLiveCounters implements JournalReader.Visitor {
     public void other(JournaledEvent event) {
         switch (event) {
             case JournaledOutcome outcome -> add(outcome);
-            case JournaledMerge _ -> {} // tells about payments that are counted here anyway
+            case JournaledMerge _, JournaledBackfill _ -> {} // tell about events that are counted here anyway
             case JournaledDecision decision -> add(decision);
         }
     }
@@ -109,7 +110,7 @@ public final class NeverLiveCounters implements JournalReader.Visitor {
         switch (event) {
             case JournaledDecision decision -> apply(decision);
             case JournaledOutcome outcome -> apply(outcome);
-            case JournaledMerge merge -> throw new IllegalStateException("never waits: " + merge);
+            case JournaledMerge _, JournaledBackfill _ -> throw new IllegalStateException("never waits: " + event);
         }
     }
 

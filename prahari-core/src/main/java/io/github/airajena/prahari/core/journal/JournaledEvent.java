@@ -5,7 +5,7 @@ import io.github.airajena.prahari.core.shard.ShardRequest;
 import java.util.List;
 
 /** A record of the journal. Every record tells about something that changed counters. */
-public sealed interface JournaledEvent permits JournaledDecision, JournaledOutcome, JournaledMerge {
+public sealed interface JournaledEvent permits JournaledDecision, JournaledOutcome, JournaledMerge, JournaledBackfill {
 
     /** Decisions and all other events share one row of numbers. */
     long sequence();

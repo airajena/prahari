@@ -1,5 +1,6 @@
 package io.github.airajena.prahari.core.journal;
 
+import io.github.airajena.prahari.core.decision.BackfillRecord;
 import io.github.airajena.prahari.core.decision.DecisionRecord;
 import io.github.airajena.prahari.core.decision.JournalQueue;
 import io.github.airajena.prahari.core.decision.JournalRecord;
@@ -68,6 +69,9 @@ public final class JournalWriter implements AutoCloseable {
     private final Map<Integer, Long> outcomesWritten = new HashMap<>();
 
     private volatile Map<Integer, Long> outcomesOnDisk = Map.of();
+
+    private long historiesWritten;
+    private volatile long historiesOnDisk;
 
     private volatile long heldFromMicros = Long.MAX_VALUE;
 
@@ -195,10 +199,14 @@ public final class JournalWriter implements AutoCloseable {
                     case DecisionRecord decision -> JournaledDecision.of(decision);
                     case OutcomeRecord outcome -> JournaledOutcome.of(outcome);
                     case PayeeMergeRecord merge -> JournaledMerge.of(merge);
+                    case BackfillRecord backfill -> JournaledBackfill.of(backfill);
                 },
                 buffer);
         if (next instanceof OutcomeRecord outcome) {
             outcomesWritten.put(outcome.outcome().partition(), outcome.outcome().offset());
+        }
+        if (next instanceof BackfillRecord) {
+            historiesWritten++;
         }
         next = null;
         unsynced++;
@@ -277,6 +285,7 @@ public final class JournalWriter implements AutoCloseable {
             outcomesOnDisk = Map.copyOf(all);
             outcomesWritten.clear();
         }
+        historiesOnDisk = historiesWritten;
         listener.committed(records, bytes, now - from, now - oldestHandedOff);
         return true;
     }
@@ -334,6 +343,11 @@ public final class JournalWriter implements AutoCloseable {
      */
     public Map<Integer, Long> outcomesOnDisk() {
         return outcomesOnDisk;
+    }
+
+    /** How many records of backfills of this run are safely on disk. Any thread may ask. */
+    public long historiesOnDisk() {
+        return historiesOnDisk;
     }
 
     /** Why the journal thread stopped, or {@code null}. Set only by a bug, never by a disk problem. */

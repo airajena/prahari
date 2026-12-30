@@ -7,6 +7,7 @@ import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.function.Consumer;
 import java.util.function.LongFunction;
 import org.agrona.collections.Long2LongHashMap;
 
@@ -319,6 +320,90 @@ public final class CounterTable {
         int s = slot % PAGE_SLOTS;
         moveTo(page, s, eventMicros);
         add(page, s, type, count, amountPaise, distinctValue);
+    }
+
+    /** Adds what a counter has missed, unless it is out of the window by now or the counter is no longer kept. */
+    public void add(KeyHistory missed) {
+        int i = specs.indexOf(missed.counter());
+        if (i < 0) {
+            return;
+        }
+        int slot = slotFor(missed.keyHash(), missed.newestMicros());
+        Page page = pageOf(slot);
+        int s = slot % PAGE_SLOTS;
+        if (missed.newestMicros() > page.lastEventMicros[s]) {
+            moveTo(page, s, missed.newestMicros());
+        }
+        long head = missed.counter().window().bucketOf(page.lastEventMicros[s]);
+        for (KeyHistory.Cell cell : missed.cells()) {
+            long bucket = cell.bucket();
+            if (bucket <= head - Window.BUCKETS || bucket > head) {
+                continue;
+            }
+            if (page.distinct[i] == null) {
+                page.rings[i][s * Window.BUCKETS + Window.ringPosition(bucket)] += cell.value();
+            } else if (cell.value() == MANY_PAYERS) {
+                page.distinct[i].leftOut(s, bucket);
+            } else if (!page.distinct[i].add(s, cell.value(), bucket, head, distinctCap, pool)) {
+                distinctSkips++;
+            }
+        }
+    }
+
+    /**
+     * Compares every counter of every key with the same one in another table.
+     *
+     * @param others gives the other table for a key, or {@code null}. It has counted a part of the same events
+     * @param nowMicros the next event comes no earlier. What it would not see any more is left out
+     * @param out receives what this table has counted and the other one has not
+     */
+    public void forEachMissing(LongFunction<CounterTable> others, long nowMicros, Consumer<KeyHistory> out) {
+        for (int slot = 0; slot < highWater; slot++) {
+            Page page = pageOf(slot);
+            int s = slot % PAGE_SLOTS;
+            if (page.lastEventMicros[s] == FREE) {
+                continue;
+            }
+            long keyHash = page.keyHashes[s];
+            CounterTable other = others.apply(keyHash);
+            for (int i = 0; i < columns.length; i++) {
+                List<KeyHistory.Cell> missing = missing(page, s, i, other, nowMicros);
+                for (int from = 0; from < missing.size(); from += KeyHistory.MAX_CELLS) {
+                    int to = Math.min(missing.size(), from + KeyHistory.MAX_CELLS);
+                    out.accept(new KeyHistory(
+                            columns[i].spec, keyHash, page.lastEventMicros[s], missing.subList(from, to)));
+                }
+            }
+        }
+    }
+
+    private List<KeyHistory.Cell> missing(Page page, int s, int i, CounterTable other, long nowMicros) {
+        Window window = windows[windowOfColumn[i]];
+        long head = window.bucketOf(page.lastEventMicros[s]);
+        long oldest = Math.max(head, window.bucketOf(nowMicros)) - Window.BUCKETS + 1;
+        long keyHash = page.keyHashes[s];
+        int theirI = other == null ? -1 : other.specs.indexOf(columns[i].spec);
+        int theirSlot = theirI < 0 ? -1 : (int) other.indexPart(keyHash).get(keyHash);
+        Page theirs = theirSlot < 0 ? null : other.pageOf(theirSlot);
+        int theirS = theirSlot % PAGE_SLOTS;
+
+        List<KeyHistory.Cell> missing = new ArrayList<>();
+        if (page.distinct[i] != null) {
+            page.distinct[i].missing(s, oldest, theirs == null ? null : theirs.distinct[theirI], theirS, missing);
+            return missing;
+        }
+        long theirHead = theirs == null ? Long.MIN_VALUE : window.bucketOf(theirs.lastEventMicros[theirS]);
+        for (long bucket = oldest; bucket <= head; bucket++) {
+            int position = Window.ringPosition(bucket);
+            long value = page.rings[i][s * Window.BUCKETS + position];
+            if (bucket <= theirHead && bucket > theirHead - Window.BUCKETS) {
+                value -= theirs.rings[theirI][theirS * Window.BUCKETS + position];
+            }
+            if (value > 0) {
+                missing.add(new KeyHistory.Cell(bucket, value));
+            }
+        }
+        return missing;
     }
 
     /** Moves the key's windows forward to this event. The newest bucket is always that of the newest event. */
