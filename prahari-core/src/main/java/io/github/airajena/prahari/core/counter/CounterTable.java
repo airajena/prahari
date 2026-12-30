@@ -1,6 +1,6 @@
 package io.github.airajena.prahari.core.counter;
 
-import io.github.airajena.prahari.core.Checkpoint;
+import io.github.airajena.prahari.core.EventType;
 import io.github.airajena.prahari.core.snapshot.SnapshotInput;
 import io.github.airajena.prahari.core.snapshot.SnapshotOutput;
 import java.nio.ByteBuffer;
@@ -172,7 +172,7 @@ public final class CounterTable {
         this.windowOfColumn = specs.stream()
                 .mapToInt(s -> Arrays.asList(windows).indexOf(s.window()))
                 .toArray();
-        this.addsAt = addsByCheckpoint(specs);
+        this.addsAt = addsByType(specs);
         this.eventBucket = new long[windows.length];
         this.heads = new long[windows.length];
         this.dropped = new boolean[windows.length];
@@ -263,21 +263,21 @@ public final class CounterTable {
         return used.toArray(new Window[0]);
     }
 
-    private static boolean[][] addsByCheckpoint(List<CounterSpec> specs) {
-        boolean[][] adds = new boolean[Checkpoint.values().length][specs.size()];
+    private static boolean[][] addsByType(List<CounterSpec> specs) {
+        boolean[][] adds = new boolean[EventType.values().length][specs.size()];
         for (int i = 0; i < specs.size(); i++) {
-            adds[specs.get(i).checkpoint().ordinal()][i] = true;
+            adds[specs.get(i).event().ordinal()][i] = true;
         }
         return adds;
     }
 
     /**
      * Reads every counter of a key as it was before this event, then adds the event to the counters
-     * of the event's checkpoint.
+     * of the event's type.
      *
      * @param keyHash the key, from {@link KeyHashing}
      * @param eventMicros the event's receive time in epoch microseconds
-     * @param checkpoint the event's checkpoint; only counters of this checkpoint are added to
+     * @param type only counters of this type are added to
      * @param amountPaise added to SUM counters
      * @param distinctValue added to DISTINCT counters (the payer's key hash), or {@link #MANY_PAYERS}
      * @param out receives one value per spec, in {@link #specs()} order
@@ -285,15 +285,15 @@ public final class CounterTable {
      *     in {@code out} is then the cap
      */
     public long readAndAdd(
-            long keyHash, long eventMicros, Checkpoint checkpoint, long amountPaise, long distinctValue, long[] out) {
-        return readAndAdd(keyHash, eventMicros, checkpoint, 1, amountPaise, distinctValue, out);
+            long keyHash, long eventMicros, EventType type, long amountPaise, long distinctValue, long[] out) {
+        return readAndAdd(keyHash, eventMicros, type, 1, amountPaise, distinctValue, out);
     }
 
     /** Like the other one, but for {@code count} events of the same buckets at once. */
     public long readAndAdd(
             long keyHash,
             long eventMicros,
-            Checkpoint checkpoint,
+            EventType type,
             long count,
             long amountPaise,
             long distinctValue,
@@ -303,23 +303,22 @@ public final class CounterTable {
         int s = slot % PAGE_SLOTS;
         moveTo(page, s, eventMicros);
         long saturatedMask = read(page, s, distinctValue == MANY_PAYERS, out);
-        add(page, s, checkpoint, count, amountPaise, distinctValue);
+        add(page, s, type, count, amountPaise, distinctValue);
         return saturatedMask;
     }
 
     /** Like {@link #readAndAdd}, but without reading. For recovery. */
-    public void add(long keyHash, long eventMicros, Checkpoint checkpoint, long amountPaise, long distinctValue) {
-        add(keyHash, eventMicros, checkpoint, 1, amountPaise, distinctValue);
+    public void add(long keyHash, long eventMicros, EventType type, long amountPaise, long distinctValue) {
+        add(keyHash, eventMicros, type, 1, amountPaise, distinctValue);
     }
 
     /** Adds {@code count} events of the same buckets at once. {@code amountPaise} is their sum. */
-    public void add(
-            long keyHash, long eventMicros, Checkpoint checkpoint, long count, long amountPaise, long distinctValue) {
+    public void add(long keyHash, long eventMicros, EventType type, long count, long amountPaise, long distinctValue) {
         int slot = slotFor(keyHash, eventMicros);
         Page page = pageOf(slot);
         int s = slot % PAGE_SLOTS;
         moveTo(page, s, eventMicros);
-        add(page, s, checkpoint, count, amountPaise, distinctValue);
+        add(page, s, type, count, amountPaise, distinctValue);
     }
 
     /** Moves the key's windows forward to this event. The newest bucket is always that of the newest event. */
@@ -383,8 +382,8 @@ public final class CounterTable {
         return sum;
     }
 
-    private void add(Page page, int s, Checkpoint checkpoint, long count, long amountPaise, long distinctValue) {
-        boolean[] adds = addsAt[checkpoint.ordinal()];
+    private void add(Page page, int s, EventType type, long count, long amountPaise, long distinctValue) {
+        boolean[] adds = addsAt[type.ordinal()];
         for (int i = 0; i < columns.length; i++) {
             int w = windowOfColumn[i];
             if (!adds[i] || dropped[w]) {

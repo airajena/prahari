@@ -1,6 +1,7 @@
 package io.github.airajena.prahari.core.replay;
 
 import io.github.airajena.prahari.core.Checkpoint;
+import io.github.airajena.prahari.core.EventType;
 import io.github.airajena.prahari.core.FaultHooks;
 import io.github.airajena.prahari.core.counter.CounterKind;
 import io.github.airajena.prahari.core.counter.CounterSpec;
@@ -13,6 +14,8 @@ import io.github.airajena.prahari.core.decision.DecisionEngine;
 import io.github.airajena.prahari.core.decision.DecisionRequest;
 import io.github.airajena.prahari.core.decision.EngineConfig;
 import io.github.airajena.prahari.core.decision.Fallback;
+import io.github.airajena.prahari.core.decision.JournalQueue;
+import io.github.airajena.prahari.core.decision.PaymentOutcome;
 import io.github.airajena.prahari.core.decision.PendingDecision;
 import io.github.airajena.prahari.core.decision.ReceiveClock;
 import io.github.airajena.prahari.core.decision.ShardTouch;
@@ -20,7 +23,9 @@ import io.github.airajena.prahari.core.journal.JournalReader;
 import io.github.airajena.prahari.core.journal.JournaledDecision;
 import io.github.airajena.prahari.core.journal.JournaledEvent;
 import io.github.airajena.prahari.core.journal.JournaledMerge;
+import io.github.airajena.prahari.core.journal.JournaledOutcome;
 import io.github.airajena.prahari.core.journal.TestJournal;
+import io.github.airajena.prahari.core.profile.Blocklist;
 import io.github.airajena.prahari.core.profile.ProfileSet;
 import io.github.airajena.prahari.core.queue.QueueType;
 import io.github.airajena.prahari.core.rule.RuleSet;
@@ -34,6 +39,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Deque;
 import java.util.EnumSet;
 import java.util.HashMap;
@@ -46,6 +52,7 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.IntStream;
+import java.util.stream.LongStream;
 
 /**
  * One seeded run of the whole engine on a single thread, with faults, checked against every invariant of
@@ -86,12 +93,16 @@ final class Simulation {
             long snapshots,
             long snapshotRecoveries,
             long rejectedSnapshots,
+            long outcomes,
+            long outcomesReadAgain,
             long fingerprint) {}
 
     private static final long TEN_MINUTES = 600_000_000L;
     private static final int MAX_ACTIVE = 24;
     private static final int TRACE_EVENTS = 50;
     private static final long NOBODY = 1;
+    private static final List<EventType> OUTCOMES =
+            Arrays.stream(EventType.values()).filter(EventType::isOutcome).toList();
 
     private enum Step {
         RESERVE,
@@ -148,6 +159,12 @@ final class Simulation {
     private int snapshotShard;
     private long bootId;
 
+    // the outcome feed: like a message broker, it keeps everything, and the engine says from where to go on
+    private final List<List<PaymentOutcome>> feed = List.of(new ArrayList<>(), new ArrayList<>());
+    private final int[] nextInFeed = new int[2];
+    private PaymentOutcome underWay;
+    private final List<Blocklist.Entry> blocked = new ArrayList<>();
+
     // what the checks expect
     private final Map<String, Known> known = new HashMap<>();
     private final List<String> knownIds = new ArrayList<>();
@@ -170,6 +187,8 @@ final class Simulation {
     private long snapshots;
     private long snapshotRecoveries;
     private long rejectedSnapshots;
+    private long outcomes;
+    private long outcomesReadAgain;
     private ReplayCheck.Report lastCheck;
 
     Simulation(long seed, int requests, Set<Fault> faults, Path dir) {
@@ -237,12 +256,14 @@ final class Simulation {
             int choice = random.nextInt(1_000);
             if (choice < 150) {
                 admitOne();
-            } else if (choice < 550) {
+            } else if (choice < 520) {
                 moveOne();
-            } else if (choice < 850) {
+            } else if (choice < 820) {
                 stepShard(random.nextInt(shardCount));
-            } else if (choice < 980) {
+            } else if (choice < 910) {
                 stepJournal();
+            } else if (choice < 980) {
+                stepFeed();
             } else if (choice < 990) {
                 if (engine.mergeSplitPayees()) {
                     log("merge");
@@ -258,9 +279,22 @@ final class Simulation {
                 log("time jumps by " + jump + " µs");
             }
         }
+        for (int round = 0; feedHasMore(); round++) {
+            expect(
+                    round < 100 * requests,
+                    "TS-17d",
+                    "the outcomes do not get counted: " + Arrays.toString(nextInFeed) + ", dead shards: "
+                            + anyShardIsDead() + ", waiting for the journal: "
+                            + journalState());
+            step++;
+            stepFeed();
+            journal.step();
+            quiet();
+        }
         quiet();
         shutDown();
         check();
+        checkRecoveredCounters();
         return new Stats(
                 step,
                 evaluated,
@@ -275,6 +309,8 @@ final class Simulation {
                 snapshots,
                 snapshotRecoveries,
                 rejectedSnapshots,
+                outcomes,
+                outcomesReadAgain,
                 fingerprint);
     }
 
@@ -339,6 +375,13 @@ final class Simulation {
                     clock.set(Math.max(clock.get(), newest + 1));
                     return receiveClock;
                 });
+        blocked.forEach(engine.blocklist()::put);
+        underWay = null;
+        for (int partition = 0; partition < nextInFeed.length; partition++) {
+            int next = (int) (engine.outcomes().positions().getOrDefault(partition, -1L) + 1);
+            outcomesReadAgain += nextInFeed[partition] - next;
+            nextInFeed[partition] = next;
+        }
         bootId = clock.incrementAndGet();
         journal = new TestJournal(engine.journal(), dir, shardCount, bootId, () -> nanos);
         published.clear();
@@ -420,6 +463,65 @@ final class Simulation {
         }
     }
 
+    private boolean feedHasMore() {
+        return underWay != null
+                || nextInFeed[0] < feed.get(0).size()
+                || nextInFeed[1] < feed.get(1).size();
+    }
+
+    /** What becomes of a payment is heard of soon, much later, or by a clock that runs ahead. */
+    private void addOutcome(DecisionRequest request) {
+        long late = switch (random.nextInt(8)) {
+            case 0 -> random.nextLong(30 * 3_600_000_000L);
+            case 1 -> -random.nextLong(60_000_000);
+            default -> random.nextLong(600_000_000);
+        };
+        int partition = random.nextInt(feed.size());
+        EventType type = OUTCOMES.get(random.nextInt(OUTCOMES.size()));
+        List<PaymentOutcome> all = feed.get(partition);
+        all.add(new PaymentOutcome(
+                type,
+                request.requestId(),
+                request.userId(),
+                random.nextInt(8) == 0 ? "" : request.deviceId(),
+                request.payeeId(),
+                request.amountPaise(),
+                clock.get() - late,
+                partition,
+                all.size()));
+    }
+
+    /** Begins with the next outcome, or goes on with the one that is under way. */
+    private void stepFeed() {
+        if (underWay != null) {
+            if (engine.outcomes().step()) {
+                log("outcome " + underWay.partition() + "/" + underWay.offset() + " is counted");
+                underWay = null;
+            }
+            return;
+        }
+        int partition = random.nextInt(feed.size());
+        if (nextInFeed[partition] == feed.get(partition).size()) {
+            return;
+        }
+        PaymentOutcome next = feed.get(partition).get(nextInFeed[partition]);
+        if (next.type() == EventType.FRAUD_CONFIRMED && next.deviceId().startsWith("D-U")) {
+            Blocklist.Entry entry = new Blocklist.Entry(
+                    EntityType.DEVICE,
+                    next.deviceId(),
+                    clock.get(),
+                    clock.get() + random.nextLong(TEN_MINUTES)); // or all requests would soon be blocked
+            blocked.add(entry);
+            engine.blocklist().put(entry);
+        }
+        if (engine.outcomes().begin(next)) {
+            log("outcome " + next);
+            nextInFeed[partition]++;
+            outcomes++;
+            underWay = next;
+        }
+    }
+
     private void moveOne() {
         if (!active.isEmpty()) {
             move(active.get(random.nextInt(active.size())), has(Fault.SLOW_SHARD) && random.nextInt(150) == 0);
@@ -452,6 +554,9 @@ final class Simulation {
                 a.answer.complete(decision);
                 log("decide " + id + " " + decision);
                 checkDecision(a, decision);
+                if (a.request.checkpoint() == Checkpoint.PAYMENT && random.nextInt(3) == 0) {
+                    addOutcome(a.request);
+                }
                 a.next = Step.RECORD;
             }
             case RECORD -> {
@@ -586,6 +691,7 @@ final class Simulation {
 
     private void cutPower() throws IOException {
         long durable = journal.durable();
+        Map<Integer, Long> outcomesOnDisk = journal.outcomesOnDisk();
         journal.cutPower();
         crashes++;
         active.clear();
@@ -608,6 +714,12 @@ final class Simulation {
                 "the journal has other records than the first " + kept.size() + " handed over");
         lostRecords += published.size() - kept.size();
         restart("restart after power loss");
+        if (!truncated) {
+            outcomesOnDisk.forEach((partition, offset) -> expect(
+                    nextInFeed[partition] > offset,
+                    "TS-17d",
+                    "outcome " + partition + "/" + offset + " was reported as safe, but is forgotten"));
+        }
     }
 
     /** Adds the decisions that the journal got since the last boot, and returns how many other records it got. */
@@ -629,6 +741,17 @@ final class Simulation {
         return others[0];
     }
 
+    private String journalState() {
+        JournalQueue queue = engine.journal();
+        return queue.unfinished() + " unfinished, " + queue.size() + " waiting, " + queue.freeSlots() + " of "
+                + queue.capacity() + " free";
+    }
+
+    private boolean anyShardIsDead() {
+        return IntStream.range(0, shardCount)
+                .anyMatch(i -> engine.shards().shard(i).failure() != null);
+    }
+
     /** Lets everything that is under way finish. */
     private void quiet() {
         slowUntil = 0;
@@ -637,7 +760,10 @@ final class Simulation {
         journal.diskFull(false);
         journal.syncFails(false);
         nanos += 1_000_000_000L;
-        while (!active.isEmpty()) {
+        while (!active.isEmpty() || underWay != null) {
+            if (underWay != null) {
+                stepFeed();
+            }
             for (Active a : List.copyOf(active)) {
                 move(a, false);
             }
@@ -646,13 +772,19 @@ final class Simulation {
             }
             journal.step();
         }
-        // A dead shard never takes its share, but every message that was sent must get an answer. It may also die
-        // right here, while it is told what the other parts have.
+        // A dead shard never takes its share, but every message that was sent must get an answer.
         for (int round = 0;
                 engine.mergeSplitPayees()
                         && !(anyShardIsDead() && engine.journal().unfinished() == 0);
                 round++) {
-            expect(round < 100_000, "TS-17e", "the parts of the split payees never agree");
+            expect(
+                    round < 100_000,
+                    "TS-17e",
+                    "split payees never agree, with a dead shard: " + anyShardIsDead() + ", waiting for the journal: "
+                            + journalState() + ", last errors: "
+                            + IntStream.range(0, shardCount)
+                                    .mapToObj(i -> engine.shards().shard(i).lastError())
+                                    .toList());
             for (int i = 0; i < shardCount; i++) {
                 stepShard(i);
             }
@@ -663,11 +795,6 @@ final class Simulation {
             journal.step();
         }
         log("quiet");
-    }
-
-    private boolean anyShardIsDead() {
-        return IntStream.range(0, shardCount)
-                .anyMatch(i -> engine.shards().shard(i).failure() != null);
     }
 
     private void shutDown() throws IOException {
@@ -789,6 +916,30 @@ final class Simulation {
         }
         checkCounters(replay.shards(), events);
         checkCounters(recover().counters(), events);
+        checkOutcomes(events);
+    }
+
+    /** TS-17d: the journal has every outcome of the feed exactly once, without a hole, and knows it. */
+    private void checkOutcomes(List<JournaledEvent> events) throws IOException {
+        List<List<Long>> offsets = List.of(new ArrayList<>(), new ArrayList<>());
+        for (JournaledEvent event : events) {
+            if (event instanceof JournaledOutcome o) {
+                offsets.get(o.outcome().partition()).add(o.outcome().offset());
+            }
+        }
+        Map<Integer, Long> positions = recover().outcomesRead();
+        for (int partition = 0; partition < offsets.size(); partition++) {
+            List<Long> its = offsets.get(partition);
+            expect(
+                    its.equals(LongStream.range(0, its.size()).boxed().toList()),
+                    "TS-17d",
+                    "the journal has these outcomes of partition " + partition + ": " + its);
+            expect(
+                    positions.getOrDefault(partition, -1L) == its.size() - 1,
+                    "TS-17d",
+                    "the journal has " + its.size() + " outcomes of partition " + partition + ", but recovery says "
+                            + positions);
+        }
     }
 
     private void checkCounters(ShardGroup recovered, List<JournaledEvent> events) {
@@ -828,7 +979,7 @@ final class Simulation {
             }
             switch (event) {
                 case JournaledDecision d -> {
-                    if (d.request().checkpoint() == spec.checkpoint()
+                    if (d.request().checkpoint().eventType() == spec.event()
                             && spec.window().bucketOf(d.receiveMicros()) >= oldest) {
                         count++;
                         sum += d.request().amountPaise();
@@ -838,9 +989,16 @@ final class Simulation {
                     }
                 }
                 case JournaledMerge m -> {
-                    if (m.checkpoint() == spec.checkpoint() && spec.window().bucketOf(m.eventMicros()) >= oldest) {
+                    if (m.type() == spec.event() && spec.window().bucketOf(m.eventMicros()) >= oldest) {
                         count += m.count();
                         sum += m.amountPaise();
+                    }
+                }
+                case JournaledOutcome o -> {
+                    if (o.outcome().type() == spec.event()
+                            && spec.window().bucketOf(o.outcome().eventMicros()) >= oldest) {
+                        count++;
+                        sum += o.outcome().amountPaise();
                     }
                 }
             }

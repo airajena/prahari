@@ -1,5 +1,6 @@
 package io.github.airajena.prahari.core.rule;
 
+import io.github.airajena.prahari.core.EventType;
 import io.github.airajena.prahari.core.counter.CounterKind;
 import io.github.airajena.prahari.core.counter.EntityType;
 import java.util.Arrays;
@@ -9,14 +10,16 @@ import java.util.Set;
 
 /** Every counter function a rule may call (spec §14.2). */
 enum CounterFunction {
-    COUNT("count", RuleType.INTEGER, CounterKind.COUNT, Shape.SINGLE, false, false, false),
-    SUM("sum", RuleType.MONEY, CounterKind.SUM, Shape.SINGLE, true, false, false),
-    DISTINCT_PAYERS("distinct_payers", RuleType.INTEGER, CounterKind.DISTINCT, Shape.PAYEE_ONLY, false, false, false),
-    SATURATED("saturated", RuleType.BOOLEAN, CounterKind.DISTINCT, Shape.PAYEE_ONLY, false, true, false),
-    PAIR_COUNT("pair_count", RuleType.INTEGER, CounterKind.COUNT, Shape.PAIR, false, false, false),
-    PAIR_SUM("pair_sum", RuleType.MONEY, CounterKind.SUM, Shape.PAIR, true, false, false),
-    SUCCESS_SUM("success_sum", RuleType.MONEY, CounterKind.SUM, Shape.SINGLE, true, false, true),
-    FAILED_COUNT("failed_count", RuleType.INTEGER, CounterKind.COUNT, Shape.SINGLE, false, false, true);
+    COUNT("count", RuleType.INTEGER, CounterKind.COUNT, Shape.SINGLE, false, false, null),
+    SUM("sum", RuleType.MONEY, CounterKind.SUM, Shape.SINGLE, true, false, null),
+    DISTINCT_PAYERS("distinct_payers", RuleType.INTEGER, CounterKind.DISTINCT, Shape.PAYEE_ONLY, false, false, null),
+    SATURATED("saturated", RuleType.BOOLEAN, CounterKind.DISTINCT, Shape.PAYEE_ONLY, false, true, null),
+    PAIR_COUNT("pair_count", RuleType.INTEGER, CounterKind.COUNT, Shape.PAIR, false, false, null),
+    PAIR_SUM("pair_sum", RuleType.MONEY, CounterKind.SUM, Shape.PAIR, true, false, null),
+    SUCCESS_SUM("success_sum", RuleType.MONEY, CounterKind.SUM, Shape.SINGLE, false, false, EventType.SUCCESS),
+    FAILED_COUNT("failed_count", RuleType.INTEGER, CounterKind.COUNT, Shape.SINGLE, false, false, EventType.FAILED),
+    CHARGEBACK_COUNT(
+            "chargeback_count", RuleType.INTEGER, CounterKind.COUNT, Shape.SINGLE, false, false, EventType.CHARGEBACK);
 
     /** Which entity arguments a function takes. */
     enum Shape {
@@ -37,7 +40,8 @@ enum CounterFunction {
     /** Reads the saturation flag of the distinct counter instead of its value. */
     final boolean saturation;
 
-    final boolean v2;
+    /** The outcomes it counts, or {@code null} if it counts the requests at a checkpoint. */
+    final EventType outcome;
 
     CounterFunction(
             String fnName,
@@ -46,14 +50,14 @@ enum CounterFunction {
             Shape shape,
             boolean amountOnly,
             boolean saturation,
-            boolean v2) {
+            EventType outcome) {
         this.fnName = fnName;
         this.type = type;
         this.kind = kind;
         this.shape = shape;
         this.amountOnly = amountOnly;
         this.saturation = saturation;
-        this.v2 = v2;
+        this.outcome = outcome;
     }
 
     Set<EntityType> entities() {
@@ -66,7 +70,7 @@ enum CounterFunction {
 
     String signature() {
         return switch (shape) {
-            case SINGLE -> "(entity, window [, checkpoint])";
+            case SINGLE -> outcome == null ? "(entity, window [, checkpoint])" : "(entity, window)";
             case PAYEE_ONLY -> "(payee, window [, checkpoint])";
             case PAIR -> "(user, payee, window [, checkpoint])";
         };
@@ -74,6 +78,10 @@ enum CounterFunction {
 
     int minArgs() {
         return shape == Shape.PAIR ? 3 : 2;
+    }
+
+    int maxArgs() {
+        return outcome == null ? minArgs() + 1 : minArgs();
     }
 
     static CounterFunction byName(String name) {

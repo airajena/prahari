@@ -1,10 +1,12 @@
 package io.github.airajena.prahari.core.journal;
 
 import io.github.airajena.prahari.core.Checkpoint;
+import io.github.airajena.prahari.core.EventType;
 import io.github.airajena.prahari.core.counter.EntityType;
 import io.github.airajena.prahari.core.decision.DecisionAction;
 import io.github.airajena.prahari.core.decision.DecisionRequest;
 import io.github.airajena.prahari.core.decision.Fallback;
+import io.github.airajena.prahari.core.decision.PaymentOutcome;
 import io.github.airajena.prahari.core.decision.ShardTouch;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
@@ -25,6 +27,7 @@ import java.util.zip.CRC32C;
 final class RecordCodec {
 
     static final byte TYPE_DECISION = 1;
+    static final byte TYPE_OUTCOME = 2;
     static final byte TYPE_PAYEE_MERGE = 6;
 
     /** Largest value of the length field. */
@@ -55,6 +58,10 @@ final class RecordCodec {
                 out.put(TYPE_DECISION);
                 putDecision(d, out);
             }
+            case JournaledOutcome o -> {
+                out.put(TYPE_OUTCOME);
+                putOutcome(o, out);
+            }
             case JournaledMerge m -> {
                 out.put(TYPE_PAYEE_MERGE);
                 putMerge(m, out);
@@ -82,7 +89,7 @@ final class RecordCodec {
             return -1;
         }
         byte type = in.get(at + Integer.BYTES);
-        if (type != TYPE_DECISION && type != TYPE_PAYEE_MERGE) {
+        if (type != TYPE_DECISION && type != TYPE_OUTCOME && type != TYPE_PAYEE_MERGE) {
             return -1;
         }
         int end = at + Integer.BYTES + length;
@@ -99,7 +106,11 @@ final class RecordCodec {
             throw new JournalFormatException("payload version " + version + " of record type " + type
                     + ", but this build only knows version " + PAYLOAD_VERSION);
         }
-        return type == TYPE_DECISION ? getDecision(payload) : getMerge(payload);
+        return switch (type) {
+            case TYPE_DECISION -> getDecision(payload);
+            case TYPE_OUTCOME -> getOutcome(payload);
+            default -> getMerge(payload);
+        };
     }
 
     /** The receive time of the valid record at {@code at}. It is at the same place in all types and versions. */
@@ -235,6 +246,48 @@ final class RecordCodec {
                 shadowMatches);
     }
 
+    private static void putOutcome(JournaledOutcome o, ByteBuffer out) {
+        PaymentOutcome outcome = o.outcome();
+        out.put(PAYLOAD_VERSION);
+        out.put((byte) (o.hasUnknownShardSeq() ? FLAG_SHARD_SEQ_UNKNOWN : 0));
+        out.putLong(o.sequence());
+        out.putLong(o.receiveMicros());
+        out.putLong(o.ruleSetVersion());
+        out.putLong(outcome.eventMicros());
+        out.put(outcome.type().code());
+        out.putLong(outcome.amountPaise());
+        out.putShort((short) outcome.partition());
+        out.putLong(outcome.offset());
+        putText(outcome.requestId(), out);
+        putText(outcome.userId(), out);
+        putText(outcome.payeeId(), out);
+        putText(outcome.deviceId(), out);
+        putTouches(o.shardTouches(), out);
+    }
+
+    private static JournaledOutcome getOutcome(ByteBuffer in) {
+        in.get(); // flags, only for people
+        long sequence = in.getLong();
+        long receiveMicros = in.getLong();
+        long ruleSetVersion = in.getLong();
+        long eventMicros = in.getLong();
+        EventType type = byCode(EventType.values(), EventType::code, in.get());
+        long amountPaise = in.getLong();
+        int partition = Short.toUnsignedInt(in.getShort());
+        long offset = in.getLong();
+        String requestId = getText(in);
+        String userId = getText(in);
+        String payeeId = getText(in);
+        String deviceId = getText(in);
+        return new JournaledOutcome(
+                sequence,
+                receiveMicros,
+                ruleSetVersion,
+                new PaymentOutcome(
+                        type, requestId, userId, deviceId, payeeId, amountPaise, eventMicros, partition, offset),
+                getTouches(in));
+    }
+
     private static void putMerge(JournaledMerge m, ByteBuffer out) {
         out.put(PAYLOAD_VERSION);
         out.put((byte) (m.hasUnknownShardSeq() ? FLAG_SHARD_SEQ_UNKNOWN : 0));
@@ -242,7 +295,7 @@ final class RecordCodec {
         out.putLong(m.receiveMicros());
         out.putLong(m.ruleSetVersion());
         out.putLong(m.eventMicros());
-        out.put(m.checkpoint().code());
+        out.put(m.type().code());
         out.putLong(m.count());
         out.putLong(m.amountPaise());
         putTouches(m.shardTouches(), out);
@@ -255,7 +308,7 @@ final class RecordCodec {
                 in.getLong(),
                 in.getLong(),
                 in.getLong(),
-                byCode(Checkpoint.values(), Checkpoint::code, in.get()),
+                byCode(EventType.values(), EventType::code, in.get()),
                 in.getLong(),
                 in.getLong(),
                 getTouches(in));

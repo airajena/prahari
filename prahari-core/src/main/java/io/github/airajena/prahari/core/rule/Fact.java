@@ -47,7 +47,7 @@ public sealed interface Fact {
         @Override
         public String name() {
             return "saturated(" + spec.entity().name().toLowerCase(Locale.ROOT) + ", "
-                    + spec.window().label() + ", " + spec.checkpoint() + ")";
+                    + spec.window().label() + ", " + spec.event() + ")";
         }
     }
 }

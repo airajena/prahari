@@ -3,11 +3,14 @@ package io.github.airajena.prahari.core.journal;
 import io.github.airajena.prahari.core.decision.DecisionRecord;
 import io.github.airajena.prahari.core.decision.JournalQueue;
 import io.github.airajena.prahari.core.decision.JournalRecord;
+import io.github.airajena.prahari.core.decision.OutcomeRecord;
 import io.github.airajena.prahari.core.decision.PayeeMergeRecord;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.file.Files;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.LockSupport;
@@ -60,6 +63,11 @@ public final class JournalWriter implements AutoCloseable {
 
     /** When the oldest record that is not on disk yet was handed over, or {@link #NOTHING_WAITS}. */
     private volatile long waitingSince = NOTHING_WAITS;
+
+    /** Since the last sync, per partition of the outcome feed. */
+    private final Map<Integer, Long> outcomesWritten = new HashMap<>();
+
+    private volatile Map<Integer, Long> outcomesOnDisk = Map.of();
 
     private volatile long heldFromMicros = Long.MAX_VALUE;
 
@@ -185,9 +193,13 @@ public final class JournalWriter implements AutoCloseable {
         RecordCodec.encode(
                 switch (next) {
                     case DecisionRecord decision -> JournaledDecision.of(decision);
+                    case OutcomeRecord outcome -> JournaledOutcome.of(outcome);
                     case PayeeMergeRecord merge -> JournaledMerge.of(merge);
                 },
                 buffer);
+        if (next instanceof OutcomeRecord outcome) {
+            outcomesWritten.put(outcome.outcome().partition(), outcome.outcome().offset());
+        }
         next = null;
         unsynced++;
         if (unsynced >= config.commitRecords() || buffer.remaining() < RecordCodec.MAX_RECORD_BYTES) {
@@ -259,6 +271,12 @@ public final class JournalWriter implements AutoCloseable {
         written = 0;
         unsynced = 0;
         waitingSince = NOTHING_WAITS;
+        if (!outcomesWritten.isEmpty()) {
+            Map<Integer, Long> all = new HashMap<>(outcomesOnDisk);
+            all.putAll(outcomesWritten);
+            outcomesOnDisk = Map.copyOf(all);
+            outcomesWritten.clear();
+        }
         listener.committed(records, bytes, now - from, now - oldestHandedOff);
         return true;
     }
@@ -308,6 +326,14 @@ public final class JournalWriter implements AutoCloseable {
     public long lagNanos() {
         long since = waitingSince;
         return since == NOTHING_WAITS ? 0 : Math.max(0, nanoTime.getAsLong() - since);
+    }
+
+    /**
+     * The newest outcome of this run that is safely on disk, with all before it, per partition of the outcome
+     * feed. Any thread may ask.
+     */
+    public Map<Integer, Long> outcomesOnDisk() {
+        return outcomesOnDisk;
     }
 
     /** Why the journal thread stopped, or {@code null}. Set only by a bug, never by a disk problem. */

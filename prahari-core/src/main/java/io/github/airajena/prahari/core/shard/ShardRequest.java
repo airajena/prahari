@@ -1,6 +1,7 @@
 package io.github.airajena.prahari.core.shard;
 
 import io.github.airajena.prahari.core.Checkpoint;
+import io.github.airajena.prahari.core.EventType;
 import io.github.airajena.prahari.core.counter.CounterTable;
 import io.github.airajena.prahari.core.counter.EntityType;
 import java.util.Arrays;
@@ -40,6 +41,8 @@ public final class ShardRequest {
         DEAD
     }
 
+    static final int NO_FEED = -1;
+
     private static final int AWAIT_SPINS = 128;
 
     private final long layoutVersion;
@@ -53,10 +56,12 @@ public final class ShardRequest {
     private int keyCount;
 
     private long eventMicros;
-    private Checkpoint checkpoint = Checkpoint.PAYMENT;
+    private EventType type = EventType.PAYMENT;
     private long count;
     private long amountPaise;
     private long payerHash;
+    private int feedPartition = NO_FEED;
+    private long feedOffset;
 
     private int shardId = -1;
     private long shardSeq = -1;
@@ -86,11 +91,16 @@ public final class ShardRequest {
      * @param payerHash the payer's key hash, added to distinct-payer counters
      */
     public ShardRequest event(long eventMicros, Checkpoint checkpoint, long amountPaise, long payerHash) {
+        return event(eventMicros, checkpoint.eventType(), amountPaise, payerHash);
+    }
+
+    private ShardRequest event(long eventMicros, EventType type, long amountPaise, long payerHash) {
         this.eventMicros = eventMicros;
-        this.checkpoint = Objects.requireNonNull(checkpoint, "checkpoint");
+        this.type = Objects.requireNonNull(type, "type");
         this.count = 1;
         this.amountPaise = amountPaise;
         this.payerHash = payerHash;
+        this.feedPartition = NO_FEED;
         this.keyCount = 0;
         this.shardId = -1;
         this.shardSeq = -1;
@@ -99,9 +109,20 @@ public final class ShardRequest {
     }
 
     /** Starts a message that stands for several events of the same buckets, all of a payee with many payers. */
-    public ShardRequest events(long newestMicros, Checkpoint checkpoint, long count, long amountPaise) {
-        event(newestMicros, checkpoint, amountPaise, CounterTable.MANY_PAYERS);
+    public ShardRequest events(long newestMicros, EventType type, long count, long amountPaise) {
+        event(newestMicros, type, amountPaise, CounterTable.MANY_PAYERS);
         this.count = count;
+        return this;
+    }
+
+    /**
+     * Starts a message about what became of a payment. It tells the shard, too, how far the feed was read, so
+     * that this is always known together with the counters.
+     */
+    public ShardRequest outcome(long eventMicros, EventType type, long amountPaise, int partition, long offset) {
+        event(eventMicros, type, amountPaise, CounterTable.MANY_PAYERS); // only requests count payers
+        this.feedPartition = partition;
+        this.feedOffset = offset;
         return this;
     }
 
@@ -212,8 +233,8 @@ public final class ShardRequest {
         return eventMicros;
     }
 
-    public Checkpoint checkpoint() {
-        return checkpoint;
+    public EventType type() {
+        return type;
     }
 
     public long count() {
@@ -226,6 +247,15 @@ public final class ShardRequest {
 
     public long payerHash() {
         return payerHash;
+    }
+
+    /** The partition of the feed this comes from, or {@link #NO_FEED}. */
+    int feedPartition() {
+        return feedPartition;
+    }
+
+    long feedOffset() {
+        return feedOffset;
     }
 
     long layoutVersion() {

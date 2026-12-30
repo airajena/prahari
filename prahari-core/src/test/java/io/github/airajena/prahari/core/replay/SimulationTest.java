@@ -38,18 +38,28 @@ class SimulationTest {
 
     /** Otherwise the runs would say nothing about snapshots. */
     @Test
-    void restartsUseSnapshotsAndRefuseThoseThatKnowTooMuch() {
+    void theRunsReachTheRarePlaces() {
         long used = 0;
         long refused = 0;
+        long outcomes = 0;
+        long readAgain = 0;
         for (int seed = 1; seed <= 20; seed++) {
             Simulation.Stats run =
                     Simulation.run(seed, Simulate.REQUESTS, EnumSet.allOf(Fault.class), dir.resolve("run-" + seed));
             used += run.snapshotRecoveries();
             refused += run.rejectedSnapshots();
+            outcomes += run.outcomes();
+            readAgain += run.outcomesReadAgain();
         }
-        System.out.printf("simulation: %d recoveries from snapshots, %d snapshots refused%n", used, refused);
+        System.out.printf(
+                "simulation: %d recoveries from snapshots, %d snapshots refused, %d outcomes, %d read again%n",
+                used, refused, outcomes, readAgain);
         assertThat(used).isGreaterThan(5);
         assertThat(refused).isGreaterThan(5);
+        assertThat(outcomes).isGreaterThan(1_000);
+        assertThat(readAgain)
+                .as("outcomes that a crash took out of the journal")
+                .isGreaterThan(5);
     }
 
     @Test

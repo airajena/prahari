@@ -1,0 +1,3 @@
+syntax:  (device.blocklisted || payee.blocklisted)
+checked: (device.blocklisted || payee.blocklisted)
+plan:    counters=[] stored=[device.blocklisted, payee.blocklisted] request=[]

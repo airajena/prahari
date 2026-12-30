@@ -1,3 +1,0 @@
-GOLDEN:1:1: error: field 'device.blocklisted' needs the blocklist, a V2 feature that is not enabled
-  1 | device.blocklisted
-    | ^^^^^^^^^^^^^^^^^^

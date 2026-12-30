@@ -66,7 +66,7 @@ class RuleSetTest {
         CheckpointPlan payment = set.plan(Checkpoint.PAYMENT);
         assertThat(payment.read()).containsExactly(addPayee24h, payers1h);
         assertThat(payment.add()).containsExactly(payers1h);
-        assertThat(payment.profileFields()).containsExactly(FeatureField.PROFILE_USER_EXISTS);
+        assertThat(payment.storedFields()).containsExactly(FeatureField.PROFILE_USER_EXISTS);
         assertThat(payment.requestFields()).containsExactly(FeatureField.TXN_AMOUNT);
 
         assertThat(set.counterLayout().specs()).containsExactly(addPayee1h, addPayee24h, payers1h);
@@ -126,7 +126,7 @@ class RuleSetTest {
     }
 
     @Test
-    void enforcesTheRuleLimitAndFitsEveryV1Counter() throws RuleSetException {
+    void enforcesTheLimitsOfRulesAndCounters() throws RuleSetException {
         List<RuleDefinition> tooMany = new ArrayList<>();
         for (int i = 0; i <= RuleSet.MAX_ACTIVE_RULES; i++) {
             tooMany.add(rule("R" + String.format("%04d", i), Checkpoint.PAYMENT, "device.is_new", RuleMode.LIVE));
@@ -134,8 +134,7 @@ class RuleSetTest {
         assertThatThrownBy(() -> RuleSet.compile(1, RuleSetConfig.DEFAULTS, tooMany))
                 .hasMessageContaining("501 SHADOW and LIVE rules (the limit is 500)");
 
-        // Every counter V1 can express: count 18, sum 9, distinct 6, pair_count 6, pair_sum 3 = 42.
-        // So the 64-counter limit cannot be crossed in V1; it guards V2's outcome counters.
+        // Every counter of requests: count 18, sum 9, distinct 6, pair_count 6, pair_sum 3 = 42.
         List<RuleDefinition> counterHeavy = new ArrayList<>();
         int n = 0;
         for (String fn : List.of("count", "sum")) {
@@ -175,6 +174,21 @@ class RuleSetTest {
         }
         RuleSet all = RuleSet.compile(1, RuleSetConfig.DEFAULTS, counterHeavy);
         assertThat(all.counterLayout().specs()).hasSize(42);
+
+        // With those of outcomes there are 42 + 27, so now there is a limit to run into.
+        for (String fn : List.of("success_sum", "failed_count", "chargeback_count")) {
+            for (String entity : List.of("user", "device", "payee")) {
+                for (String window : List.of("1m", "1h", "24h")) {
+                    counterHeavy.add(rule(
+                            "O_" + String.format("%03d", n++),
+                            Checkpoint.PAYMENT,
+                            fn + "(" + entity + ", " + window + ") > 1",
+                            RuleMode.LIVE));
+                }
+            }
+        }
+        assertThatThrownBy(() -> RuleSet.compile(1, RuleSetConfig.DEFAULTS, counterHeavy))
+                .hasMessageContaining("69 different counters (the limit is 64)");
     }
 
     @Test

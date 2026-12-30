@@ -1,6 +1,6 @@
 package io.github.airajena.prahari.core.snapshot;
 
-import io.github.airajena.prahari.core.Checkpoint;
+import io.github.airajena.prahari.core.EventType;
 import io.github.airajena.prahari.core.counter.CounterKind;
 import io.github.airajena.prahari.core.counter.CounterSpec;
 import io.github.airajena.prahari.core.counter.EntityType;
@@ -40,12 +40,12 @@ public final class SnapshotFile implements AutoCloseable {
     static final int KEEP = 2;
 
     /** Also raise this when the order of an enum in {@link #putHeader} changes. */
-    private static final short FORMAT_VERSION = 1;
+    private static final short FORMAT_VERSION = 2; // 1 had no places in the outcome feed
 
     private static final int MAGIC = 0x53485250; // "PRHS" in little-endian order
     private static final int END = 0x21444E45; // "END!"
     private static final int FOOTER_BYTES = 8;
-    private static final int MAX_HEADER_BYTES = 2_048;
+    private static final int MAX_HEADER_BYTES = 4_096;
     private static final Pattern DIRECTORY = Pattern.compile("shard-(\\d{2,5})");
     private static final Pattern NAME = Pattern.compile("snap-(\\d{1,18})-(\\d{1,18})\\.snap");
     private static final long POLL_NANOS = 1_000_000;
@@ -229,8 +229,10 @@ public final class SnapshotFile implements AutoCloseable {
             out.put(spec.entity().code());
             out.put((byte) spec.kind().ordinal());
             out.put((byte) spec.window().ordinal());
-            out.put(spec.checkpoint().code());
+            out.put(spec.event().code());
         }
+        out.putShort((short) h.feedOffsets().size());
+        h.feedOffsets().forEach(out::putLong);
         out.putShort(6, (short) (out.position() + Integer.BYTES));
         CRC32C crc = new CRC32C();
         crc.update(out.duplicate().flip());
@@ -303,7 +305,11 @@ public final class SnapshotFile implements AutoCloseable {
                     EntityType.ofCode(in.getByte()),
                     CounterKind.values()[in.getByte()],
                     Window.values()[in.getByte()],
-                    Checkpoint.ofCode(in.getByte())));
+                    EventType.ofCode(in.getByte())));
+        }
+        List<Long> feedOffsets = new ArrayList<>();
+        for (int left = in.getShort(); left > 0; left--) {
+            feedOffsets.add(in.getLong());
         }
         return new SnapshotHeader(
                 bootId,
@@ -313,7 +319,8 @@ public final class SnapshotFile implements AutoCloseable {
                 newestEventMicros,
                 layoutVersion,
                 new CounterLayout(specs),
-                keys);
+                keys,
+                feedOffsets);
     }
 
     public SnapshotHeader header() {

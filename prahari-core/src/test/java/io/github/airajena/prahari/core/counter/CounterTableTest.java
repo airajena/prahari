@@ -1,7 +1,7 @@
 package io.github.airajena.prahari.core.counter;
 
-import static io.github.airajena.prahari.core.Checkpoint.ADD_PAYEE;
-import static io.github.airajena.prahari.core.Checkpoint.PAYMENT;
+import static io.github.airajena.prahari.core.EventType.ADD_PAYEE;
+import static io.github.airajena.prahari.core.EventType.PAYMENT;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -215,7 +215,7 @@ class CounterTableTest {
     }
 
     private static CounterSpec spec(
-            EntityType entity, CounterKind kind, Window window, io.github.airajena.prahari.core.Checkpoint checkpoint) {
-        return new CounterSpec(entity, kind, window, checkpoint);
+            EntityType entity, CounterKind kind, Window window, io.github.airajena.prahari.core.EventType type) {
+        return new CounterSpec(entity, kind, window, type);
     }
 }

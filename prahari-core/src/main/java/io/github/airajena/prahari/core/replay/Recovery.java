@@ -13,6 +13,7 @@ import io.github.airajena.prahari.core.decision.Sequencer;
 import io.github.airajena.prahari.core.journal.JournalReader;
 import io.github.airajena.prahari.core.journal.JournaledDecision;
 import io.github.airajena.prahari.core.journal.JournaledEvent;
+import io.github.airajena.prahari.core.journal.JournaledOutcome;
 import io.github.airajena.prahari.core.profile.ProfileSet;
 import io.github.airajena.prahari.core.rule.RuleSet;
 import io.github.airajena.prahari.core.shard.ShardGroup;
@@ -22,7 +23,9 @@ import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.function.IntConsumer;
 import java.util.function.LongFunction;
 
@@ -62,6 +65,9 @@ public final class Recovery {
 
     private final RuleSetHistory history;
     private final Deque<AnsweredRequest> answered = new ArrayDeque<>();
+    /** Per partition of the outcome feed, the last outcome that is counted. */
+    private final Map<Integer, Long> outcomesRead = new HashMap<>();
+
     private long decisions;
     private long lastSequence;
     private long newestMicros;
@@ -154,6 +160,9 @@ public final class Recovery {
             @Override
             public void other(JournaledEvent event) {
                 passed(event);
+                if (event instanceof JournaledOutcome outcome) {
+                    outcomeRead(outcome.outcome().partition(), outcome.outcome().offset());
+                }
                 replay.other(event);
             }
 
@@ -176,6 +185,12 @@ public final class Recovery {
         replay.finish();
         progress.accept(100);
         counters = replay.shards();
+        if (counters != null) { // a snapshot knows more than the part of the journal that was read
+            long[] offsets = counters.feedOffsets();
+            for (int partition = 0; partition < offsets.length; partition++) {
+                outcomeRead(partition, offsets[partition]);
+            }
+        }
         report = new Report(
                 decisions,
                 loaded == null ? 0 : loaded.headers().size(),
@@ -187,6 +202,12 @@ public final class Recovery {
                 List.copyOf(gaps),
                 List.copyOf(damage),
                 Duration.ofNanos(System.nanoTime() - startNanos));
+    }
+
+    private void outcomeRead(int partition, long offset) {
+        if (offset >= 0) {
+            outcomesRead.merge(partition, offset, Math::max);
+        }
     }
 
     private void remember(JournaledDecision d) {
@@ -226,6 +247,11 @@ public final class Recovery {
         return counters;
     }
 
+    /** Per partition of the outcome feed, the last outcome that is in {@link #counters}. */
+    Map<Integer, Long> outcomesRead() {
+        return Map.copyOf(outcomesRead);
+    }
+
     /** An engine that continues where the journal ends. It is not started yet. Call this once. */
     public DecisionEngine engine(EngineConfig config, RuleSet rules, ProfileSet profiles, FaultHooks hooks) {
         return engine(config, rules, profiles, hooks, MonotonicClock::new);
@@ -241,7 +267,7 @@ public final class Recovery {
         Sequencer sequencer = new Sequencer(clockAfter.apply(newestMicros), lastSequence);
         DecisionEngine engine = new DecisionEngine(config, rules, profiles, sequencer, hooks);
         if (counters != null) {
-            engine.restore(counters, answered);
+            engine.restore(counters, answered, outcomesRead);
         }
         return engine;
     }

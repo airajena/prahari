@@ -4,14 +4,17 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import io.github.airajena.prahari.core.Checkpoint;
+import io.github.airajena.prahari.core.EventType;
 import io.github.airajena.prahari.core.counter.EntityType;
 import io.github.airajena.prahari.core.decision.DecisionAction;
 import io.github.airajena.prahari.core.decision.DecisionRequest;
 import io.github.airajena.prahari.core.decision.Fallback;
+import io.github.airajena.prahari.core.decision.PaymentOutcome;
 import io.github.airajena.prahari.core.decision.ShardTouch;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
@@ -94,7 +97,7 @@ class RecordCodecTest {
                 1_766_000_000_000_001L,
                 7,
                 1_765_999_999_000_000L,
-                Checkpoint.ADD_PAYEE,
+                EventType.ADD_PAYEE,
                 3_000_000_000L,
                 1L << 50,
                 List.of(new ShardTouch(3, 99, List.of(new ShardTouch.Key(EntityType.PAYEE, -5)))));
@@ -103,6 +106,55 @@ class RecordCodecTest {
         assertThat(RecordCodec.receiveMicros(ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN), 0))
                 .as("at the same place as in a decision")
                 .isEqualTo(merge.receiveMicros());
+    }
+
+    /** The example of 06 §3.7, byte by byte. */
+    @Test
+    void anOutcomeHasTheDocumentedBytes() {
+        JournaledOutcome outcome = new JournaledOutcome(
+                10,
+                1_766_000_000_000_001L,
+                7,
+                new PaymentOutcome(
+                        EventType.CHARGEBACK, "r1", "U1", "", "P9", 5_000, 1_765_999_999_000_000L, 3, 1L << 40),
+                List.of(new ShardTouch(2, 99, List.of(new ShardTouch.Key(EntityType.PAYEE, 1)))));
+        String payload = """
+                01 00
+                0a00000000000000 0160acea2a460600 0700000000000000
+                c01d9dea2a460600 05 8813000000000000 0300 0000000000010000
+                0200 7231  0200 5531  0200 5039  0000
+                01 0200 6300000000000000 01 03 0100000000000000
+                """.replaceAll("\\s", "");
+        byte[] bytes = Journals.encoded(outcome);
+        assertThat(HexFormat.of().formatHex(bytes, 5, bytes.length - 4)).isEqualTo(payload);
+        assertThat(bytes[4]).as("record type").isEqualTo((byte) 2);
+        assertThat(decode(bytes)).isEqualTo(outcome);
+    }
+
+    @Test
+    void outcomesSurviveARoundTrip() {
+        Random random = new Random(43);
+        List<EventType> types =
+                Arrays.stream(EventType.values()).filter(EventType::isOutcome).toList();
+        for (int i = 0; i < 1_000; i++) {
+            JournaledDecision any = random(random);
+            JournaledOutcome outcome = new JournaledOutcome(
+                    any.sequence(),
+                    any.receiveMicros(),
+                    any.ruleSetVersion(),
+                    new PaymentOutcome(
+                            types.get(random.nextInt(types.size())),
+                            text(random),
+                            text(random),
+                            text(random),
+                            text(random),
+                            random.nextLong(),
+                            random.nextLong(),
+                            random.nextInt(65_536),
+                            random.nextLong() >>> 1),
+                    any.shardTouches());
+            assertThat(decode(Journals.encoded(outcome))).isEqualTo(outcome);
+        }
     }
 
     static JournaledDecision random(Random random) {

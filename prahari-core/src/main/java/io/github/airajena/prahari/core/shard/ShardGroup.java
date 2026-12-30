@@ -66,6 +66,23 @@ public final class ShardGroup implements AutoCloseable {
                 .orElseThrow();
     }
 
+    /** By partition of the outcome feed, the last outcome in the counters, or -1. Only before {@link #start}. */
+    public long[] feedOffsets() {
+        long[] all = {};
+        for (Shard shard : shards) {
+            long[] its = shard.state().feedOffsets();
+            int known = all.length;
+            if (its.length > known) {
+                all = Arrays.copyOf(all, its.length);
+                Arrays.fill(all, known, its.length, -1);
+            }
+            for (int partition = 0; partition < its.length; partition++) {
+                all[partition] = Math.max(all[partition], its[partition]);
+            }
+        }
+        return all;
+    }
+
     public void start() {
         for (Shard shard : shards) {
             shard.start();

@@ -2,7 +2,7 @@ package io.github.airajena.prahari.core.counter;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import io.github.airajena.prahari.core.Checkpoint;
+import io.github.airajena.prahari.core.EventType;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -19,8 +19,8 @@ class CounterTableLayoutChangeTest {
         List<CounterSpec> all = new ArrayList<>();
         for (CounterKind kind : CounterKind.values()) {
             for (Window window : Window.values()) {
-                for (Checkpoint checkpoint : Checkpoint.values()) {
-                    all.add(new CounterSpec(EntityType.PAYEE, kind, window, checkpoint));
+                for (EventType type : EventType.values()) {
+                    all.add(new CounterSpec(EntityType.PAYEE, kind, window, type));
                 }
             }
         }
@@ -53,16 +53,16 @@ class CounterTableLayoutChangeTest {
             }
             micros += random.nextInt(4_000_000);
             long key = random.nextInt(12);
-            Checkpoint checkpoint = Checkpoint.values()[random.nextInt(2)];
+            EventType type = EventType.values()[random.nextInt(2)];
             long amount = random.nextInt(10_000);
             long payer = random.nextInt(60);
 
-            long mask = changing.readAndAdd(key, micros, checkpoint, amount, payer, got);
-            long keptMask = always.readAndAdd(key, micros, checkpoint, amount, payer, expectedKept);
+            long mask = changing.readAndAdd(key, micros, type, amount, payer, got);
+            long keptMask = always.readAndAdd(key, micros, type, amount, payer, expectedKept);
             if (i < 3_000) {
                 continue;
             }
-            long newMask = onlyAfter.readAndAdd(key, micros, checkpoint, amount, payer, expectedNew);
+            long newMask = onlyAfter.readAndAdd(key, micros, type, amount, payer, expectedNew);
             for (int s = 0; s < after.size(); s++) {
                 CounterSpec spec = after.get(s);
                 int at = all.indexOf(spec);

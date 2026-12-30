@@ -2,7 +2,7 @@ package io.github.airajena.prahari.core.counter;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import io.github.airajena.prahari.core.Checkpoint;
+import io.github.airajena.prahari.core.EventType;
 import java.util.ArrayList;
 import java.util.List;
 import net.jqwik.api.Arbitraries;
@@ -20,16 +20,11 @@ class CounterTablePropertiesTest {
 
     private static final long T0 = 1_766_000_000_000_000L; // a fixed instant in December 2025
     private static final long MAX_JITTER_MICROS = 30L * 60_000_000L;
+    private static final long MAX_LATE_MICROS = 30L * 3_600_000_000L; // too late for every window (TS-17c)
 
     /** One generated step: how far time moves, how late the event is stamped, and the event. */
     record Step(
-            long advanceMicros,
-            long lateByMicros,
-            int key,
-            Checkpoint checkpoint,
-            long amount,
-            int payer,
-            boolean sweep) {}
+            long advanceMicros, long lateByMicros, int key, EventType type, long amount, int payer, boolean sweep) {}
 
     @Property(tries = 1_000)
     void realTableMatchesReferenceAfterEveryEvent(@ForAll("steps") List<Step> steps) {
@@ -42,13 +37,20 @@ class CounterTablePropertiesTest {
         long newest = Long.MIN_VALUE;
         for (Step step : steps) {
             now += step.advanceMicros();
-            long eventMicros = now - step.lateByMicros();
+            // Only outcomes are very late. A request gets its time from the engine itself.
+            boolean outcome = step.type().isOutcome();
+            long eventMicros = now - (outcome ? step.lateByMicros() : Math.min(step.lateByMicros(), MAX_JITTER_MICROS));
             newest = Math.max(newest, eventMicros);
             long key = KeyHashing.payee("P" + step.key());
             long payer = KeyHashing.user("U" + step.payer());
 
-            long mask = table.readAndAdd(key, eventMicros, step.checkpoint(), step.amount(), payer, out);
-            long[] expected = reference.readAndAdd(key, eventMicros, step.checkpoint(), step.amount(), payer);
+            if (outcome) { // nobody reads counters as they were at some earlier time
+                table.add(key, eventMicros, step.type(), step.amount(), payer);
+                reference.readAndAdd(key, eventMicros, step.type(), step.amount(), payer);
+                continue;
+            }
+            long mask = table.readAndAdd(key, eventMicros, step.type(), step.amount(), payer, out);
+            long[] expected = reference.readAndAdd(key, eventMicros, step.type(), step.amount(), payer);
 
             assertThat(mask).as("never saturated below the cap").isZero();
             assertThat(out).as("counters after %s", step).containsExactly(expected);
@@ -63,14 +65,14 @@ class CounterTablePropertiesTest {
 
     @Property(tries = 300)
     void bucketedCountStaysWithinOneBucketOfAnExactWindow(@ForAll("inOrderTimes") List<Long> gaps) {
-        CounterSpec spec = new CounterSpec(EntityType.USER, CounterKind.COUNT, Window.ONE_MINUTE, Checkpoint.PAYMENT);
+        CounterSpec spec = new CounterSpec(EntityType.USER, CounterKind.COUNT, Window.ONE_MINUTE, EventType.PAYMENT);
         CounterTable table = new CounterTable(EntityType.USER, List.of(spec), 1);
         long[] out = new long[1];
         List<Long> seen = new ArrayList<>();
         long now = T0;
         for (long gap : gaps) {
             now += gap;
-            table.readAndAdd(1L, now, Checkpoint.PAYMENT, 0, 0, out);
+            table.readAndAdd(1L, now, EventType.PAYMENT, 0, 0, out);
             long window = Window.ONE_MINUTE.lengthMicros();
             long bucket = Window.ONE_MINUTE.bucketMicros();
             long t = now;
@@ -89,13 +91,14 @@ class CounterTablePropertiesTest {
                 net.jqwik.api.Tuple.of(20, Arbitraries.longs().between(0, 30L * 60_000_000L)),
                 net.jqwik.api.Tuple.of(10, Arbitraries.longs().between(0, 30L * 3_600_000_000L)));
         Arbitrary<Long> late = Arbitraries.frequencyOf(
-                net.jqwik.api.Tuple.of(80, Arbitraries.just(0L)),
-                net.jqwik.api.Tuple.of(20, Arbitraries.longs().between(0, MAX_JITTER_MICROS)));
+                net.jqwik.api.Tuple.of(70, Arbitraries.just(0L)),
+                net.jqwik.api.Tuple.of(20, Arbitraries.longs().between(0, MAX_JITTER_MICROS)),
+                net.jqwik.api.Tuple.of(10, Arbitraries.longs().between(0, MAX_LATE_MICROS)));
         Arbitrary<Step> step = Combinators.combine(
                         advance,
                         late,
                         Arbitraries.integers().between(0, 4),
-                        Arbitraries.of(Checkpoint.class),
+                        Arbitraries.of(EventType.class),
                         Arbitraries.longs().between(1, 10_000_000L),
                         Arbitraries.integers().between(0, 19),
                         Arbitraries.integers().between(0, 9).map(n -> n == 0))
@@ -112,8 +115,10 @@ class CounterTablePropertiesTest {
         List<CounterSpec> specs = new ArrayList<>();
         for (CounterKind kind : CounterKind.values()) {
             for (Window window : Window.values()) {
-                for (Checkpoint checkpoint : Checkpoint.values()) {
-                    specs.add(new CounterSpec(EntityType.PAYEE, kind, window, checkpoint));
+                for (EventType type : EventType.values()) {
+                    if (!type.isOutcome() || kind != CounterKind.DISTINCT) {
+                        specs.add(new CounterSpec(EntityType.PAYEE, kind, window, type));
+                    }
                 }
             }
         }

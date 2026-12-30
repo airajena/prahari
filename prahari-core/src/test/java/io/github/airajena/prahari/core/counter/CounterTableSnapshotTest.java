@@ -2,7 +2,7 @@ package io.github.airajena.prahari.core.counter;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import io.github.airajena.prahari.core.Checkpoint;
+import io.github.airajena.prahari.core.EventType;
 import io.github.airajena.prahari.core.shard.CounterLayout;
 import io.github.airajena.prahari.core.snapshot.SnapshotInput;
 import io.github.airajena.prahari.core.snapshot.SnapshotOutput;
@@ -18,10 +18,10 @@ class CounterTableSnapshotTest {
     private static final int SMALL_CAP = 6;
 
     private static final List<CounterSpec> SPECS = List.of(
-            new CounterSpec(EntityType.PAYEE, CounterKind.COUNT, Window.ONE_MINUTE, Checkpoint.PAYMENT),
-            new CounterSpec(EntityType.PAYEE, CounterKind.SUM, Window.ONE_HOUR, Checkpoint.PAYMENT),
-            new CounterSpec(EntityType.PAYEE, CounterKind.DISTINCT, Window.ONE_HOUR, Checkpoint.PAYMENT),
-            new CounterSpec(EntityType.PAYEE, CounterKind.DISTINCT, Window.ONE_DAY, Checkpoint.ADD_PAYEE));
+            new CounterSpec(EntityType.PAYEE, CounterKind.COUNT, Window.ONE_MINUTE, EventType.PAYMENT),
+            new CounterSpec(EntityType.PAYEE, CounterKind.SUM, Window.ONE_HOUR, EventType.PAYMENT),
+            new CounterSpec(EntityType.PAYEE, CounterKind.DISTINCT, Window.ONE_HOUR, EventType.PAYMENT),
+            new CounterSpec(EntityType.PAYEE, CounterKind.DISTINCT, Window.ONE_DAY, EventType.ADD_PAYEE));
 
     /** The same random events, for as many tables as needed. */
     private static final class Events {
@@ -29,7 +29,7 @@ class CounterTableSnapshotTest {
         private final int keys;
         private long now = 1_766_000_000_000_000L;
         private long key;
-        private Checkpoint checkpoint;
+        private EventType type;
         private long amount;
         private long payer;
 
@@ -41,13 +41,13 @@ class CounterTableSnapshotTest {
         void next() {
             now += random.nextInt(200) == 0 ? random.nextLong(9 * 3_600_000_000L) : random.nextInt(2_000_000);
             key = random.nextInt(3) == 0 ? random.nextInt(5) : random.nextInt(keys) * 0x9E3779B97F4A7C15L;
-            checkpoint = Checkpoint.values()[random.nextInt(2)];
+            type = EventType.values()[random.nextInt(2)];
             amount = random.nextInt(1_000);
             payer = random.nextInt(12);
         }
 
         long applyTo(CounterTable table, long[] out) {
-            return table.readAndAdd(key, now, checkpoint, amount, payer, out);
+            return table.readAndAdd(key, now, type, amount, payer, out);
         }
     }
 
@@ -69,7 +69,7 @@ class CounterTableSnapshotTest {
         }
 
         SnapshotOutput out = TestSnapshots.output(1, 1, 0);
-        out.begin(1, events.now, 1, new CounterLayout(SPECS), List.of(0, 0, live.keyCount(), 0));
+        out.begin(1, events.now, 1, new CounterLayout(SPECS), List.of(0, 0, live.keyCount(), 0), List.of());
         live.startSnapshot(out);
         long keysAtStart = live.keyCount();
         Events during = new Events(new Random(~seed));

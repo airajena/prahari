@@ -8,9 +8,9 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Numbers every counter and profile field of a rule set, so the journal can store a fact as a small
+ * Numbers every counter, profile and blocklist field of a rule set, so the journal can store a fact as a small
  * number instead of a name (06 §3.5). The order depends only on the rules: counters first, then
- * profile fields. Compiling the same rules again gives the same numbers.
+ * the fields. Compiling the same rules again gives the same numbers.
  *
  * <p>Request fields are left out, because the journal stores the whole request anyway.
  */
@@ -25,7 +25,7 @@ public final class FeatureTable {
         /** @param saturatedSlot for a distinct counter, where its saturated flag sits; otherwise -1 */
         record Counter(int id, CounterSpec spec, int slot, int saturatedSlot) implements Entry {}
 
-        record Profile(int id, FeatureField field, int slot) implements Entry {}
+        record Stored(int id, FeatureField field, int slot) implements Entry {}
     }
 
     private final List<String> names;
@@ -33,7 +33,7 @@ public final class FeatureTable {
 
     FeatureTable(List<CounterSpec> counters, Map<Checkpoint, CheckpointPlan> plans, FactSlots slots) {
         List<FeatureField> fields = plans.values().stream()
-                .flatMap(p -> p.profileFields().stream())
+                .flatMap(p -> p.storedFields().stream())
                 .distinct()
                 .sorted()
                 .toList();
@@ -51,8 +51,8 @@ public final class FeatureTable {
                         slots.slotOf(new Fact.Counter(spec)),
                         slots.slotOf(new Fact.Saturated(spec))));
             }
-            for (FeatureField field : plan.profileFields()) {
-                entries.add(new Entry.Profile(
+            for (FeatureField field : plan.storedFields()) {
+                entries.add(new Entry.Stored(
                         counters.size() + fields.indexOf(field), field, slots.slotOf(new Fact.Field(field))));
             }
             read.put(checkpoint, List.copyOf(entries));

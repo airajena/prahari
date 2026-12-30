@@ -13,6 +13,7 @@ import java.util.List;
  * @param newestEventMicros the newest receive time the shard had seen
  * @param layoutVersion the rule-set version whose counters the shard kept
  * @param keys how many keys follow, for each {@link EntityType} in order
+ * @param feedOffsets by partition of the outcome feed, the last outcome that is in the counters, or -1
  */
 public record SnapshotHeader(
         long bootId,
@@ -22,10 +23,12 @@ public record SnapshotHeader(
         long newestEventMicros,
         long layoutVersion,
         CounterLayout layout,
-        List<Integer> keys) {
+        List<Integer> keys,
+        List<Long> feedOffsets) {
 
     public SnapshotHeader {
         keys = List.copyOf(keys);
+        feedOffsets = List.copyOf(feedOffsets);
         if (keys.size() != EntityType.values().length) {
             throw new IllegalArgumentException("one key count per entity type, not " + keys);
         }

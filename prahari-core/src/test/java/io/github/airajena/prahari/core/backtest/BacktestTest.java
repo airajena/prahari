@@ -10,20 +10,24 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import io.github.airajena.prahari.core.Checkpoint;
+import io.github.airajena.prahari.core.EventType;
 import io.github.airajena.prahari.core.FaultHooks;
 import io.github.airajena.prahari.core.backtest.BacktestResult.Mode;
 import io.github.airajena.prahari.core.backtest.BacktestResult.Outcome;
 import io.github.airajena.prahari.core.backtest.BacktestResult.ScenarioCount;
 import io.github.airajena.prahari.core.backtest.BacktestResult.Warning;
 import io.github.airajena.prahari.core.counter.CounterTable;
+import io.github.airajena.prahari.core.counter.EntityType;
 import io.github.airajena.prahari.core.decision.DecisionEngine;
 import io.github.airajena.prahari.core.decision.EngineConfig;
 import io.github.airajena.prahari.core.decision.Engines;
+import io.github.airajena.prahari.core.decision.PaymentOutcome;
 import io.github.airajena.prahari.core.decision.PendingDecision;
 import io.github.airajena.prahari.core.decision.Sequencer;
 import io.github.airajena.prahari.core.journal.JournalConfig;
 import io.github.airajena.prahari.core.journal.JournalListener;
 import io.github.airajena.prahari.core.journal.JournalWriter;
+import io.github.airajena.prahari.core.profile.Blocklist;
 import io.github.airajena.prahari.core.profile.PayeeProfile;
 import io.github.airajena.prahari.core.profile.ProfileSet;
 import io.github.airajena.prahari.core.profile.UserProfile;
@@ -73,6 +77,7 @@ class BacktestTest {
     private boolean onlyRecordedFacts;
     private LongFunction<ProfileSet> profiles = version -> version == 1 ? PROFILES : null;
     private List<RuleSet> published = List.of(LIVE);
+    private final Blocklist blocklist = new Blocklist();
     private Labels labels;
     private long maxBytes = 100 * MB;
 
@@ -114,6 +119,7 @@ class BacktestTest {
                         onlyRecordedFacts,
                         new RuleSetHistory(published),
                         profiles,
+                        blocklist,
                         labels,
                         maxBytes),
                 (read, percent) -> assertThat(percent).isBetween(0, 100));
@@ -159,6 +165,76 @@ class BacktestTest {
                 .singleElement()
                 .matches(c -> !c.live() && c.counter().toString().equals("count(user, 1h, PAYMENT)"));
         assertThat(codes(result)).as("there is no hour before the first one").containsExactly("COUNTERS_NOT_WARM");
+    }
+
+    private void tell(EventType type, String user, String payee, Duration ago, long offset) {
+        long happened = clock.nowMicros() - ago.toNanos() / 1_000;
+        assertThat(engine.outcomes()
+                        .begin(new PaymentOutcome(type, "r", user, "D-" + user, payee, 500, happened, 0, offset)))
+                .isTrue();
+        while (!engine.outcomes().step()) {
+            Engines.runShards(engine);
+        }
+    }
+
+    /** No live rule reads them, so the shards never kept them, but the journal has every outcome. */
+    @Test
+    void countersOfOutcomesAreRebuiltFromWhatTheFeedTold() throws Exception {
+        clock.advance(Duration.ofHours(1));
+        tell(EventType.FAILED, "U1", "P1", Duration.ZERO, 0);
+        Instant from = now();
+        pay("one", "U1", "P1", 10);
+        tell(EventType.FAILED, "U1", "P2", Duration.ofMinutes(30), 1);
+        tell(EventType.SUCCESS, "U1", "P1", Duration.ZERO, 2);
+        pay("two", "U1", "P1", 10);
+        tell(EventType.FAILED, "U1", "P2", Duration.ofMinutes(90), 3); // too old for an hour
+        tell(EventType.FAILED, "U1", "P2", Duration.ofHours(30), 4); // too old for anything
+        pay("three", "U1", "P1", 10);
+        BacktestResult result = test(
+                from,
+                now(),
+                candidate("failed_count(user, 1h) == 1"),
+                candidate("failed_count(user, 1h) == 2"),
+                candidate("failed_count(user, 24h) == 3"),
+                candidate("success_sum(payee, 24h) == 5"),
+                candidate("count(user, 1h) == 1"));
+        assertThat(result.mode()).isEqualTo(Mode.RECOMPUTE);
+        assertThat(result.rules())
+                .extracting(Outcome::sampleRequestIds)
+                .containsExactly(
+                        List.of("one"),
+                        List.of("two", "three"),
+                        List.of("three"),
+                        List.of("two", "three"),
+                        List.of("two"));
+    }
+
+    @Test
+    void theBlocklistIsAsItWasThen() throws Exception {
+        pay("before", "U1", "P1", 10);
+        clock.advance(Duration.ofMinutes(1));
+        long added = clock.nowMicros();
+        pay("on", "U1", "P1", 10);
+        clock.advance(Duration.ofMinutes(1));
+        blocklist.put(new Blocklist.Entry(EntityType.PAYEE, "P1", added, clock.nowMicros()));
+        pay("after", "U1", "P1", 10);
+        BacktestResult result =
+                test(start, now(), candidate("payee.blocklisted"), candidate("device.blocklisted || txn.amount > 99"));
+        assertThat(result.mode()).isEqualTo(Mode.FACTS);
+        assertThat(result.rules()).extracting(Outcome::sampleRequestIds).containsExactly(List.of("on"), List.of());
+    }
+
+    /** What the live rule saw counts, whatever the list says now. */
+    @Test
+    void aRecordedBlocklistFactIsUsedAsItIs() throws Exception {
+        RuleSet withList = rules(2, PATIENT, live("LISTED", "payee.blocklisted", RuleAction.BLOCK));
+        engine.publish(withList);
+        published = List.of(LIVE, withList);
+        engine.blocklist().put(new Blocklist.Entry(EntityType.PAYEE, "P1", 0, Blocklist.Entry.STILL_ON));
+        pay("on", "U1", "P1", 10);
+        pay("other", "U1", "P2", 10);
+        BacktestResult result = test(start, now(), candidate("payee.blocklisted"));
+        assertThat(result.rules().getFirst().sampleRequestIds()).containsExactly("on");
     }
 
     @Test
@@ -415,6 +491,7 @@ class BacktestTest {
                                 false,
                                 new RuleSetHistory(published),
                                 profiles,
+                                blocklist,
                                 null,
                                 maxBytes),
                         (read, percent) -> {

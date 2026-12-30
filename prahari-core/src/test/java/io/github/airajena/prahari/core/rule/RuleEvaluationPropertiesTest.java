@@ -37,8 +37,9 @@ class RuleEvaluationPropertiesTest {
 
         // TS-03-C: exactly the features the generator wrote, not one more, not one fewer.
         assertThat(rule.plan().counters()).containsExactlyInAnyOrderElementsOf(gen.counters);
-        assertThat(rule.plan().profileFields())
-                .containsExactlyInAnyOrderElementsOf(gen.fields(FeatureField.Source.PROFILE));
+        assertThat(rule.plan().storedFields())
+                .containsExactlyInAnyOrderElementsOf(
+                        gen.fields(FeatureField.Source.PROFILE, FeatureField.Source.BLOCKLIST));
         assertThat(rule.plan().requestFields())
                 .containsExactlyInAnyOrderElementsOf(gen.fields(FeatureField.Source.REQUEST));
 

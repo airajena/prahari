@@ -135,13 +135,13 @@ public final class RuleSet {
             List<CompiledRule> here = List.copyOf(byCheckpoint.get(c));
             frozen.put(c, here);
             List<CounterSpec> add =
-                    all.stream().filter(s -> s.checkpoint() == c).toList();
+                    all.stream().filter(s -> s.event() == c.eventType()).toList();
             plans.put(
                     c,
                     new CheckpointPlan(
                             union(here, p -> p.counters(), FeaturePlan.COUNTER_ORDER),
                             add,
-                            union(here, FeaturePlan::profileFields, Comparator.naturalOrder()),
+                            union(here, FeaturePlan::storedFields, Comparator.naturalOrder()),
                             union(here, FeaturePlan::requestFields, Comparator.naturalOrder())));
         }
         List<String> ruleIds = active.stream().map(RuleDefinition::id).toList();

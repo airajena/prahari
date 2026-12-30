@@ -1,6 +1,7 @@
 package io.github.airajena.prahari.bench;
 
 import io.github.airajena.prahari.core.Checkpoint;
+import io.github.airajena.prahari.core.EventType;
 import io.github.airajena.prahari.core.counter.CounterKind;
 import io.github.airajena.prahari.core.counter.CounterSpec;
 import io.github.airajena.prahari.core.counter.CounterTable;
@@ -78,8 +79,8 @@ public class CounterTableBenchmark {
         time = T0;
         // Touch every key once so the benchmark measures steady state, not key creation.
         for (long key : keyHashes) {
-            users.readAndAdd(key, time, Checkpoint.PAYMENT, 100, 0, userOut);
-            payees.readAndAdd(key, time, Checkpoint.PAYMENT, 100, 1, payeeOut);
+            users.readAndAdd(key, time, EventType.PAYMENT, 100, 0, userOut);
+            payees.readAndAdd(key, time, EventType.PAYMENT, 100, 1, payeeOut);
         }
     }
 
@@ -87,7 +88,7 @@ public class CounterTableBenchmark {
     public long userTable() {
         int i = nextIndex();
         time += 1_000; // 1 ms per event
-        return users.readAndAdd(keyHashes[i], time, Checkpoint.PAYMENT, 250_000, 0, userOut) + userOut[0];
+        return users.readAndAdd(keyHashes[i], time, EventType.PAYMENT, 250_000, 0, userOut) + userOut[0];
     }
 
     @Benchmark
@@ -95,7 +96,7 @@ public class CounterTableBenchmark {
         int i = nextIndex();
         time += 1_000;
         long payer = (i * 31L) & 63;
-        return payees.readAndAdd(keyHashes[i], time, Checkpoint.PAYMENT, 250_000, payer, payeeOut) + payeeOut[2];
+        return payees.readAndAdd(keyHashes[i], time, EventType.PAYMENT, 250_000, payer, payeeOut) + payeeOut[2];
     }
 
     private int nextIndex() {

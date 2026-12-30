@@ -52,6 +52,10 @@ final class SimRules {
                     "pair_sum(user, payee, 24h) + txn.amount > 100000",
                     RuleAction.REVIEW,
                     RuleMode.SHADOW),
+            live("KEEPS_FAILING", "failed_count(user, 1h) >= 3 && failed_count(device, 1m) >= 1", RuleAction.CHALLENGE),
+            live("CHARGED_BACK", "chargeback_count(payee, 24h) >= 4 && !payee.blocklisted", RuleAction.REVIEW),
+            live("NEVER_PAID", "success_sum(payee, 24h) == 0 && sum(payee, 24h) > 100000", RuleAction.REVIEW),
+            live("KNOWN_BAD_DEVICE", "device.blocklisted", RuleAction.BLOCK),
             rule("PAYEE_SPREE", Checkpoint.ADD_PAYEE, "count(user, 1h) >= 5", RuleAction.CHALLENGE, RuleMode.LIVE));
 
     private SimRules() {}

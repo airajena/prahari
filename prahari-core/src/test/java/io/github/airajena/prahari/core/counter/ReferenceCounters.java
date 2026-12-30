@@ -1,6 +1,6 @@
 package io.github.airajena.prahari.core.counter;
 
-import io.github.airajena.prahari.core.Checkpoint;
+import io.github.airajena.prahari.core.EventType;
 import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.HashMap;
@@ -19,7 +19,7 @@ import java.util.Set;
  */
 final class ReferenceCounters {
 
-    private record Event(long bucketTime, Checkpoint checkpoint, long amount, long value, Set<Window> acceptedIn) {}
+    private record Event(long bucketTime, EventType type, long amount, long value, Set<Window> acceptedIn) {}
 
     private final List<CounterSpec> specs;
     private final Map<Long, List<Event>> eventsByKey = new HashMap<>();
@@ -29,7 +29,7 @@ final class ReferenceCounters {
         this.specs = List.copyOf(specs);
     }
 
-    long[] readAndAdd(long key, long eventMicros, Checkpoint checkpoint, long amount, long value) {
+    long[] readAndAdd(long key, long eventMicros, EventType type, long amount, long value) {
         EnumMap<Window, Long> heads = headsByKey.computeIfAbsent(key, k -> new EnumMap<>(Window.class));
         Set<Window> acceptedIn = new HashSet<>();
         for (Window w : Window.values()) {
@@ -52,7 +52,7 @@ final class ReferenceCounters {
             for (Event e : events) {
                 long bucket = spec.window().bucketOf(e.bucketTime());
                 boolean inWindow = bucket > head - Window.BUCKETS && bucket <= head;
-                if (e.checkpoint() == spec.checkpoint() && e.acceptedIn().contains(spec.window()) && inWindow) {
+                if (e.type() == spec.event() && e.acceptedIn().contains(spec.window()) && inWindow) {
                     count++;
                     sum += e.amount();
                     distinct.add(e.value());
@@ -64,7 +64,7 @@ final class ReferenceCounters {
                 case DISTINCT -> distinct.size();
             };
         }
-        events.add(new Event(eventMicros, checkpoint, amount, value, acceptedIn));
+        events.add(new Event(eventMicros, type, amount, value, acceptedIn));
         return values;
     }
 }

@@ -1,13 +1,17 @@
 package io.github.airajena.prahari.core.replay;
 
+import io.github.airajena.prahari.core.EventType;
 import io.github.airajena.prahari.core.FaultHooks;
 import io.github.airajena.prahari.core.decision.Decision;
 import io.github.airajena.prahari.core.decision.DecisionEngine;
 import io.github.airajena.prahari.core.decision.DecisionRequest;
 import io.github.airajena.prahari.core.decision.EngineConfig;
 import io.github.airajena.prahari.core.decision.Fallback;
+import io.github.airajena.prahari.core.decision.PaymentOutcome;
 import io.github.airajena.prahari.core.journal.JournalReader;
 import io.github.airajena.prahari.core.journal.JournaledDecision;
+import io.github.airajena.prahari.core.journal.JournaledEvent;
+import io.github.airajena.prahari.core.journal.JournaledOutcome;
 import io.github.airajena.prahari.core.journal.TestJournal;
 import io.github.airajena.prahari.core.queue.QueueType;
 import io.github.airajena.prahari.core.replay.Simulation.Fault;
@@ -18,6 +22,7 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Random;
@@ -26,6 +31,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicIntegerArray;
 import java.util.concurrent.atomic.AtomicLong;
@@ -43,6 +49,8 @@ final class ThreadedRun {
 
     private static final int ROUNDS = 3;
     private static final int MAX_OFFER_DELAY_NANOS = 200_000;
+    private static final List<EventType> OUTCOMES =
+            Arrays.stream(EventType.values()).filter(EventType::isOutcome).toList();
 
     /** @param rules the rule sets that were published, for more checks on the journal */
     record Result(int shards, int threads, ReplayCheck.Report check, List<RuleSet> rules) {}
@@ -147,6 +155,8 @@ final class ThreadedRun {
         engine.start();
         snapshots.start();
         journal.start();
+        AtomicBoolean feedStops = new AtomicBoolean();
+        Thread feed = Thread.ofPlatform().start(() -> feed(engine, feedStops));
 
         boolean cutPower = faults.contains(Fault.POWER_LOSS) && !lastBoot;
         int from = nextRequest.get();
@@ -169,6 +179,8 @@ final class ThreadedRun {
             }
             nextRequest.set(end); // every thread took one number too many
             if (cutPower && round == ROUNDS) {
+                feedStops.set(true);
+                feed.join();
                 snapshots.close();
                 engine.shards().close();
                 try {
@@ -181,9 +193,39 @@ final class ThreadedRun {
             waitForJournal(engine);
             jumped.addAndGet(random.nextLong(3 * 3_600_000_000L));
         }
+        feedStops.set(true);
+        feed.join();
         snapshots.close();
         engine.close();
         journal.close();
+    }
+
+    /** Outcomes without end, from where the engine says. Many are late, some too late. */
+    private void feed(DecisionEngine engine, AtomicBoolean stops) {
+        Random mine = new Random(requests.length);
+        long[] next = new long[2];
+        for (int partition = 0; partition < next.length; partition++) {
+            next[partition] = engine.outcomes().positions().getOrDefault(partition, -1L) + 1;
+        }
+        while (!stops.get()) {
+            int partition = mine.nextInt(next.length);
+            DecisionRequest paid = requests[mine.nextInt(requests.length)];
+            long late = mine.nextInt(4) == 0 ? mine.nextLong(30 * 3_600_000_000L) : mine.nextInt(1_000_000);
+            PaymentOutcome outcome = new PaymentOutcome(
+                    OUTCOMES.get(mine.nextInt(OUTCOMES.size())),
+                    paid.requestId(),
+                    paid.userId(),
+                    paid.deviceId(),
+                    paid.payeeId(),
+                    paid.amountPaise(),
+                    now() - late,
+                    partition,
+                    next[partition]);
+            if (engine.outcomes().apply(outcome, stops::get)) {
+                next[partition]++;
+            }
+            LockSupport.parkNanos(100_000);
+        }
     }
 
     private void send(DecisionEngine engine, AtomicInteger nextRequest, int end, Random mine) {
@@ -225,6 +267,7 @@ final class ThreadedRun {
 
     private void checkAnswers() throws IOException {
         Set<String> journaled = new HashSet<>();
+        long[] nextInFeed = new long[2];
         new JournalReader(dir).read(new JournalReader.Visitor() {
             @Override
             public void decision(JournaledDecision d) {
@@ -237,7 +280,20 @@ final class ThreadedRun {
                     throw new AssertionError("TS-08-A: " + id + " got " + answer + ", the journal says " + d);
                 }
             }
+
+            @Override
+            public void other(JournaledEvent event) {
+                if (event instanceof JournaledOutcome o) {
+                    long expected = nextInFeed[o.outcome().partition()]++;
+                    if (o.outcome().offset() != expected) {
+                        throw new AssertionError("TS-17d: outcome " + expected + " should follow, not " + o);
+                    }
+                }
+            }
         });
+        if (nextInFeed[0] + nextInFeed[1] == 0) {
+            throw new AssertionError("TS-17d: the journal has no outcomes");
+        }
         for (int i = 0; i < requests.length; i++) {
             Decision d = answers[i];
             if (d == null) {

@@ -111,10 +111,6 @@ final class TypeChecker {
         if (field == null) {
             return error(ref.span(), "unknown field '" + ref.name() + "'" + suggest(ref.name(), FeatureField.names()));
         }
-        if (field.v2()) {
-            return error(
-                    ref.span(), "field '" + ref.name() + "' needs the blocklist, a V2 feature that is not enabled");
-        }
         if (field.paymentOnly() && checkpoint != Checkpoint.PAYMENT) {
             return error(
                     ref.span(),
@@ -132,16 +128,14 @@ final class TypeChecker {
                     "unknown function '" + call.name() + "'" + suggest(call.name(), CounterFunction.names()));
         }
         String name = fn.fnName + "()";
-        if (fn.v2) {
-            return error(call.nameSpan(), name + " needs the payment outcome feed, a V2 feature that is not enabled");
-        }
         List<Node.Arg> args = call.args();
         int min = fn.minArgs();
-        if (args.size() < min || args.size() > min + 1) {
+        int max = fn.maxArgs();
+        if (args.size() < min || args.size() > max) {
             return error(
                     call.nameSpan(),
-                    name + " takes " + min + " or " + (min + 1) + " arguments " + fn.signature() + ", but found "
-                            + args.size());
+                    name + " takes " + (min == max ? "" + min : min + " or " + max) + " arguments " + fn.signature()
+                            + ", but found " + args.size());
         }
 
         EntityType entity;
@@ -163,6 +157,10 @@ final class TypeChecker {
         Window window = window(args.get(next), name, next + 1);
         if (window == null) {
             return new Bad(call.span());
+        }
+
+        if (fn.outcome != null) {
+            return new Ok(read(new Fact.Counter(new CounterSpec(entity, fn.kind, window, fn.outcome))), call.span());
         }
 
         Checkpoint counted = checkpoint;

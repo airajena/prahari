@@ -73,13 +73,18 @@ public final class SnapshotOutput {
 
     /** @return {@code false} if no snapshot is wanted */
     public boolean begin(
-            long shardSeq, long newestEventMicros, long layoutVersion, CounterLayout layout, List<Integer> keys) {
+            long shardSeq,
+            long newestEventMicros,
+            long layoutVersion,
+            CounterLayout layout,
+            List<Integer> keys,
+            List<Long> feedOffsets) {
         if (shardSeq == unlessShardSeq) {
             state = State.UNCHANGED;
             return false;
         }
         header = new SnapshotHeader(
-                bootId, shardCount, shardId, shardSeq, newestEventMicros, layoutVersion, layout, keys);
+                bootId, shardCount, shardId, shardSeq, newestEventMicros, layoutVersion, layout, keys, feedOffsets);
         chunk = pool.take();
         state = State.COPYING;
         return true;

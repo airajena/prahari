@@ -62,7 +62,7 @@ public final class MapStore implements CounterStore {
 
         long readAndAdd(int s, CounterSpec spec, Checkpoint checkpoint, long micros, long amountPaise, long payer) {
             long bucket = spec.window().bucketOf(micros);
-            boolean adds = spec.checkpoint() == checkpoint;
+            boolean adds = spec.event() == checkpoint.eventType();
             if (spec.kind() == CounterKind.DISTINCT) {
                 Map<Long, Long> last = payers.computeIfAbsent(s, _ -> new HashMap<>());
                 if (bucket > heads[s]) {

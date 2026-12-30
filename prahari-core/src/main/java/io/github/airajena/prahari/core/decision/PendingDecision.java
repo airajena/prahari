@@ -2,14 +2,14 @@ package io.github.airajena.prahari.core.decision;
 
 import io.github.airajena.prahari.core.counter.CounterTable;
 import io.github.airajena.prahari.core.counter.EntityType;
+import io.github.airajena.prahari.core.profile.Blocklist;
 import io.github.airajena.prahari.core.profile.PayeeProfile;
 import io.github.airajena.prahari.core.profile.ProfileSet;
 import io.github.airajena.prahari.core.profile.UserProfile;
 import io.github.airajena.prahari.core.rule.Facts;
+import io.github.airajena.prahari.core.rule.FeatureField;
 import io.github.airajena.prahari.core.shard.ShardGroup;
 import io.github.airajena.prahari.core.shard.ShardRequest;
-import java.util.ArrayList;
-import java.util.List;
 
 /**
  * One request on its way to a decision, as separate steps: {@link #reserve}, {@link #scatter},
@@ -32,6 +32,7 @@ public final class PendingDecision {
     private final ActiveRules active;
     private final ActiveRules.Plan plan;
     private final ProfileSet profiles;
+    private final Blocklist blocklist;
     private final ShardGroup shards;
     /** {@code null} for nearly every payee. */
     private final SplitPayees.Parts payeeParts;
@@ -64,6 +65,7 @@ public final class PendingDecision {
             Sequencer sequencer,
             ActiveRules active,
             ProfileSet profiles,
+            Blocklist blocklist,
             ShardGroup shards,
             SplitPayees splitPayees,
             JournalQueue journal) {
@@ -75,6 +77,7 @@ public final class PendingDecision {
         this.active = active;
         this.plan = active.plan(request.checkpoint());
         this.profiles = profiles;
+        this.blocklist = blocklist;
         this.shards = shards;
         this.payeeParts = splitPayees.find(request.payeeId());
         this.journal = journal;
@@ -233,8 +236,12 @@ public final class PendingDecision {
         userProfileMissing = knownUser == null;
         payeeProfileMissing = knownPayee == null;
         active.setRequestFacts(request, out);
-        for (ActiveRules.FieldRead read : plan.profileFields()) {
-            ActiveRules.setProfileFact(read.field(), read.slot(), knownUser, knownPayee, out);
+        for (ActiveRules.FieldRead read : plan.storedFields()) {
+            if (read.field().source() == FeatureField.Source.BLOCKLIST) {
+                ActiveRules.setBlocklistFact(read.field(), read.slot(), request, receiveMicros, blocklist, out);
+            } else {
+                ActiveRules.setProfileFact(read.field(), read.slot(), knownUser, knownPayee, out);
+            }
         }
         return out;
     }
@@ -272,19 +279,6 @@ public final class PendingDecision {
         if (decision == null || !repliesArrived()) {
             throw new IllegalStateException("decide, then wait for every reply, before recording");
         }
-        List<ShardTouch> touches = new ArrayList<>(accepted);
-        for (int i = 0; i < accepted; i++) {
-            ShardRequest message = sent[i];
-            if (message.reply() == ShardRequest.Reply.ERROR) {
-                continue; // refused before any counter changed
-            }
-            List<ShardTouch.Key> keys = new ArrayList<>(message.keyCount());
-            for (int k = 0; k < message.keyCount(); k++) {
-                keys.add(new ShardTouch.Key(message.entity(k), message.keyHash(k)));
-            }
-            boolean known = message.reply() == ShardRequest.Reply.OK;
-            touches.add(new ShardTouch(sentTo[i], known ? message.shardSeq() : ShardTouch.UNKNOWN_SEQ, keys));
-        }
         journal.publish(new DecisionRecord(
                 request,
                 fingerprint,
@@ -296,14 +290,15 @@ public final class PendingDecision {
                 verdict.ruleErrors(),
                 userProfileMissing,
                 payeeProfileMissing,
-                touches,
+                ShardTouch.of(sent, accepted),
                 latencyNanos / 1_000,
                 gatherMicros,
                 System.nanoTime()));
         reserved = false;
         ShardRequest payee = replyOf[EntityType.PAYEE.ordinal()];
         if (payeeParts != null && payee != null && payee.reply() == ShardRequest.Reply.OK) {
-            payeeParts.counted(payee.shardId(), receiveMicros, request.checkpoint(), request.amountPaise());
+            payeeParts.counted(
+                    payee.shardId(), receiveMicros, request.checkpoint().eventType(), request.amountPaise());
         }
     }
 

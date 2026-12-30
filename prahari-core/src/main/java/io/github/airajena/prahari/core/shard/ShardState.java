@@ -40,6 +40,9 @@ final class ShardState {
     private boolean updating;
     private long shardSeq;
     private long newestEventMicros = Long.MIN_VALUE;
+    /** By partition of the outcome feed, the last outcome this shard heard of, or -1. */
+    private long[] feedOffsets = {};
+
     private int sinceSweep;
     private long evictions;
 
@@ -73,6 +76,7 @@ final class ShardState {
         state.layoutVersion = header.layoutVersion();
         state.shardSeq = header.shardSeq();
         state.newestEventMicros = header.newestEventMicros();
+        state.feedOffsets = header.feedOffsets().stream().mapToLong(o -> o).toArray();
         for (byte entity = body.getByte(); entity != NO_MORE_PAGES; entity = body.getByte()) {
             state.tables[EntityType.ofCode(entity).ordinal()].loadPage(body);
         }
@@ -94,6 +98,9 @@ final class ShardState {
         if (micros > newestEventMicros) {
             newestEventMicros = micros;
         }
+        if (request.feedPartition() != ShardRequest.NO_FEED) {
+            feedRead(request.feedPartition(), request.feedOffset());
+        }
         for (int k = 0; k < request.keyCount(); k++) {
             EntityType entity = request.entity(k);
             CounterTable table = tables[entity.ordinal()];
@@ -105,7 +112,7 @@ final class ShardState {
                 table.add(
                         request.keyHash(k),
                         micros,
-                        request.checkpoint(),
+                        request.type(),
                         request.count(),
                         request.amountPaise(),
                         request.payerHash());
@@ -116,7 +123,7 @@ final class ShardState {
             long mask = table.readAndAdd(
                     request.keyHash(k),
                     micros,
-                    request.checkpoint(),
+                    request.type(),
                     request.count(),
                     request.amountPaise(),
                     request.payerHash(),
@@ -129,6 +136,20 @@ final class ShardState {
         }
         updating = false;
         return seq;
+    }
+
+    private void feedRead(int partition, long offset) {
+        if (partition >= feedOffsets.length) {
+            int known = feedOffsets.length;
+            feedOffsets = Arrays.copyOf(feedOffsets, partition + 1);
+            Arrays.fill(feedOffsets, known, feedOffsets.length, -1);
+        }
+        feedOffsets[partition] = Math.max(feedOffsets[partition], offset);
+    }
+
+    /** By partition of the outcome feed, the last outcome that is in these counters, or -1. */
+    long[] feedOffsets() {
+        return feedOffsets;
     }
 
     /**
@@ -220,7 +241,8 @@ final class ShardState {
         List<Integer> keys = Arrays.stream(tables)
                 .map(table -> table == null ? 0 : table.keyCount())
                 .toList();
-        if (!out.begin(shardSeq, newestEventMicros, layoutVersion, layout, keys)) {
+        List<Long> feed = Arrays.stream(feedOffsets).boxed().toList();
+        if (!out.begin(shardSeq, newestEventMicros, layoutVersion, layout, keys, feed)) {
             return;
         }
         snapshot = out;
@@ -303,6 +325,11 @@ final class ShardState {
             to[i].newestEventMicros = newestEvent;
         }
         for (ShardState state : from) {
+            for (int partition = 0; partition < state.feedOffsets.length; partition++) {
+                for (ShardState next : to) {
+                    next.feedRead(partition, state.feedOffsets[partition]);
+                }
+            }
             state.switchTo(newest.layout, newest.layoutVersion);
             for (int t = 0; t < state.tables.length; t++) {
                 int table = t;

@@ -1,6 +1,7 @@
 package io.github.airajena.prahari.bench;
 
 import io.github.airajena.prahari.core.Checkpoint;
+import io.github.airajena.prahari.core.EventType;
 import io.github.airajena.prahari.core.counter.CounterKind;
 import io.github.airajena.prahari.core.counter.CounterSpec;
 import io.github.airajena.prahari.core.counter.CounterTable;
@@ -53,14 +54,14 @@ public class DistinctBenchmark {
         time = T0;
         for (long payer : hashes) {
             time += 3_300_000_000L / payers; // spread over 55 minutes
-            payees.add(PAYEE, time, Checkpoint.PAYMENT, 100, payer);
+            payees.add(PAYEE, time, EventType.PAYMENT, 100, payer);
         }
     }
 
     @Benchmark
     public long payment() {
         next = next + 1 == payers ? 0 : next + 1;
-        payees.readAndAdd(PAYEE, time, Checkpoint.PAYMENT, 100, hashes[next], out);
+        payees.readAndAdd(PAYEE, time, EventType.PAYMENT, 100, hashes[next], out);
         return out[0];
     }
 }

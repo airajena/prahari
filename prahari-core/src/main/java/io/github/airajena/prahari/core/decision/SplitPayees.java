@@ -1,6 +1,6 @@
 package io.github.airajena.prahari.core.decision;
 
-import io.github.airajena.prahari.core.Checkpoint;
+import io.github.airajena.prahari.core.EventType;
 import io.github.airajena.prahari.core.counter.KeyHashing;
 import io.github.airajena.prahari.core.counter.Window;
 import java.util.Collection;
@@ -16,11 +16,11 @@ import java.util.Map;
 final class SplitPayees {
 
     /** Payments that belong into the same buckets of every window. */
-    record Slice(long bucket, Checkpoint checkpoint) {
+    record Slice(long bucket, EventType type) {
 
-        static Slice of(long micros, Checkpoint checkpoint) {
+        static Slice of(long micros, EventType type) {
             // The buckets of the longer windows are whole numbers of these.
-            return new Slice(Window.ONE_MINUTE.bucketOf(micros), checkpoint);
+            return new Slice(Window.ONE_MINUTE.bucketOf(micros), type);
         }
     }
 
@@ -63,10 +63,10 @@ final class SplitPayees {
         }
 
         /** A shard has counted this payment, so the other parts must hear of it. */
-        void counted(int part, long receiveMicros, Checkpoint checkpoint, long amountPaise) {
+        void counted(int part, long receiveMicros, EventType type, long amountPaise) {
             Map<Slice, Sum> sums = notMerged[part];
             synchronized (sums) {
-                sums.merge(Slice.of(receiveMicros, checkpoint), new Sum(receiveMicros, 1, amountPaise), Sum::plus);
+                sums.merge(Slice.of(receiveMicros, type), new Sum(receiveMicros, 1, amountPaise), Sum::plus);
             }
         }
 

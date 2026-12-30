@@ -286,6 +286,10 @@ public final class CounterReplay implements JournalReader.Visitor {
         }
         // All keys of the event are in one shard, unless a damaged file hid how many shards there were.
         List<ShardTouch.Key> keys = event.touch().keys();
+        if (keys.isEmpty()) { // an outcome that no counter wants, but the shard remembers its place in the feed
+            record.repeatIn(request, event.touch());
+            shards.shard(event.touch().shardId() % shards.size()).replay(request, event.shardSeq());
+        }
         long done = 0;
         for (int k = 0; k < keys.size(); k++) {
             if ((done & 1L << k) != 0) {

@@ -8,6 +8,7 @@ import io.github.airajena.prahari.core.backtest.BacktestResult;
 import io.github.airajena.prahari.core.decision.Fallback;
 import io.github.airajena.prahari.core.journal.JournalReader;
 import io.github.airajena.prahari.core.journal.JournaledDecision;
+import io.github.airajena.prahari.core.profile.Blocklist;
 import io.github.airajena.prahari.core.replay.Simulation.Fault;
 import io.github.airajena.prahari.core.rule.CompiledRule;
 import io.github.airajena.prahari.core.rule.RuleDefinition;
@@ -64,6 +65,7 @@ class BacktestVersusLiveTest {
                         true,
                         RuleSetHistory.of(live),
                         SimRules::profiles,
+                        new Blocklist(),
                         null,
                         1L << 30),
                 (read, percent) -> {});

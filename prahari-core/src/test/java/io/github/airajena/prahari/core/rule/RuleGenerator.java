@@ -1,6 +1,7 @@
 package io.github.airajena.prahari.core.rule;
 
 import io.github.airajena.prahari.core.Checkpoint;
+import io.github.airajena.prahari.core.EventType;
 import io.github.airajena.prahari.core.counter.CounterKind;
 import io.github.airajena.prahari.core.counter.CounterSpec;
 import io.github.airajena.prahari.core.counter.EntityType;
@@ -23,9 +24,9 @@ public final class RuleGenerator {
         this.random = random;
     }
 
-    Set<FeatureField> fields(FeatureField.Source source) {
+    Set<FeatureField> fields(FeatureField.Source... sources) {
         Set<FeatureField> out = new TreeSet<>();
-        fields.stream().filter(f -> f.source() == source).forEach(out::add);
+        fields.stream().filter(f -> List.of(sources).contains(f.source())).forEach(out::add);
         return out;
     }
 
@@ -63,7 +64,9 @@ public final class RuleGenerator {
                         FeatureField.PAYEE_IS_NEW,
                         FeatureField.PROFILE_USER_EXISTS,
                         FeatureField.PROFILE_PAYEE_EXISTS,
-                        FeatureField.PROFILE_PAYEE_IS_MERCHANT));
+                        FeatureField.PROFILE_PAYEE_IS_MERCHANT,
+                        FeatureField.DEVICE_BLOCKLISTED,
+                        FeatureField.PAYEE_BLOCKLISTED));
             case 1 -> {
                 Window w = window();
                 Checkpoint c = checkpoint();
@@ -120,18 +123,30 @@ public final class RuleGenerator {
         }
         Window w = window();
         if (t == RuleType.MONEY) {
+            if (random.nextInt(4) == 0) {
+                EntityType e = entity();
+                counters.add(new CounterSpec(e, CounterKind.SUM, w, EventType.SUCCESS));
+                return "success_sum(" + name(e) + ", " + w.label() + ")";
+            }
             boolean pair = random.nextBoolean();
             EntityType e = pair ? EntityType.PAIR : entity();
             counters.add(new CounterSpec(e, CounterKind.SUM, w, Checkpoint.PAYMENT));
             return pair ? "pair_sum(user, payee, " + w.label() + ")" : "sum(" + name(e) + ", " + w.label() + ")";
         }
         Checkpoint c = checkpoint();
-        return switch (random.nextInt(3)) {
+        return switch (random.nextInt(4)) {
             case 0 -> {
+                EntityType e = entity();
+                boolean failed = random.nextBoolean();
+                counters.add(
+                        new CounterSpec(e, CounterKind.COUNT, w, failed ? EventType.FAILED : EventType.CHARGEBACK));
+                yield (failed ? "failed_count(" : "chargeback_count(") + name(e) + ", " + w.label() + ")";
+            }
+            case 1 -> {
                 counters.add(new CounterSpec(EntityType.PAIR, CounterKind.COUNT, w, c));
                 yield "pair_count(user, payee, " + w.label() + ", " + c + ")";
             }
-            case 1 -> {
+            case 2 -> {
                 counters.add(new CounterSpec(EntityType.PAYEE, CounterKind.DISTINCT, w, c));
                 yield "distinct_payers(payee, " + w.label() + ", " + c + ")";
             }

@@ -1,6 +1,6 @@
 package io.github.airajena.prahari.core.decision;
 
-import io.github.airajena.prahari.core.Checkpoint;
+import io.github.airajena.prahari.core.EventType;
 
 /**
  * One part of a split payee was told what the other parts have counted (03 §14.2).
@@ -17,7 +17,7 @@ public record PayeeMergeRecord(
         long receiveMicros,
         long ruleSetVersion,
         long eventMicros,
-        Checkpoint checkpoint,
+        EventType type,
         long count,
         long amountPaise,
         ShardTouch shardTouch,

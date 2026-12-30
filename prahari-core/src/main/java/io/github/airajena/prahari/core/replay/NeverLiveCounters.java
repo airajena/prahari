@@ -1,13 +1,18 @@
 package io.github.airajena.prahari.core.replay;
 
-import io.github.airajena.prahari.core.Checkpoint;
+import io.github.airajena.prahari.core.EventType;
 import io.github.airajena.prahari.core.counter.CounterSpec;
 import io.github.airajena.prahari.core.counter.CounterTable;
 import io.github.airajena.prahari.core.counter.EntityType;
 import io.github.airajena.prahari.core.counter.KeyHashing;
 import io.github.airajena.prahari.core.decision.DecisionRequest;
+import io.github.airajena.prahari.core.decision.OutcomeFeed;
+import io.github.airajena.prahari.core.decision.PaymentOutcome;
 import io.github.airajena.prahari.core.journal.JournalReader;
 import io.github.airajena.prahari.core.journal.JournaledDecision;
+import io.github.airajena.prahari.core.journal.JournaledEvent;
+import io.github.airajena.prahari.core.journal.JournaledMerge;
+import io.github.airajena.prahari.core.journal.JournaledOutcome;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
@@ -47,8 +52,8 @@ public final class NeverLiveCounters implements JournalReader.Visitor {
     private final CounterTable[] tables = new CounterTable[EntityType.values().length];
     private final long[][] values = new long[EntityType.values().length][];
     private final long[] saturated = new long[EntityType.values().length];
-    private final PriorityQueue<JournaledDecision> waiting =
-            new PriorityQueue<>(Comparator.comparingLong(JournaledDecision::sequence));
+    private final PriorityQueue<JournaledEvent> waiting =
+            new PriorityQueue<>(Comparator.comparingLong(JournaledEvent::sequence));
     private long newestMicros;
     private long lastSequence = -1;
     private long skipped;
@@ -68,8 +73,21 @@ public final class NeverLiveCounters implements JournalReader.Visitor {
 
     @Override
     public void decision(JournaledDecision decision) {
-        waiting.add(decision);
-        newestMicros = Math.max(newestMicros, decision.receiveMicros());
+        add(decision);
+    }
+
+    @Override
+    public void other(JournaledEvent event) {
+        switch (event) {
+            case JournaledOutcome outcome -> add(outcome);
+            case JournaledMerge _ -> {} // tells about payments that are counted here anyway
+            case JournaledDecision decision -> add(decision);
+        }
+    }
+
+    private void add(JournaledEvent event) {
+        waiting.add(event);
+        newestMicros = Math.max(newestMicros, event.receiveMicros());
         while (newestMicros - waiting.peek().receiveMicros() > ShardOrder.HORIZON_MICROS) {
             apply(waiting.poll());
         }
@@ -82,14 +100,41 @@ public final class NeverLiveCounters implements JournalReader.Visitor {
         }
     }
 
-    private void apply(JournaledDecision decision) {
-        if (decision.sequence() <= lastSequence) {
+    private void apply(JournaledEvent event) {
+        if (event.sequence() <= lastSequence) {
             skipped++;
             return;
         }
-        lastSequence = decision.sequence();
+        lastSequence = event.sequence();
+        switch (event) {
+            case JournaledDecision decision -> apply(decision);
+            case JournaledOutcome outcome -> apply(outcome);
+            case JournaledMerge merge -> throw new IllegalStateException("never waits: " + merge);
+        }
+    }
+
+    private void apply(JournaledOutcome journaled) {
+        PaymentOutcome outcome = journaled.outcome();
+        if (OutcomeFeed.isTooOld(outcome.eventMicros(), journaled.receiveMicros())) {
+            return;
+        }
+        for (EntityType entity : EntityType.values()) {
+            CounterTable table = tables[entity.ordinal()];
+            boolean known = entity != EntityType.DEVICE || !outcome.deviceId().isEmpty();
+            if (table != null && known && table.specs().stream().anyMatch(spec -> spec.event() == outcome.type())) {
+                table.add(
+                        outcome.keyHash(entity),
+                        outcome.eventMicros(),
+                        outcome.type(),
+                        outcome.amountPaise(),
+                        CounterTable.MANY_PAYERS);
+            }
+        }
+    }
+
+    private void apply(JournaledDecision decision) {
         DecisionRequest request = decision.request();
-        Checkpoint checkpoint = request.checkpoint();
+        EventType type = request.checkpoint().eventType();
         // Rules saw many payers, so a new counter must too.
         long payer = decision.payeeIsSplit() ? CounterTable.MANY_PAYERS : KeyHashing.user(request.userId());
         for (EntityType entity : EntityType.values()) {
@@ -98,7 +143,7 @@ public final class NeverLiveCounters implements JournalReader.Visitor {
                 saturated[entity.ordinal()] = table.readAndAdd(
                         request.keyHash(entity),
                         decision.receiveMicros(),
-                        checkpoint,
+                        type,
                         request.amountPaise(),
                         payer,
                         values[entity.ordinal()]);

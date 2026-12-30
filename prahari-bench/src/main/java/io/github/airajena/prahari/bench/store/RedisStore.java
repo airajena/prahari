@@ -96,7 +96,7 @@ public final class RedisStore implements CounterStore {
             for (int s = 0; s < specs.length; s++) {
                 int at = 3 + 3 * s;
                 arguments[at] = specs[s].kind().name();
-                arguments[at + 1] = specs[s].checkpoint() == request.checkpoint() ? "1" : "0";
+                arguments[at + 1] = specs[s].event() == request.checkpoint().eventType() ? "1" : "0";
                 arguments[at + 2] = Long.toString(specs[s].window().bucketOf(micros));
             }
             String key = entity.name() + ":" + Long.toHexString(request.keyHash(entity));

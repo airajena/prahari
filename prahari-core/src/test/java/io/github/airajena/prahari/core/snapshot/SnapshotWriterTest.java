@@ -106,7 +106,7 @@ class SnapshotWriterTest {
         try (SnapshotFile file = SnapshotFile.open(SnapshotFile.list(dir, 0).getFirst())) {
             assertThat(file.header()).isEqualTo(taken.getFirst());
             assertThat(file.header())
-                    .isEqualTo(new SnapshotHeader(42, 2, 0, 1_001, T0, 1, LAYOUT, List.of(1_000, 0, 0, 0)));
+                    .isEqualTo(new SnapshotHeader(42, 2, 0, 1_001, T0, 1, LAYOUT, List.of(1_000, 0, 0, 0), List.of()));
             Shard restored = new Shard(0, LAYOUT, QueueType.DEFAULT.create(2));
             file.loadInto(restored);
             ShardRequest request = new ShardRequest(1, LAYOUT)

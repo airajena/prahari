@@ -2,7 +2,7 @@ package io.github.airajena.prahari.core.counter;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import io.github.airajena.prahari.core.Checkpoint;
+import io.github.airajena.prahari.core.EventType;
 import java.lang.management.ManagementFactory;
 import org.junit.jupiter.api.Test;
 
@@ -39,8 +39,8 @@ class CounterTableAllocationTest {
             time += 500_000; // 0.5 s: buckets keep rolling over, so sets are released and reused
             long key = (i * 7919L) % KEYS;
             long payer = (i * 31L) % PAYERS;
-            Checkpoint checkpoint = (i & 7) == 0 ? Checkpoint.ADD_PAYEE : Checkpoint.PAYMENT;
-            table.readAndAdd(key, time, checkpoint, 100, payer, out);
+            EventType type = (i & 7) == 0 ? EventType.ADD_PAYEE : EventType.PAYMENT;
+            table.readAndAdd(key, time, type, 100, payer, out);
         }
         return time;
     }

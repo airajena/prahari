@@ -8,12 +8,14 @@ import static io.github.airajena.prahari.core.decision.Engines.step;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import io.github.airajena.prahari.core.EventType;
 import io.github.airajena.prahari.core.FaultHooks;
 import io.github.airajena.prahari.core.decision.Decision;
 import io.github.airajena.prahari.core.decision.DecisionEngine;
 import io.github.airajena.prahari.core.decision.EngineConfig;
 import io.github.airajena.prahari.core.decision.Engines;
 import io.github.airajena.prahari.core.decision.IdempotencyConflictException;
+import io.github.airajena.prahari.core.decision.PaymentOutcome;
 import io.github.airajena.prahari.core.journal.TestJournal;
 import io.github.airajena.prahari.core.profile.ProfileSet;
 import io.github.airajena.prahari.core.queue.QueueType;
@@ -28,6 +30,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -236,6 +239,35 @@ class RecoveryTest {
         assertThat(engine.admit(payment("late", "X", "P1", 100)).answer().join())
                 .isEqualTo(late);
         assertThirdPayments("c");
+    }
+
+    /** Otherwise an outcome from before the snapshots would count again after a restart. */
+    @ParameterizedTest
+    @ValueSource(ints = {1, 4, 8})
+    void theFeedGoesOnAfterTheLastOutcomeInTheSnapshotsOrTheJournal(int shardsAfter) throws IOException {
+        start(RULES, 4);
+        hearOutcome(0, 7);
+        hearOutcome(2, 40);
+        clock.advance(Duration.ofHours(3));
+        sendRound("a");
+        takeSnapshots();
+        hearOutcome(2, 41);
+        stop();
+
+        start(RULES, shardsAfter);
+        assertThat(recovery.report().snapshots()).isEqualTo(4);
+        assertThat(engine.outcomes().positions()).isEqualTo(Map.of(0, 7L, 2, 41L));
+        stop();
+    }
+
+    private void hearOutcome(int partition, long offset) {
+        PaymentOutcome outcome =
+                new PaymentOutcome(EventType.FAILED, "r", "X", "D", "P1", 100, clock.nowMicros(), partition, offset);
+        assertThat(engine.outcomes().begin(outcome)).isTrue();
+        while (!engine.outcomes().step()) {
+            Engines.runShards(engine);
+        }
+        journal.step();
     }
 
     @Test

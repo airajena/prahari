@@ -7,6 +7,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.List;
+import java.util.Map;
 import java.util.Random;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.LongSupplier;
@@ -43,6 +44,11 @@ public final class TestJournal {
     /** Records that a power cut now would not lose. */
     public long durable() {
         return durable.get();
+    }
+
+    /** See {@link JournalWriter#outcomesOnDisk()}. */
+    public Map<Integer, Long> outcomesOnDisk() {
+        return writer.outcomesOnDisk();
     }
 
     public void diskFull(boolean full) {

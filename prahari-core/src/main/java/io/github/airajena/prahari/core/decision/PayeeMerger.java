@@ -41,7 +41,7 @@ final class PayeeMerger implements AutoCloseable {
         /** In a fixed order, so that a simulated run can be repeated. */
         final Map<Slice, Sum> missing = new TreeMap<>((a, b) -> a.bucket() != b.bucket()
                 ? Long.compare(a.bucket(), b.bucket())
-                : a.checkpoint().compareTo(b.checkpoint()));
+                : a.type().compareTo(b.type()));
 
         Target(Parts payee, int part) {
             this.payee = payee;
@@ -130,7 +130,7 @@ final class PayeeMerger implements AutoCloseable {
             ActiveRules now = rules.get();
             long version = now.ruleSet().version();
             ShardRequest message = new ShardRequest(version, now.layout(), false)
-                    .events(sum.newestMicros(), next.getKey().checkpoint(), sum.count(), sum.amountPaise())
+                    .events(sum.newestMicros(), next.getKey().type(), sum.count(), sum.amountPaise())
                     .addKey(EntityType.PAYEE, to.payee.keyHash(to.part));
             long receiveMicros = sequencer.clock().nowMicros();
             if (!shards.shard(to.part).offer(message)) {
@@ -158,7 +158,7 @@ final class PayeeMerger implements AutoCloseable {
                 sent.receiveMicros(),
                 sent.ruleSetVersion(),
                 sent.sum().newestMicros(),
-                sent.slice().checkpoint(),
+                sent.slice().type(),
                 sent.sum().count(),
                 sent.sum().amountPaise(),
                 new ShardTouch(sent.target().part, shardSeq, List.of(key)),

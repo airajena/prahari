@@ -9,12 +9,16 @@ import static io.github.airajena.prahari.core.journal.Journals.read;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import io.github.airajena.prahari.core.EventType;
 import io.github.airajena.prahari.core.FaultHooks;
 import io.github.airajena.prahari.core.decision.Decision;
 import io.github.airajena.prahari.core.decision.DecisionAction;
 import io.github.airajena.prahari.core.decision.DecisionRecord;
 import io.github.airajena.prahari.core.decision.Fallback;
 import io.github.airajena.prahari.core.decision.JournalQueue;
+import io.github.airajena.prahari.core.decision.OutcomeRecord;
+import io.github.airajena.prahari.core.decision.PaymentOutcome;
+import io.github.airajena.prahari.core.decision.ShardTouch;
 import io.github.airajena.prahari.core.queue.QueueType;
 import io.github.airajena.prahari.core.rule.RuleAction;
 import io.github.airajena.prahari.core.rule.RuleSet;
@@ -24,6 +28,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Random;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.LongStream;
@@ -128,6 +133,39 @@ class JournalWriterTest {
         passMillis(2);
         runUntilIdle();
         assertThat(writer.lagNanos()).isZero();
+    }
+
+    /** Kafka is told that an outcome is done only then. */
+    @Test
+    void anOutcomeIsOnDiskOnlyAfterTheSync() {
+        handOverOutcome(0, 1, 40);
+        handOverOutcome(1, 1, 41);
+        handOverOutcome(2, 0, 7);
+        runUntilIdle();
+        assertThat(writer.outcomesOnDisk()).isEmpty();
+        disk.syncFails = true;
+        passMillis(5);
+        runUntilIdle();
+        assertThat(failures).isNotEmpty();
+        assertThat(writer.outcomesOnDisk()).isEmpty();
+
+        disk.syncFails = false;
+        passMillis(1_000);
+        runUntilIdle();
+        assertThat(writer.outcomesOnDisk()).isEqualTo(Map.of(0, 7L, 1, 41L));
+
+        handOverOutcome(3, 1, 42);
+        passMillis(5);
+        runUntilIdle();
+        assertThat(writer.outcomesOnDisk()).isEqualTo(Map.of(0, 7L, 1, 42L));
+    }
+
+    private void handOverOutcome(long sequence, int partition, long offset) {
+        PaymentOutcome outcome =
+                new PaymentOutcome(EventType.FAILED, "r", "U1", "D1", "P1", 100, HOUR, partition, offset);
+        assertThat(queue.reserve()).isTrue();
+        queue.publish(new OutcomeRecord(
+                sequence, HOUR + sequence, 1, outcome, List.of(new ShardTouch(0, sequence, List.of())), nanos));
     }
 
     @Test

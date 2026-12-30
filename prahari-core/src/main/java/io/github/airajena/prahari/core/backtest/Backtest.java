@@ -12,12 +12,15 @@ import io.github.airajena.prahari.core.decision.DecisionRequest;
 import io.github.airajena.prahari.core.decision.Fallback;
 import io.github.airajena.prahari.core.journal.JournalReader;
 import io.github.airajena.prahari.core.journal.JournaledDecision;
+import io.github.airajena.prahari.core.journal.JournaledEvent;
 import io.github.airajena.prahari.core.journal.JournaledFact;
+import io.github.airajena.prahari.core.profile.Blocklist;
 import io.github.airajena.prahari.core.profile.ProfileSet;
 import io.github.airajena.prahari.core.replay.NeverLiveCounters;
 import io.github.airajena.prahari.core.replay.RuleSetHistory;
 import io.github.airajena.prahari.core.rule.CompiledRule;
 import io.github.airajena.prahari.core.rule.Facts;
+import io.github.airajena.prahari.core.rule.FeatureField;
 import io.github.airajena.prahari.core.rule.FeatureTable;
 import io.github.airajena.prahari.core.rule.RuleDefinition;
 import io.github.airajena.prahari.core.rule.RuleMode;
@@ -48,7 +51,8 @@ import java.util.function.LongFunction;
  *
  * <ol>
  *   <li>the journal record, which holds every counter and profile value that a rule read at the time;
- *   <li>for a profile field no rule read, the profile version the decision was made with;
+ *   <li>for a profile field no rule read, the profile version the decision was made with, and for the
+ *       blocklist, the entries of that moment;
  *   <li>for a counter that was not recorded in the whole range, {@link NeverLiveCounters}. No live
  *       decision ever saw these values, and the result says so.
  * </ol>
@@ -75,6 +79,7 @@ public final class Backtest {
      * @param onlyRecordedFacts fail rather than rebuild a counter
      * @param published every rule set the journal may refer to
      * @param profiles finds a profile version, or gives {@code null} if it is gone. Called once per version
+     * @param blocklist with the entries that were removed since
      * @param labels the truth about the requests, or {@code null}
      * @param maxBytes most memory that counters and labels may take (FM-BT-2)
      */
@@ -86,6 +91,7 @@ public final class Backtest {
             boolean onlyRecordedFacts,
             RuleSetHistory published,
             LongFunction<ProfileSet> profiles,
+            Blocklist blocklist,
             Labels labels,
             long maxBytes) {}
 
@@ -242,7 +248,7 @@ public final class Backtest {
     private static Object feature(FeatureTable.Entry entry) {
         return switch (entry) {
             case FeatureTable.Entry.Counter counter -> counter.spec();
-            case FeatureTable.Entry.Profile profile -> profile.field();
+            case FeatureTable.Entry.Stored stored -> stored.field();
         };
     }
 
@@ -359,6 +365,11 @@ public final class Backtest {
         }
 
         @Override
+        public void other(JournaledEvent event) {
+            counters.other(event);
+        }
+
+        @Override
         public void decision(JournaledDecision decision) {
             if (++recordsRead % RECORDS_PER_STEP == 0) {
                 long bytes = counters.memoryBytes() + (labels == null ? 0 : labels.memoryBytes());
@@ -436,14 +447,22 @@ public final class Backtest {
                                     .add(spec);
                         }
                     }
-                    case FeatureTable.Entry.Profile profile -> {
+                    case FeatureTable.Entry.Stored stored -> {
                         if (fact != null) {
-                            facts.setLong(profile.slot(), fact.value());
+                            facts.setLong(stored.slot(), fact.value());
+                        } else if (stored.field().source() == FeatureField.Source.BLOCKLIST) {
+                            ActiveRules.setBlocklistFact(
+                                    stored.field(),
+                                    stored.slot(),
+                                    decision.request(),
+                                    decision.receiveMicros(),
+                                    request.blocklist(),
+                                    facts);
                         } else {
                             ProfileSet then = profiles(decision.profileVersion());
                             ActiveRules.setProfileFact(
-                                    profile.field(),
-                                    profile.slot(),
+                                    stored.field(),
+                                    stored.slot(),
                                     then.users().get(decision.request().userId()),
                                     then.payees().get(decision.request().payeeId()),
                                     facts);

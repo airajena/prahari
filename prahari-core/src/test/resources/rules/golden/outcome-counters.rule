@@ -1,0 +1,2 @@
+---
+failed_count(user, 1h) >= 5 && chargeback_count(payee, 24h) == 0 && success_sum(device, 1m) < 100.50

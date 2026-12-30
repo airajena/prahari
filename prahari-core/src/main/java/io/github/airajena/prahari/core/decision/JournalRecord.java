@@ -1,7 +1,7 @@
 package io.github.airajena.prahari.core.decision;
 
 /** Something that changed counters and must therefore be in the journal. */
-public sealed interface JournalRecord permits DecisionRecord, PayeeMergeRecord {
+public sealed interface JournalRecord permits DecisionRecord, OutcomeRecord, PayeeMergeRecord {
 
     long receiveMicros();
 

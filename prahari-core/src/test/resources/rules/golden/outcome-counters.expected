@@ -1,0 +1,3 @@
+syntax:  (((failed_count(user, 1h) >= 5) && (chargeback_count(payee, 24h) == 0)) && (success_sum(device, 1m) < 100.50))
+checked: (((count(user, 1h, FAILED) >= 5) && (count(payee, 24h, CHARGEBACK) == 0)) && (sum(device, 1m, SUCCESS) < 10050p))
+plan:    counters=[count(user, 1h, FAILED), sum(device, 1m, SUCCESS), count(payee, 24h, CHARGEBACK)] stored=[] request=[]

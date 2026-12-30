@@ -18,6 +18,11 @@ public enum Checkpoint {
         return code;
     }
 
+    /** What counters call a request at this checkpoint. */
+    public EventType eventType() {
+        return this == PAYMENT ? EventType.PAYMENT : EventType.ADD_PAYEE;
+    }
+
     /** @throws IllegalArgumentException if there is none with this code */
     public static Checkpoint ofCode(byte code) {
         for (Checkpoint checkpoint : values()) {

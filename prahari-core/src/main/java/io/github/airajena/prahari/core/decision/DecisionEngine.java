@@ -1,9 +1,11 @@
 package io.github.airajena.prahari.core.decision;
 
 import io.github.airajena.prahari.core.FaultHooks;
+import io.github.airajena.prahari.core.profile.Blocklist;
 import io.github.airajena.prahari.core.profile.ProfileSet;
 import io.github.airajena.prahari.core.rule.RuleSet;
 import io.github.airajena.prahari.core.shard.ShardGroup;
+import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
@@ -28,6 +30,8 @@ public final class DecisionEngine implements AutoCloseable {
     private final ShardGroup shards;
     private final SplitPayees splitPayees;
     private final PayeeMerger merger;
+    private final OutcomeFeed outcomes;
+    private final Blocklist blocklist = new Blocklist();
     private final JournalQueue journal;
     private final IdempotencyCache idempotency;
     private volatile boolean started;
@@ -46,6 +50,7 @@ public final class DecisionEngine implements AutoCloseable {
         this.journal = new JournalQueue(config.queueType(), config.journalCapacity(), hooks);
         this.splitPayees = new SplitPayees(config.splitPayees(), config.shardCount());
         this.merger = new PayeeMerger(splitPayees, shards, journal, sequencer, rules::get);
+        this.outcomes = new OutcomeFeed(shards, splitPayees, journal, sequencer, rules::get);
         this.idempotency = new IdempotencyCache(sequencer.clock());
         stats.rulesChanged(ruleSet);
     }
@@ -59,8 +64,9 @@ public final class DecisionEngine implements AutoCloseable {
      *
      * @param counters shards that replayed the journal; they must not be used again
      * @param answered requests answered in the last 10 minutes of that run, oldest first
+     * @param outcomesRead per partition of the outcome feed, the last one that is counted
      */
-    public void restore(ShardGroup counters, Iterable<AnsweredRequest> answered) {
+    public void restore(ShardGroup counters, Iterable<AnsweredRequest> answered, Map<Integer, Long> outcomesRead) {
         long current = rules.get().ruleSet().version();
         if (counters.newestLayoutVersion() > current) {
             throw new IllegalArgumentException("the journal already used rule set " + counters.newestLayoutVersion()
@@ -68,6 +74,7 @@ public final class DecisionEngine implements AutoCloseable {
         }
         shards.takeOver(counters);
         answered.forEach(idempotency::restore);
+        outcomes.restore(outcomesRead);
     }
 
     /** Starts the shard threads. A single-threaded test skips this and steps the shards itself. */
@@ -167,7 +174,16 @@ public final class DecisionEngine implements AutoCloseable {
 
     private PendingDecision begin(DecisionRequest request, long fingerprint, long startNanos) {
         return new PendingDecision(
-                request, fingerprint, startNanos, sequencer, rules.get(), profiles.get(), shards, splitPayees, journal);
+                request,
+                fingerprint,
+                startNanos,
+                sequencer,
+                rules.get(),
+                profiles.get(),
+                blocklist,
+                shards,
+                splitPayees,
+                journal);
     }
 
     /**
@@ -222,6 +238,16 @@ public final class DecisionEngine implements AutoCloseable {
      */
     public boolean mergeSplitPayees() {
         return merger.step();
+    }
+
+    /** For the one thread that reads the outcome feed. Stop it before {@link #close}. */
+    public OutcomeFeed outcomes() {
+        return outcomes;
+    }
+
+    /** Who is on it is up to the caller. At first it is empty. */
+    public Blocklist blocklist() {
+        return blocklist;
     }
 
     /** What requests that start now use. */

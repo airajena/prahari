@@ -1,8 +1,10 @@
 package io.github.airajena.prahari.core.decision;
 
 import io.github.airajena.prahari.core.Checkpoint;
+import io.github.airajena.prahari.core.EventType;
 import io.github.airajena.prahari.core.counter.CounterSpec;
 import io.github.airajena.prahari.core.counter.EntityType;
+import io.github.airajena.prahari.core.profile.Blocklist;
 import io.github.airajena.prahari.core.profile.PayeeProfile;
 import io.github.airajena.prahari.core.profile.UserProfile;
 import io.github.airajena.prahari.core.rule.CheckpointPlan;
@@ -15,6 +17,7 @@ import io.github.airajena.prahari.core.rule.RuleMode;
 import io.github.airajena.prahari.core.rule.RuleSet;
 import io.github.airajena.prahari.core.shard.CounterLayout;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.EnumMap;
 import java.util.List;
@@ -45,24 +48,33 @@ public final class ActiveRules {
      *
      * @param entities the keys to read or add to
      * @param counters in the order of {@code FeatureTable.readAt}, where they come first
+     * @param storedFields values from a profile or the blocklist
      * @param rules strictest action first, then by ID (04 §12.2)
      */
     public record Plan(
             List<EntityType> entities,
             List<CounterRead> counters,
             List<FieldRead> requestFields,
-            List<FieldRead> profileFields,
+            List<FieldRead> storedFields,
             List<CompiledRule> rules) {}
 
     private final RuleSet ruleSet;
     private final CounterLayout layout;
     private final Map<Checkpoint, Plan> plans = new EnumMap<>(Checkpoint.class);
+    private final Map<EventType, List<EntityType>> countedBy = new EnumMap<>(EventType.class);
 
     public ActiveRules(RuleSet ruleSet) {
         this.ruleSet = ruleSet;
         this.layout = ruleSet.counterLayout();
         for (Checkpoint checkpoint : Checkpoint.values()) {
             plans.put(checkpoint, planFor(checkpoint));
+        }
+        for (EventType type : EventType.values()) {
+            countedBy.put(
+                    type,
+                    Arrays.stream(EntityType.values())
+                            .filter(entity -> layout.specsFor(entity).stream().anyMatch(spec -> spec.event() == type))
+                            .toList());
         }
     }
 
@@ -94,7 +106,7 @@ public final class ActiveRules {
                 List.copyOf(entities),
                 List.copyOf(counters),
                 fieldReads(needs.requestFields()),
-                fieldReads(needs.profileFields()),
+                fieldReads(needs.storedFields()),
                 rules);
     }
 
@@ -174,6 +186,23 @@ public final class ActiveRules {
             case PROFILE_PAYEE_IS_MERCHANT -> out.setBool(slot, payee.merchant());
             default -> throw new IllegalStateException(field + " is not a profile field");
         }
+    }
+
+    /** Fills in whether the device or payee of a request was on the blocklist at a moment. */
+    public static void setBlocklistFact(
+            FeatureField field, int slot, DecisionRequest request, long micros, Blocklist blocklist, Facts out) {
+        out.setBool(
+                slot,
+                switch (field) {
+                    case DEVICE_BLOCKLISTED -> blocklist.contains(EntityType.DEVICE, request.deviceId(), micros);
+                    case PAYEE_BLOCKLISTED -> blocklist.contains(EntityType.PAYEE, request.payeeId(), micros);
+                    default -> throw new IllegalStateException(field + " is not about the blocklist");
+                });
+    }
+
+    /** Whose counters change with an event of this type. */
+    List<EntityType> countedBy(EventType type) {
+        return countedBy.get(type);
     }
 
     public RuleSet ruleSet() {

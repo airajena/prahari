@@ -118,7 +118,7 @@ public record JournaledDecision(
                                     false);
                         case FeatureTable.Entry.Counter c ->
                             new JournaledFact(c.id(), JournaledFact.Type.LONG, value, false, false);
-                        case FeatureTable.Entry.Profile p ->
+                        case FeatureTable.Entry.Stored p ->
                             new JournaledFact(
                                     p.id(),
                                     p.field().type() == RuleType.BOOLEAN
@@ -143,12 +143,9 @@ public record JournaledDecision(
                     PROFILE_PAYEE_ACCOUNT_AGE_DAYS,
                     PROFILE_PAYEE_DISTINCT_PAYERS_30D,
                     PROFILE_PAYEE_IS_MERCHANT -> record.payeeProfileMissing();
-            case TXN_AMOUNT,
-                    TXN_MERCHANT_CATEGORY,
-                    DEVICE_IS_NEW,
-                    PAYEE_IS_NEW,
-                    DEVICE_BLOCKLISTED,
-                    PAYEE_BLOCKLISTED -> throw new IllegalArgumentException(field + " is not a profile field");
+            case DEVICE_BLOCKLISTED, PAYEE_BLOCKLISTED -> false; // not on the list is an answer, too
+            case TXN_AMOUNT, TXN_MERCHANT_CATEGORY, DEVICE_IS_NEW, PAYEE_IS_NEW ->
+                throw new IllegalArgumentException(field + " is a request field");
         };
     }
 }

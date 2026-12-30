@@ -1,6 +1,6 @@
 package io.github.airajena.prahari.core.journal;
 
-import io.github.airajena.prahari.core.Checkpoint;
+import io.github.airajena.prahari.core.EventType;
 import io.github.airajena.prahari.core.decision.PayeeMergeRecord;
 import io.github.airajena.prahari.core.decision.ShardTouch;
 import io.github.airajena.prahari.core.shard.ShardRequest;
@@ -12,7 +12,7 @@ public record JournaledMerge(
         long receiveMicros,
         long ruleSetVersion,
         long eventMicros,
-        Checkpoint checkpoint,
+        EventType type,
         long count,
         long amountPaise,
         List<ShardTouch> shardTouches)
@@ -28,7 +28,7 @@ public record JournaledMerge(
                 r.receiveMicros(),
                 r.ruleSetVersion(),
                 r.eventMicros(),
-                r.checkpoint(),
+                r.type(),
                 r.count(),
                 r.amountPaise(),
                 List.of(r.shardTouch()));
@@ -36,6 +36,6 @@ public record JournaledMerge(
 
     @Override
     public void repeatIn(ShardRequest message, ShardTouch touch) {
-        message.events(eventMicros, checkpoint, count, amountPaise);
+        message.events(eventMicros, type, count, amountPaise);
     }
 }
