@@ -1,0 +1,11 @@
+wrote 5,011,200 decisions over 24 h, 1,824 MB, in 80.8 s
+recovered 5,011,200 decisions in 21.0 s (238,727 per second), 34,801 answers remembered, 0 gaps
+3,026,559 counter keys, 712 MB of heap in use after a collection
+recovered 5,011,200 decisions in 21.8 s (229,498 per second), 34,801 answers remembered, 0 gaps
+3,026,559 counter keys, 712 MB of heap in use after a collection
+recovered 5,011,200 decisions in 21.5 s (232,869 per second), 34,801 answers remembered, 0 gaps
+3,026,559 counter keys, 708 MB of heap in use after a collection
+recovered 5,011,200 decisions in 22.2 s (225,657 per second), 34,801 answers remembered, 0 gaps
+3,026,559 counter keys, 714 MB of heap in use after a collection
+recovered 5,011,200 decisions in 21.3 s (235,535 per second), 34,801 answers remembered, 0 gaps
+3,026,559 counter keys, 710 MB of heap in use after a collection

@@ -1,0 +1,19 @@
+experiment,level,config,rate,run,requests,p50Micros,p99Micros,p999Micros,maxMicros,insideP50Micros,insideP99Micros,insideP999Micros,insideMaxMicros,lagP999Micros,valid,fallbacks,unanswered,errors,perSecond,notes
+pairs,counters,by key,5000,1,60000,25.5,84.0,189.2,3373.1,,,,,27.3,true,0,0,0,5000,cores=1.31;gcLongestMicros=17;gcPauses=10;machineCores=1.56;shardBytes=48434440;shardsPerRequest=2.98
+pairs,counters,pairs with their user,5000,1,60000,25.5,78.5,159.6,3584.0,,,,,16.5,true,0,0,0,5000,cores=1.26;gcLongestMicros=14;gcPauses=3;machineCores=1.71;shardBytes=48565136;shardsPerRequest=2.44
+pairs,counters,by key,20000,1,240000,23.7,64.9,316.7,3969.0,,,,,143.6,true,0,0,0,20000,cores=1.94;gcLongestMicros=18;gcPauses=14;machineCores=2.10;shardBytes=103622656;shardsPerRequest=2.97
+pairs,counters,pairs with their user,20000,1,240000,22.8,63.4,215.8,4870.1,,,,,90.9,true,0,0,0,20000,cores=2.69;gcLongestMicros=11;gcPauses=6;machineCores=2.86;shardBytes=103709872;shardsPerRequest=2.43
+pairs,counters,by key, 32 threads,0,1,7226300,,,,,,,,,,true,0,0,0,600227,cores=11.36;gcLongestMicros=120;gcPauses=492;machineCores=12.00;shardBytes=0;shardsPerRequest=2.98
+pairs,counters,pairs with their user, 32 threads,0,1,8123722,,,,,,,,,,true,0,0,0,675465,cores=11.31;gcLongestMicros=51;gcPauses=363;machineCores=11.99;shardBytes=0;shardsPerRequest=2.43
+pairs,counters,by key,5000,2,60000,25.4,82.0,182.3,3340.3,,,,,27.7,true,0,0,0,5000,cores=1.47;gcLongestMicros=17;gcPauses=8;machineCores=1.62;shardBytes=48349792;shardsPerRequest=2.98
+pairs,counters,pairs with their user,5000,2,60000,25.7,76.6,188.0,2828.3,,,,,18.5,true,0,0,0,5000,cores=1.40;gcLongestMicros=13;gcPauses=5;machineCores=1.52;shardBytes=48597784;shardsPerRequest=2.44
+pairs,counters,by key,20000,2,240000,24.4,65.5,329.7,5783.6,,,,,212.5,true,0,0,0,20000,cores=1.70;gcLongestMicros=16;gcPauses=14;machineCores=2.19;shardBytes=103747672;shardsPerRequest=2.97
+pairs,counters,pairs with their user,20000,2,240000,22.3,63.7,252.3,4386.8,,,,,108.6,true,0,0,0,20000,cores=1.51;gcLongestMicros=24;gcPauses=14;machineCores=1.78;shardBytes=103971560;shardsPerRequest=2.43
+pairs,counters,by key, 32 threads,0,2,7050136,,,,,,,,,,true,0,0,0,586495,cores=11.42;gcLongestMicros=139;gcPauses=476;machineCores=12.00;shardBytes=0;shardsPerRequest=2.98
+pairs,counters,pairs with their user, 32 threads,0,2,7900170,,,,,,,,,,true,0,0,0,656275,cores=11.30;gcLongestMicros=46;gcPauses=395;machineCores=12.00;shardBytes=0;shardsPerRequest=2.43
+pairs,counters,by key,5000,3,60000,25.8,80.3,180.4,3127.3,,,,,16.7,true,0,0,0,5000,cores=1.27;gcLongestMicros=16;gcPauses=5;machineCores=1.46;shardBytes=48660216;shardsPerRequest=2.97
+pairs,counters,pairs with their user,5000,3,60000,25.5,80.1,183.4,3981.3,,,,,23.8,true,0,0,0,5000,cores=1.28;gcLongestMicros=16;gcPauses=5;machineCores=1.56;shardBytes=48501272;shardsPerRequest=2.43
+pairs,counters,by key,20000,3,240000,24.2,66.4,257.4,4079.6,,,,,109.8,true,0,0,0,20000,cores=2.69;gcLongestMicros=19;gcPauses=14;machineCores=3.17;shardBytes=103495120;shardsPerRequest=2.97
+pairs,counters,pairs with their user,20000,3,240000,23.1,65.2,271.4,5091.3,,,,,145.4,true,0,0,0,20000,cores=2.60;gcLongestMicros=18;gcPauses=11;machineCores=3.06;shardBytes=103713168;shardsPerRequest=2.43
+pairs,counters,by key, 32 threads,0,3,6850718,,,,,,,,,,true,0,0,0,570703,cores=11.34;gcLongestMicros=154;gcPauses=484;machineCores=12.00;shardBytes=0;shardsPerRequest=2.98
+pairs,counters,pairs with their user, 32 threads,0,3,7448623,,,,,,,,,,true,0,0,0,618748,cores=11.38;gcLongestMicros=130;gcPauses=447;machineCores=12.00;shardBytes=0;shardsPerRequest=2.43

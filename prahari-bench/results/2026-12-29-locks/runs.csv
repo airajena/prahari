@@ -1,0 +1,55 @@
+experiment,level,config,rate,run,requests,p50Micros,p99Micros,p999Micros,maxMicros,insideP50Micros,insideP99Micros,insideP999Micros,insideMaxMicros,lagP999Micros,valid,fallbacks,unanswered,errors,perSecond,notes
+locks,counters,shards,1000,1,12000,44.4,124.2,274.4,5169.2,,,,,21.1,true,0,0,0,1000,cores=1.10;gcLongestMicros=19;gcPauses=5;machineCores=3.65;shardBytes=12507464;shardsPerRequest=2.97
+locks,counters,locks,1000,1,12000,25.8,84.2,171.3,1655.8,,,,,12.9,true,0,0,0,1000,cores=1.11;gcLongestMicros=13;gcPauses=5;machineCores=3.50;shardBytes=0
+locks,counters,map,1000,1,12000,20.3,84.2,245.9,3856.4,,,,,20.5,true,0,0,0,1000,cores=1.01;gcLongestMicros=0;gcPauses=0;machineCores=4.19;shardBytes=0
+locks,counters,shards,5000,1,60000,26.8,82.9,208.0,3110.9,,,,,29.4,true,0,0,0,5000,cores=1.45;gcLongestMicros=26;gcPauses=8;machineCores=3.55;shardBytes=47985880;shardsPerRequest=2.98
+locks,counters,locks,5000,1,60000,18.9,74.4,254.0,3065.9,,,,,78.0,true,0,0,0,5000,cores=1.12;gcLongestMicros=34;gcPauses=8;machineCores=3.96;shardBytes=0
+locks,counters,map,5000,1,60000,14.7,61.1,215.2,6750.2,,,,,20.8,true,0,0,0,5000,cores=1.07;gcLongestMicros=0;gcPauses=0;machineCores=4.36;shardBytes=0
+locks,counters,shards,20000,1,240000,28.0,84.6,694.3,4816.9,,,,,305.9,true,0,0,0,20000,cores=2.03;gcLongestMicros=19;gcPauses=12;machineCores=6.75;shardBytes=104151816;shardsPerRequest=2.97
+locks,counters,locks,20000,1,240000,15.4,43.9,210.6,3919.9,,,,,94.3,true,0,0,0,20000,cores=1.52;gcLongestMicros=15;gcPauses=14;machineCores=3.69;shardBytes=0
+locks,counters,map,20000,1,240000,12.5,43.7,402.9,4130.8,,,,,203.0,true,0,0,0,20000,cores=1.70;gcLongestMicros=20;gcPauses=16;machineCores=4.79;shardBytes=0
+locks,counters,shards, 8 threads,0,1,3687835,,,,,,,,,,true,0,0,0,306376,cores=8.03;gcLongestMicros=48;gcPauses=102;machineCores=11.93;shardBytes=0;shardsPerRequest=2.98
+locks,counters,locks, 8 threads,0,1,4751597,,,,,,,,,,true,0,0,0,395958,cores=5.63;gcLongestMicros=72;gcPauses=162;machineCores=10.82;shardBytes=0
+locks,counters,map, 8 threads,0,1,16298334,,,,,,,,,,true,0,0,0,1355612,cores=6.94;gcLongestMicros=100;gcPauses=105;machineCores=11.98;shardBytes=0
+locks,counters,shards, 32 threads,0,1,7009722,,,,,,,,,,true,0,0,0,581487,cores=11.30;gcLongestMicros=54;gcPauses=256;machineCores=12.00;shardBytes=0;shardsPerRequest=2.98
+locks,counters,locks, 32 threads,0,1,6130543,,,,,,,,,,true,0,0,0,510775,cores=8.59;gcLongestMicros=46;gcPauses=257;machineCores=12.00;shardBytes=0
+locks,counters,map, 32 threads,0,1,17404946,,,,,,,,,,true,0,0,0,1450309,cores=9.57;gcLongestMicros=50;gcPauses=126;machineCores=12.00;shardBytes=0
+locks,counters,shards, 128 threads,0,1,6340562,,,,,,,,,,true,0,0,0,524562,cores=11.15;gcLongestMicros=40;gcPauses=339;machineCores=12.00;shardBytes=0;shardsPerRequest=2.98
+locks,counters,locks, 128 threads,0,1,7252413,,,,,,,,,,true,0,0,0,604278,cores=10.52;gcLongestMicros=35;gcPauses=285;machineCores=12.00;shardBytes=0
+locks,counters,map, 128 threads,0,1,19812969,,,,,,,,,,true,0,0,0,1648340,cores=11.36;gcLongestMicros=45;gcPauses=225;machineCores=12.00;shardBytes=0
+locks,counters,shards,1000,2,12000,76.2,146.9,275.2,2672.6,,,,,16.3,true,0,0,0,1000,cores=1.05;gcLongestMicros=16;gcPauses=5;machineCores=2.15;shardBytes=13094736;shardsPerRequest=2.97
+locks,counters,locks,1000,2,12000,45.0,127.6,306.9,4096.0,,,,,31.5,true,0,0,0,1000,cores=1.03;gcLongestMicros=17;gcPauses=5;machineCores=3.70;shardBytes=0
+locks,counters,map,1000,2,12000,40.6,122.8,251.6,3231.7,,,,,17.5,true,0,0,0,1000,cores=1.04;gcLongestMicros=0;gcPauses=0;machineCores=2.72;shardBytes=0
+locks,counters,shards,5000,2,60000,26.0,97.2,243.1,3242.0,,,,,22.0,true,0,0,0,5000,cores=1.43;gcLongestMicros=17;gcPauses=5;machineCores=3.52;shardBytes=48046872;shardsPerRequest=2.98
+locks,counters,locks,5000,2,60000,24.9,88.1,259.3,5529.6,,,,,73.2,true,0,0,0,5000,cores=1.13;gcLongestMicros=29;gcPauses=8;machineCores=7.24;shardBytes=0
+locks,counters,map,5000,2,60000,9.9,79.6,232.3,5824.5,,,,,29.7,true,0,0,0,5000,cores=1.17;gcLongestMicros=42;gcPauses=3;machineCores=2.12;shardBytes=0
+locks,counters,shards,20000,2,240000,22.6,49.4,231.2,4247.6,,,,,100.4,true,0,0,0,20000,cores=2.31;gcLongestMicros=24;gcPauses=14;machineCores=3.25;shardBytes=103196384;shardsPerRequest=2.97
+locks,counters,locks,20000,2,240000,14.4,68.0,405.0,4812.8,,,,,160.9,true,0,0,0,20000,cores=1.09;gcLongestMicros=33;gcPauses=14;machineCores=1.66;shardBytes=0
+locks,counters,map,20000,2,240000,10.9,69.4,308.5,4739.1,,,,,207.4,true,0,0,0,20000,cores=1.27;gcLongestMicros=29;gcPauses=15;machineCores=1.66;shardBytes=0
+locks,counters,shards, 8 threads,0,2,6646589,,,,,,,,,,true,0,0,0,553851,cores=10.13;gcLongestMicros=26;gcPauses=195;machineCores=10.87;shardBytes=0;shardsPerRequest=2.98
+locks,counters,locks, 8 threads,0,2,7456907,,,,,,,,,,true,0,0,0,621330,cores=6.10;gcLongestMicros=57;gcPauses=300;machineCores=6.70;shardBytes=0
+locks,counters,map, 8 threads,0,2,25540836,,,,,,,,,,true,0,0,0,2128091,cores=8.54;gcLongestMicros=47;gcPauses=183;machineCores=9.66;shardBytes=0
+locks,counters,shards, 32 threads,0,2,6725237,,,,,,,,,,true,0,0,0,558163,cores=11.07;gcLongestMicros=108;gcPauses=398;machineCores=12.00;shardBytes=0;shardsPerRequest=2.98
+locks,counters,locks, 32 threads,0,2,7612536,,,,,,,,,,true,0,0,0,634342,cores=10.35;gcLongestMicros=43;gcPauses=285;machineCores=11.99;shardBytes=0
+locks,counters,map, 32 threads,0,2,25015005,,,,,,,,,,true,0,0,0,2083504,cores=11.43;gcLongestMicros=49;gcPauses=197;machineCores=11.99;shardBytes=0
+locks,counters,shards, 128 threads,0,2,6251943,,,,,,,,,,true,0,0,0,520304,cores=11.18;gcLongestMicros=66;gcPauses=413;machineCores=11.99;shardBytes=0;shardsPerRequest=2.98
+locks,counters,locks, 128 threads,0,2,7523040,,,,,,,,,,true,0,0,0,626884,cores=10.78;gcLongestMicros=36;gcPauses=332;machineCores=11.99;shardBytes=0
+locks,counters,map, 128 threads,0,2,20463665,,,,,,,,,,true,0,0,0,1703158,cores=11.61;gcLongestMicros=45;gcPauses=259;machineCores=11.99;shardBytes=0
+locks,counters,shards,1000,3,12000,78.2,154.8,183.4,1422.3,,,,,6.1,true,0,0,0,1000,cores=1.17;gcLongestMicros=14;gcPauses=5;machineCores=1.44;shardBytes=12916264;shardsPerRequest=2.98
+locks,counters,locks,1000,3,12000,43.2,120.8,184.2,1187.8,,,,,8.6,true,0,0,0,1000,cores=1.03;gcLongestMicros=16;gcPauses=5;machineCores=1.25;shardBytes=0
+locks,counters,map,1000,3,12000,52.2,120.5,205.2,2297.9,,,,,13.4,true,0,0,0,1000,cores=1.00;gcLongestMicros=0;gcPauses=0;machineCores=1.57;shardBytes=0
+locks,counters,shards,5000,3,60000,22.5,55.7,155.0,2742.3,,,,,12.6,true,0,0,0,5000,cores=1.26;gcLongestMicros=33;gcPauses=5;machineCores=1.43;shardBytes=48814936;shardsPerRequest=2.97
+locks,counters,locks,5000,3,60000,12.2,82.2,158.5,2687.0,,,,,25.7,true,0,0,0,5000,cores=1.05;gcLongestMicros=17;gcPauses=10;machineCores=1.27;shardBytes=0
+locks,counters,map,5000,3,60000,9.4,82.6,214.5,6090.8,,,,,16.4,true,0,0,0,5000,cores=1.05;gcLongestMicros=0;gcPauses=0;machineCores=1.24;shardBytes=0
+locks,counters,shards,20000,3,240000,20.1,44.0,327.4,4202.5,,,,,231.4,true,0,0,0,20000,cores=1.62;gcLongestMicros=15;gcPauses=11;machineCores=1.93;shardBytes=102754888;shardsPerRequest=2.97
+locks,counters,locks,20000,3,240000,12.2,64.7,332.8,4833.3,,,,,169.5,true,0,0,0,20000,cores=1.17;gcLongestMicros=22;gcPauses=14;machineCores=1.57;shardBytes=0
+locks,counters,map,20000,3,240000,9.6,63.9,231.9,3954.7,,,,,142.3,true,0,0,0,20000,cores=1.70;gcLongestMicros=50;gcPauses=16;machineCores=1.86;shardBytes=0
+locks,counters,shards, 8 threads,0,3,5187233,,,,,,,,,,true,0,0,0,432263,cores=9.98;gcLongestMicros=23;gcPauses=147;machineCores=10.98;shardBytes=0;shardsPerRequest=2.98
+locks,counters,locks, 8 threads,0,3,7562610,,,,,,,,,,true,0,0,0,630176,cores=6.16;gcLongestMicros=20;gcPauses=270;machineCores=6.58;shardBytes=0
+locks,counters,map, 8 threads,0,3,27171109,,,,,,,,,,true,0,0,0,2264226,cores=8.51;gcLongestMicros=20;gcPauses=179;machineCores=8.81;shardBytes=0
+locks,counters,shards, 32 threads,0,3,6738938,,,,,,,,,,true,0,0,0,559114,cores=11.20;gcLongestMicros=44;gcPauses=324;machineCores=12.00;shardBytes=0;shardsPerRequest=2.98
+locks,counters,locks, 32 threads,0,3,7146406,,,,,,,,,,true,0,0,0,595498,cores=9.71;gcLongestMicros=54;gcPauses=293;machineCores=12.00;shardBytes=0
+locks,counters,map, 32 threads,0,3,17263623,,,,,,,,,,true,0,0,0,1435538,cores=9.00;gcLongestMicros=94;gcPauses=201;machineCores=12.00;shardBytes=0
+locks,counters,shards, 128 threads,0,3,5501851,,,,,,,,,,true,0,0,0,458450,cores=10.31;gcLongestMicros=82;gcPauses=311;machineCores=12.00;shardBytes=0;shardsPerRequest=2.98
+locks,counters,locks, 128 threads,0,3,6236872,,,,,,,,,,true,0,0,0,519675,cores=9.36;gcLongestMicros=93;gcPauses=243;machineCores=11.99;shardBytes=0
+locks,counters,map, 128 threads,0,3,17261273,,,,,,,,,,true,0,0,0,1438284,cores=10.24;gcLongestMicros=49;gcPauses=180;machineCores=11.99;shardBytes=0
