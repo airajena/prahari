@@ -24,10 +24,14 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 
 /** A real Kafka tells a real server what became of payments (08 TS-17c, TS-17d). */
 @Timeout(300)
+@ExtendWith(OutputCaptureExtension.class)
 class OutcomeFeedTest {
 
     @TempDir
@@ -259,7 +263,7 @@ class OutcomeFeedTest {
 
     /** FM-KFK-1. Pausing the container looks like a machine that stopped answering. */
     @Test
-    void decisionsGoOnWithoutKafka() throws Exception {
+    void decisionsGoOnWithoutKafka(CapturedOutput output) throws Exception {
         server.rule("FAILED_BEFORE", "failed_count(user, 24h) >= 1", "CHALLENGE", "LIVE");
         server.publish();
         tell("FAILED", "U1", "P1", 100, Duration.ZERO);
@@ -274,6 +278,7 @@ class OutcomeFeedTest {
                 Thread.sleep(20);
             }
             kafka.send("U2", json("FAILED", "U2", "P1", 100, Duration.ZERO)); // the producer waits, too
+            await("the log to say so", () -> output.getOut().contains("outcome_feed_waits"));
         } finally {
             docker.unpauseContainerCmd(id).exec();
         }

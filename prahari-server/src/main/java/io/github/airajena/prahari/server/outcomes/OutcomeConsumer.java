@@ -19,6 +19,7 @@ import java.util.concurrent.TimeUnit;
 import org.apache.kafka.clients.consumer.Consumer;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.clients.consumer.ConsumerRecords;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
 import org.apache.kafka.clients.consumer.OffsetAndMetadata;
 import org.apache.kafka.clients.producer.KafkaProducer;
@@ -59,6 +60,10 @@ public class OutcomeConsumer {
     private static final Duration POLL = Duration.ofMillis(100);
     private static final Duration PAUSE_AFTER_ERROR = Duration.ofSeconds(1);
     private static final long COMMIT_NANOS = TimeUnit.SECONDS.toNanos(1);
+    /** After this long without a message, Kafka is asked whether it is still there. */
+    private static final long QUIET_NANOS = TimeUnit.SECONDS.toNanos(5);
+
+    private static final Duration ANSWER = Duration.ofSeconds(5);
 
     private final String servers;
     private final EngineHost host;
@@ -118,8 +123,17 @@ public class OutcomeConsumer {
         }
         goOn(consumer, partitions);
         long lastCommit = System.nanoTime();
+        long lastHeard = lastCommit;
         while (!isStopping()) {
-            for (ConsumerRecord<byte[], byte[]> message : consumer.poll(POLL)) {
+            ConsumerRecords<byte[], byte[]> messages = consumer.poll(POLL);
+            if (!messages.isEmpty()) {
+                lastHeard = System.nanoTime();
+            } else if (System.nanoTime() - lastHeard > QUIET_NANOS) {
+                // poll() never says that Kafka is gone. It returns nothing, as if nobody had paid.
+                consumer.endOffsets(assigned, ANSWER);
+                lastHeard = System.nanoTime();
+            }
+            for (ConsumerRecord<byte[], byte[]> message : messages) {
                 if (!handle(message, deadLetters)) {
                     return;
                 }
