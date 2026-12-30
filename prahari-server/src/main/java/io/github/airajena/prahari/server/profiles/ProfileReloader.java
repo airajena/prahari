@@ -10,6 +10,7 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.Optional;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.LongSupplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -117,7 +118,7 @@ public class ProfileReloader {
             return null;
         }
         try {
-            requireMemory(load.get(), freeMemory());
+            requireMemory(load.get(), ProfileReloader::freeMemory, System::gc);
         } catch (ApiException e) {
             LOG.warn("profiles_not_loaded_for_backtest: {}", e.getMessage());
             return null;
@@ -133,7 +134,7 @@ public class ProfileReloader {
     /** Reads, checks and marks a version as the active one. The caller swaps it in. */
     private ProfileSet load(ProfileStore.Load load) {
         try {
-            requireMemory(load, freeMemory());
+            requireMemory(load, ProfileReloader::freeMemory, System::gc);
             ProfileSet loaded = store.read(load);
             if (loaded.users().size() != load.users() || loaded.payees().size() != load.payees()) {
                 throw refused(
@@ -156,9 +157,20 @@ public class ProfileReloader {
         }
     }
 
-    /** Refuses early rather than run out of memory with two profile versions in it (FM-PRF-3). */
-    static void requireMemory(ProfileStore.Load load, long freeBytes) {
+    /**
+     * Refuses early rather than run out of memory with two profile versions in it (FM-PRF-3).
+     *
+     * @param free counts garbage as used, because Java doesn't know better before it has collected it
+     * @param collectGarbage called only if there seems to be too little. The server's ZGC does it while payments
+     *     go on, and only this thread waits
+     */
+    static void requireMemory(ProfileStore.Load load, LongSupplier free, Runnable collectGarbage) {
         long needed = 2 * BYTES_PER_PROFILE * ((long) load.users() + load.payees());
+        if (free.getAsLong() >= needed) {
+            return;
+        }
+        collectGarbage.run();
+        long freeBytes = free.getAsLong();
         if (freeBytes < needed) {
             throw refused(
                     load,
