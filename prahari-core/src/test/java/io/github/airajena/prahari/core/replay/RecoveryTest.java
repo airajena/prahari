@@ -324,6 +324,24 @@ class RecoveryTest {
         }
     }
 
+    /** The very first hour of a journal, whose beginning is less than the 10 minutes of answers ago. */
+    @Test
+    void snapshotsAreUsedRightAfterTheJournalBegan() throws IOException {
+        long hour = 3_600_000_000L;
+        clock.advance(Duration.ofNanos((hour - clock.nowMicros() % hour) * 1_000));
+        start(RULES, 4);
+        sendRound("a");
+        clock.advance(Duration.ofMinutes(5));
+        sendRound("b");
+        takeSnapshots();
+        stop();
+        start(RULES, 4);
+        assertThat(recovery.report().snapshotProblems()).isEmpty();
+        assertThat(recovery.report().snapshots()).isEqualTo(4);
+        assertThat(recovery.report().answersRemembered()).isEqualTo(60);
+        assertThirdPayments("c");
+    }
+
     @Test
     void snapshotsFromBeforeTheLastDayAreNotUsed() throws IOException {
         start(RULES, 4);

@@ -193,8 +193,16 @@ class JournalReaderTest {
                             LongStream.range(first, all).boxed().toList());
             assertThat(contents.damage).isEmpty();
         }
-        assertThat(new JournalReader(dir).readFrom(HOUR - 25 * SegmentName.HOUR_MICROS, new Journals.Contents()))
-                .as("a day has less")
+
+        long earlier = HOUR - 23 * SegmentName.HOUR_MICROS;
+        Journals.Contents everything = new Journals.Contents();
+        assertThat(new JournalReader(dir).readFrom(earlier, everything))
+                .as("the journal starts later than that")
+                .isTrue();
+        assertThat(everything.sequences()).hasSize(all + 1);
+        segment(dir, new SegmentName(HOUR - 30 * SegmentName.HOUR_MICROS, 0), 1, decisions(1, 2));
+        assertThat(new JournalReader(dir).readFrom(earlier, new Journals.Contents()))
+                .as("the last day starts later than that, and there is an older hour")
                 .isFalse();
     }
 }

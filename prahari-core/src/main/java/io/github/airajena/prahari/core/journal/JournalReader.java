@@ -120,19 +120,19 @@ public final class JournalReader {
      * nor most of what came before in the same hour. Records are only nearly sorted by receive time, so give a
      * moment somewhat before the first one that matters.
      *
-     * @return {@code false}, without reading anything, if {@link #readLastDay} would read less
+     * @return {@code false}, without reading anything, if that includes hours that {@link #readLastDay} leaves out
      * @throws JournalFormatException if a newer build wrote a file
      */
     public boolean readFrom(long fromMicros, Visitor visitor) throws IOException {
         List<SegmentName> names = SegmentName.list(dir);
         int first = firstOfLastDay(names);
-        if (names.isEmpty() || fromMicros < names.get(first).hourStartMicros()) {
+        if (names.isEmpty() || first > 0 && fromMicros < names.get(first).hourStartMicros()) {
             return false;
         }
         while (first < names.size() && names.get(first).hourStartMicros() < SegmentName.hourOf(fromMicros)) {
             first++;
         }
-        visitor.olderFilesSkipped();
+        visitor.olderFilesSkipped(); // or the first ones of this file, which is the same to the visitor
         read(names, first, names.size(), fromMicros, Long.MAX_VALUE, visitor);
         return true;
     }
