@@ -13,8 +13,10 @@ import io.github.airajena.prahari.core.rule.RuleSet;
 import io.github.airajena.prahari.sim.loadgen.Answer;
 import io.github.airajena.prahari.sim.loadgen.FastForwardSender;
 import io.github.airajena.prahari.sim.loadgen.OpenLoopSender;
+import io.github.airajena.prahari.sim.loadgen.OutcomeSender;
 import io.github.airajena.prahari.sim.loadgen.PrahariClient;
 import io.github.airajena.prahari.sim.loadgen.Sender;
+import io.github.airajena.prahari.sim.traffic.Aftermath;
 import io.github.airajena.prahari.sim.traffic.Label;
 import io.github.airajena.prahari.sim.traffic.PlannedRequest;
 import io.github.airajena.prahari.sim.traffic.Population;
@@ -46,9 +48,19 @@ import org.HdrHistogram.HistogramLogWriter;
  * @param start time on the engine's clock when a fast-forward run begins; ignored in real time
  * @param out folder for this run's own files, or {@code null} for {@code runs/<run ID>}
  * @param labelsDir folder for the label file and the run file
+ * @param outcomes Kafka that hears what became of the payments, or {@code null}. Only with a {@code target}
+ * @param reportDelay how long it takes at most until somebody notices a fraud, and then until Kafka hears of it
  */
 record SimulatorRun(
-        Mode mode, String target, TrafficConfig config, int users, Instant start, Path out, Path labelsDir) {
+        Mode mode,
+        String target,
+        TrafficConfig config,
+        int users,
+        Instant start,
+        Path out,
+        Path labelsDir,
+        String outcomes,
+        Duration reportDelay) {
 
     enum Mode {
         REALTIME,
@@ -106,7 +118,7 @@ record SimulatorRun(
                 } else {
                     try (Sender sender =
                             new FastForwardSender(EngineConfig.defaults(), rules, profiles, start, journal)) {
-                        send(traffic, sender, labels, outcomes);
+                        send(traffic, sender, labels, outcomes, NOBODY);
                     }
                 }
             }
@@ -141,15 +153,28 @@ record SimulatorRun(
         return new Result(runId, dir, labelFile, runFile, outcomes);
     }
 
+    /** Hears of every answer. */
+    @FunctionalInterface
+    private interface Observer {
+        void answered(PlannedRequest planned, Answer answer);
+    }
+
+    private static final Observer NOBODY = (planned, answer) -> {};
+
     /** The only place where a request and its label are together: one goes left, the other right. */
-    private static void send(Traffic traffic, Sender sender, OutputFiles.Labels labels, Outcomes outcomes)
+    private static void send(
+            Traffic traffic, Sender sender, OutputFiles.Labels labels, Outcomes outcomes, Observer observer)
             throws IOException {
         while (traffic.hasNext()) {
             PlannedRequest planned = traffic.next();
             Label label = planned.label();
             labels.write(planned.request().requestId(), label);
-            var _ = sender.send(planned.offsetMicros(), planned.request())
-                    .whenComplete((answer, error) -> outcomes.add(label.scenario(), answer));
+            var _ = sender.send(planned.offsetMicros(), planned.request()).whenComplete((answer, error) -> {
+                outcomes.add(label.scenario(), answer);
+                if (answer != null) {
+                    observer.answered(planned, answer);
+                }
+            });
         }
     }
 
@@ -160,10 +185,25 @@ record SimulatorRun(
             PrahariClient.warmUp();
             OpenLoopSender sender = new OpenLoopSender(prahari);
             Thread progress = Thread.ofVirtual().start(() -> showProgress(outcomes, console));
-            try (sender) {
-                send(traffic, sender, labels, outcomes);
+            OutcomeSender feed = this.outcomes == null ? null : new OutcomeSender(this.outcomes);
+            Observer observer = feed == null
+                    ? NOBODY
+                    : (planned, answer) -> feed.plan(
+                            planned.request(),
+                            Aftermath.of(
+                                    config.seed(),
+                                    planned.request(),
+                                    planned.label().scenario(),
+                                    answer.action(),
+                                    reportDelay));
+            try (feed;
+                    sender) {
+                send(traffic, sender, labels, outcomes, observer);
             } finally {
                 progress.interrupt();
+            }
+            if (feed != null) {
+                console.println(feed.summary());
             }
             reportLatency(sender, dir, console);
             console.printf("inside Prahari             %s%n", percentiles(prahari.serverLatency()));
@@ -214,7 +254,7 @@ record SimulatorRun(
                 sender) {
             engine.start();
             journal.start();
-            send(traffic, sender, labels, outcomes);
+            send(traffic, sender, labels, outcomes, NOBODY);
         }
         reportLatency(sender, dir, console);
     }

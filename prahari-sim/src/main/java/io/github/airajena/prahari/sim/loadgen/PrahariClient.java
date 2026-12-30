@@ -244,7 +244,7 @@ public final class PrahariClient implements Function<DecisionRequest, Answer>, A
             case ACTION_ALLOW -> DecisionAction.ALLOW;
             case ACTION_CHALLENGE -> DecisionAction.CHALLENGE;
             case ACTION_BLOCK -> DecisionAction.BLOCK;
-            // An action from a newer Prahari counts as the safe one in the middle (05 §5.1).
+            // An action from a newer Prahari counts as the safe one in the middle (05 §6.1).
             case ACTION_REVIEW, ACTION_UNSPECIFIED, UNRECOGNIZED -> DecisionAction.REVIEW;
         };
         return new Answer(

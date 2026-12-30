@@ -54,6 +54,15 @@ class SimulatorCliTest {
         assertThat(parse("run --seed 42 --target localhost:9090").target()).isEqualTo("localhost:9090");
     }
 
+    @Test
+    void outcomesForARunningPrahari() {
+        SimulatorRun run = parse("run --seed 42 --target localhost:9090 --outcomes localhost:9092");
+        assertThat(run.outcomes()).isEqualTo("localhost:9092");
+        assertThat(run.reportDelay()).isEqualTo(Duration.ofSeconds(30));
+        assertThat(parse("run --seed 42 --report-delay 3h").reportDelay()).isEqualTo(Duration.ofHours(3));
+        assertThat(parse("run --seed 42").outcomes()).isNull();
+    }
+
     @ParameterizedTest
     @ValueSource(
             strings = {
@@ -72,6 +81,9 @@ class SimulatorCliTest {
                 "run --seed 1 --start 2027-03-31T10:00:00Z",
                 "run --seed 1 --target localhost",
                 "run --seed 1 --target localhost:9090 --mode fast-forward",
+                "run --seed 1 --outcomes localhost:9092",
+                "run --seed 1 --target localhost:9090 --outcomes localhost",
+                "run --seed 1 --report-delay soon",
                 "run --seed 1 --tartget x"
             })
     void refusesMistakes(String line) {

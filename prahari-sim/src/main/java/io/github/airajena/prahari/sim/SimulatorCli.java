@@ -27,6 +27,9 @@ public final class SimulatorCli {
               --mode realtime|fast-forward   default realtime
               --target <host:port>           a running Prahari, for example localhost:9090. Without it, the
                                              engine runs in this process. realtime only
+              --outcomes <host:port>         Kafka that hears what became of the payments; needs --target
+              --report-delay <30s, 3h>       longest time until a fraud is noticed, and again until it is told,
+                                             default 30s
               --rate <per second>|natural    default 1000
               --duration <30s, 10m, 24h, 7d> default 10m
               --users <count>                default 200000
@@ -151,7 +154,7 @@ public final class SimulatorCli {
                 throw new IllegalArgumentException("--rate must be at least 1, or natural");
             }
         }
-        Duration duration = duration(take(options, "duration", "10m"));
+        Duration duration = duration("duration", take(options, "duration", "10m"));
         TrafficConfig config = new TrafficConfig(
                 seed,
                 perSecond,
@@ -171,6 +174,11 @@ public final class SimulatorCli {
                         || !TARGET.matcher(target).matches())) {
             throw new IllegalArgumentException("--target must look like localhost:9090 and needs --mode realtime");
         }
+        String outcomes = options.remove("outcomes");
+        if (outcomes != null && (target == null || !TARGET.matcher(outcomes).matches())) {
+            throw new IllegalArgumentException("--outcomes must look like localhost:9092 and needs --target");
+        }
+        Duration reportDelay = duration("report-delay", take(options, "report-delay", "30s"));
         String out = options.remove("out");
         Path labels = Path.of(take(options, "labels-dir", "data/sim"));
         refuseLeftovers(options);
@@ -181,7 +189,9 @@ public final class SimulatorCli {
                 users,
                 start == null ? SimulatorRun.defaultStart(Instant.now(), duration) : time(start),
                 out == null ? null : Path.of(out),
-                labels);
+                labels,
+                outcomes,
+                reportDelay);
     }
 
     /** Scenarios that are not mentioned keep their default share. */
@@ -206,10 +216,10 @@ public final class SimulatorCli {
         return mix;
     }
 
-    private static Duration duration(String text) {
+    private static Duration duration(String name, String text) {
         Matcher matcher = DURATION.matcher(text);
         if (!matcher.matches()) {
-            throw new IllegalArgumentException("--duration must look like 30s, 10m, 24h or 7d");
+            throw new IllegalArgumentException("--" + name + " must look like 30s, 10m, 24h or 7d");
         }
         String unit = matcher.group(2).toUpperCase(Locale.ROOT);
         return Duration.parse(unit.equals("D") ? "P" + matcher.group(1) + "D" : "PT" + matcher.group(1) + unit);

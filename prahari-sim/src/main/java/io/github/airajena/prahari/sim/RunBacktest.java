@@ -6,6 +6,7 @@ import io.github.airajena.prahari.core.backtest.BacktestResult;
 import io.github.airajena.prahari.core.backtest.DetectionReport;
 import io.github.airajena.prahari.core.backtest.Labels;
 import io.github.airajena.prahari.core.journal.JournalReader;
+import io.github.airajena.prahari.core.profile.Blocklist;
 import io.github.airajena.prahari.core.profile.ProfileSet;
 import io.github.airajena.prahari.core.replay.RuleSetHistory;
 import io.github.airajena.prahari.core.rule.CompileResult;
@@ -56,6 +57,7 @@ final class RunBacktest {
                             false,
                             RuleSetHistory.of(StandardRules.compile(SimulatorRun.RULE_SET_VERSION)),
                             version -> version == profiles.version() ? profiles : null,
+                            new Blocklist(), // the simulator has no confirmed frauds of its own
                             Labels.read(labels, MAX_BYTES),
                             MAX_BYTES),
                     (records, percent) -> {});

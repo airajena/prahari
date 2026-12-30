@@ -11,7 +11,9 @@ dependencies {
     implementation(libs.grpc.services)
     implementation(libs.grpc.netty)
     implementation(libs.hdrhistogram)
+    implementation(libs.kafka.clients)
     implementation(libs.postgresql)
+    runtimeOnly(libs.slf4j.nop) // the Kafka client wants to log, and complains if nobody listens
 
     testImplementation(libs.grpc.inprocess)
 }
