@@ -136,9 +136,9 @@ curl -H "X-Api-Key: $PRAHARI_API_KEY" -H "Content-Type: application/json" http:/
 curl -H "X-Api-Key: $PRAHARI_API_KEY" http://localhost:8080/api/v1/backtests/<job id>/report
 ```
 
-Watch it in Grafana at http://localhost:3000 (user `admin`, password from `.env`): decisions, latency, fallbacks and rules in one dashboard, shards and journal in the other. A vertical line marks every new rule set. All metrics and the log format: [docs/11-observability.md](docs/11-observability.md).
+Watch it in Grafana at http://localhost:3000 (user `admin`, password from `.env`): decisions, latency, fallbacks and rules in one dashboard, shards and journal in the other. A vertical line marks every new rule set. Prometheus evaluates 17 alerts at http://localhost:9091/alerts. Each has a runbook entry, and was tried out by causing the problem on purpose. All of it: [docs/11-observability.md](docs/11-observability.md).
 
-![The overview dashboard with 1,000 simulated requests per second on a laptop. The dashed vertical line is a new rule set.](docs/images/grafana-overview.png)
+![The overview dashboard during the game day, with 1,000 simulated requests per second on a laptop. Dashed vertical lines are new rule sets. The second one has a bad rule that blocks 28% of the payments, an alert fires, and the third one is the rollback.](docs/images/grafana-overview.png)
 
 Kill the server during the run and start it again: it rebuilds its counters from the journal, and the answers come back.
 
@@ -170,7 +170,7 @@ Both APIs: [docs/05-api-spec.md](docs/05-api-spec.md).
 | `prahari-bench/` | JMH micro-benchmarks and the load harness |
 | `proto/` | gRPC contract |
 | `prahari-proto/` | Java code generated from the contract |
-| `deploy/` | Docker Compose, Prometheus config and Grafana dashboards |
+| `deploy/` | Docker Compose, Prometheus config and alerts, Grafana dashboards |
 | `docs/` | Design documents and ADRs |
 
 ## Documents
@@ -189,7 +189,7 @@ Both APIs: [docs/05-api-spec.md](docs/05-api-spec.md).
 | [08 Test plan](docs/08-test-plan.md) | How correctness is proven |
 | [09 Benchmark plan](docs/09-benchmark-plan.md) | How speed is measured honestly |
 | [10 Simulator](docs/10-simulator-spec.md) | Labelled fake traffic: honest users and fraudsters |
-| [11 Observability](docs/11-observability.md) | Metrics, dashboards, runbook |
+| [11 Observability](docs/11-observability.md) | Metrics, dashboards, alerts, runbook and the game day |
 | [12 Security](docs/12-security-and-privacy.md) | Threat model |
 | [13 Implementation plan](docs/13-implementation-plan.md) | Milestones for V1 and V2 |
 | [14 Multi-node design](docs/14-multi-node-design.md) | How it would scale out (designed, not built) |

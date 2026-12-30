@@ -81,7 +81,7 @@ On top of each milestone's own list:
 | M16 | Kafka outcome feed, blocklists, late events | V2 | L | ☑ |
 | M17 | Backfill | V2 | M | ☑ |
 | M18 | LLM rule assistant and eval set | later | M | later |
-| M19 | Polished dashboards and alerts | V2 | S | ☐ |
+| M19 | Polished dashboards and alerts | V2 | S | ☑ |
 | M20 | Final write-up | V2 | M | ☐ |
 | — | **V2 complete** (tag `v2.0`) | | | ☐ |
 
@@ -789,13 +789,13 @@ Each V2 milestone adds one advanced feature on top of a finished, measured V1.
 **Goal:** production-style dashboards and alerts, with each alert rehearsed against its runbook entry.
 
 **Tasks:**
-- [ ] Polish both dashboards; add V2 panels (snapshots, hot keys, outcome consumer, assistant).
-- [ ] `deploy/prometheus/alerts.yml` with the alerts in [11 Observability §6](11-observability.md).
-- [ ] A "game day": cause each problem on purpose (stall a shard, fill the disk, publish a bad rule, flood requests) and check that the alert fires and the runbook steps fix it.
+- [x] Polish both dashboards; add V2 panels (rollouts, snapshots, backfills, hot keys, outcome feed).
+- [x] `deploy/prometheus/alerts.yml` with the alerts in [11 Observability §6](11-observability.md), and tests for them that CI runs.
+- [x] A "game day": cause each problem on purpose (stall a shard, fill the disk, publish a bad rule, flood requests) and check that the alert fires and the runbook steps fix it.
 
 **Done when:**
-- [ ] Every alert in the table has fired at least once in a rehearsal.
-- [ ] Every runbook entry was followed at least once and corrected where it was wrong.
+- [x] Every alert in the table has fired at least once in a rehearsal ([11 §9](11-observability.md#9-game-day)).
+- [x] Every runbook entry was followed at least once and corrected where it was wrong. (Those with an alert. Memory growth and slow back-tests were not rehearsed.)
 
 **Demo:** publish a bad rule, watch `BlockReviewRateSpike` fire, roll back via the API, watch it clear.
 
