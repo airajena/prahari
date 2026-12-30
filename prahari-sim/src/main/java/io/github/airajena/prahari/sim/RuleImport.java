@@ -42,7 +42,8 @@ public final class RuleImport {
             throws IOException, InterruptedException {
         client.post(
                 "/api/v1/rules/" + rule.id() + "/mode",
-                "{\"mode\": \"" + mode + "\", \"reason\": \"Standard rule of the simulator\"}");
+                "{\"mode\": \"" + mode + "\", \"reason\": \"Standard rule of the simulator\","
+                        + " \"skipBackfill\": true}"); // on a new installation there is nothing to fill from
     }
 
     /** The standard rules contain no character that JSON would need escaped. */

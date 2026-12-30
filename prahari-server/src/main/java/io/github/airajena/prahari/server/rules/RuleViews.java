@@ -2,8 +2,6 @@ package io.github.airajena.prahari.server.rules;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
 import io.github.airajena.prahari.core.Checkpoint;
-import io.github.airajena.prahari.core.EventType;
-import io.github.airajena.prahari.core.counter.CounterSpec;
 import io.github.airajena.prahari.core.rule.CheckpointPlan;
 import io.github.airajena.prahari.core.rule.Diagnostic;
 import io.github.airajena.prahari.core.rule.FeatureField;
@@ -14,7 +12,6 @@ import io.github.airajena.prahari.core.rule.RuleSet;
 import java.time.Instant;
 import java.util.EnumMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 
 /** The JSON of the rule and rule-set endpoints (05 §3.5, §3.6). */
@@ -25,28 +22,12 @@ final class RuleViews {
 
     private RuleViews() {}
 
-    /** @param checkpoint {@code null} for a counter of outcomes, which belongs to none */
-    record CounterView(String function, String entity, String window, Checkpoint checkpoint) {
-
-        static CounterView of(CounterSpec spec) {
-            return new CounterView(
-                    spec.function(), lower(spec.entity()), spec.window().label(), checkpoint(spec.event()));
-        }
-
-        private static Checkpoint checkpoint(EventType event) {
-            return event.isOutcome() ? null : Checkpoint.valueOf(event.name());
-        }
-
-        private static String lower(Enum<?> value) {
-            return value.name().toLowerCase(Locale.ROOT);
-        }
-    }
-
     /** @param profileFields everything that Prahari looks up: profiles and the blocklist */
     record PlanView(List<CounterView> counters, List<String> profileFields, List<String> requestFields) {
 
         static PlanView of(FeaturePlan plan) {
-            return new PlanView(counterViews(plan.counters()), names(plan.storedFields()), names(plan.requestFields()));
+            return new PlanView(
+                    CounterView.of(plan.counters()), names(plan.storedFields()), names(plan.requestFields()));
         }
     }
 
@@ -59,14 +40,10 @@ final class RuleViews {
                 views.put(
                         checkpoint,
                         new CheckpointPlanView(
-                                counterViews(plan.read()), counterViews(plan.add()), names(plan.storedFields())));
+                                CounterView.of(plan.read()), CounterView.of(plan.add()), names(plan.storedFields())));
             }
             return views;
         }
-    }
-
-    private static List<CounterView> counterViews(List<CounterSpec> specs) {
-        return specs.stream().map(CounterView::of).toList();
     }
 
     private static List<String> names(List<FeatureField> fields) {

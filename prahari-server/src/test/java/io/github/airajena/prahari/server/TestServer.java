@@ -170,7 +170,8 @@ public final class TestServer implements AutoCloseable {
             mode(id, "SHADOW").expect(200);
         }
         if (mode.equals("LIVE")) {
-            mode(id, "LIVE").expect(200);
+            post("/api/v1/rules/" + id + "/mode", "{\"mode\": \"LIVE\", \"skipBackfill\": true}")
+                    .expect(200);
         }
     }
 

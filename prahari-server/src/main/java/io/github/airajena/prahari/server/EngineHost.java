@@ -153,6 +153,13 @@ public class EngineHost {
         return now == null ? Map.of() : now.journal().outcomesOnDisk();
     }
 
+    /** Whether a crash cannot take away any more what a backfill has added so far. */
+    public boolean historiesAreOnDisk() {
+        Running now = running;
+        return now != null
+                && now.journal().historiesOnDisk() >= now.engine().histories().added();
+    }
+
     public Path journalDir() {
         return dataDir.journal();
     }

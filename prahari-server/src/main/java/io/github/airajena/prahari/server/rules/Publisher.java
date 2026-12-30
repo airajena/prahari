@@ -18,6 +18,7 @@ import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -26,6 +27,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -56,6 +58,9 @@ public class Publisher {
     private final Map<String, Counter> publishes = new HashMap<>();
     private final Counter rollbacks;
     private volatile int coldCounters;
+
+    /** The counters of the active rule set, and since when every rule set had them. */
+    private volatile Map<CounterSpec, Instant> keptSince = Map.of();
 
     Publisher(RuleStore rules, RuleSetStore ruleSets, EngineHost host, MeterRegistry metrics) {
         this.rules = rules;
@@ -149,6 +154,7 @@ public class Publisher {
         RuleSet next = compile(version, config, from);
         RuleSetStore.Header saved = ruleSets.save(next, from, rollbackOf, comment, by);
         host.engine().publish(next);
+        keptSince = stillKept(keptSince, next, Instant.now());
         List<Warning> warnings = coldCounters(active, next);
         int cold = warnings.size();
         coldCounters = cold;
@@ -227,6 +233,18 @@ public class Publisher {
         return warnings;
     }
 
+    /** A counter that was gone in between starts again. */
+    private static Map<CounterSpec, Instant> stillKept(Map<CounterSpec, Instant> before, RuleSet next, Instant now) {
+        Map<CounterSpec, Instant> after = new HashMap<>();
+        next.counterLayout().specs().forEach(counter -> after.put(counter, before.getOrDefault(counter, now)));
+        return Map.copyOf(after);
+    }
+
+    /** Since when the shards keep this counter without a break, or {@code null} if they do not. */
+    public Instant keptSince(CounterSpec counter) {
+        return keptSince.get(counter);
+    }
+
     private static String words(Window window) {
         return switch (window) {
             case ONE_MINUTE -> "1 minute";
@@ -303,6 +321,11 @@ public class Publisher {
             throw new IllegalStateException("cannot use the newest rule set " + newest + ": "
                     + loaded.problems().get(newest));
         }
+        Map<CounterSpec, Instant> kept = Map.of();
+        for (RuleSet rules : loaded.usable()) {
+            kept = stillKept(kept, rules, loaded.publishedAt().get(rules.version()));
+        }
+        keptSince = kept;
         return loaded.usable();
     }
 
@@ -312,7 +335,7 @@ public class Publisher {
     }
 
     /** @param problems why the others cannot be used, by version */
-    private record Loaded(List<RuleSet> usable, Map<Long, String> problems) {}
+    private record Loaded(List<RuleSet> usable, Map<Long, Instant> publishedAt, Map<Long, String> problems) {}
 
     private Loaded load() {
         Map<Long, String> problems = new HashMap<>();
@@ -336,6 +359,10 @@ public class Publisher {
                 LOG.error("ruleset_unusable: rule set {}: {}", header.version(), problem);
             }
         }
-        return new Loaded(compiled, problems);
+        return new Loaded(
+                compiled,
+                headers.stream()
+                        .collect(Collectors.toMap(RuleSetStore.Header::version, RuleSetStore.Header::publishedAt)),
+                problems);
     }
 }

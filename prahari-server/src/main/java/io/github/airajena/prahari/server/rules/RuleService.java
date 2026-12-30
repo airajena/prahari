@@ -1,6 +1,7 @@
 package io.github.airajena.prahari.server.rules;
 
 import io.github.airajena.prahari.core.Checkpoint;
+import io.github.airajena.prahari.core.counter.CounterSpec;
 import io.github.airajena.prahari.core.rule.CompileResult;
 import io.github.airajena.prahari.core.rule.CompiledRule;
 import io.github.airajena.prahari.core.rule.Diagnostic;
@@ -28,6 +29,7 @@ import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -44,10 +46,12 @@ public class RuleService {
             RuleMode.DISABLED, EnumSet.of(RuleMode.DRAFT, RuleMode.SHADOW));
 
     private final RuleStore store;
+    private final ColdCounters coldCounters;
     private final RuleCompiler compiler = new RuleCompiler();
 
-    RuleService(RuleStore store) {
+    RuleService(RuleStore store, ColdCounters coldCounters) {
         this.store = store;
+        this.coldCounters = coldCounters;
     }
 
     @Transactional
@@ -135,9 +139,26 @@ public class RuleService {
                     ruleId + " is " + current.mode() + " and cannot become " + to + ". It can become "
                             + ALLOWED_MODES.get(current.mode()) + ".");
         }
+        if (to == RuleMode.LIVE && !Boolean.TRUE.equals(request.skipBackfill())) {
+            requireWarmCounters(current);
+        }
         store.insertMode(ruleId, current.mode(), to, request.reason(), by);
         StoredRule changed = find(ruleId);
         return new ModeChange(current.mode(), RuleView.of(changed, planOf(changed), null, true));
+    }
+
+    /** A rule with a counter that shows too little lets frauds pass, and nobody would notice (FR-37). */
+    private void requireWarmCounters(StoredRule rule) {
+        FeaturePlan plan = planOf(rule);
+        List<CounterSpec> cold = plan == null ? List.of() : coldCounters.among(plan.counters());
+        if (!cold.isEmpty()) {
+            throw new ApiException(
+                    ErrorCode.BACKFILL_REQUIRED,
+                    "These counters are not kept long enough yet: "
+                            + cold.stream().map(CounterSpec::toString).collect(Collectors.joining(", "))
+                            + ". Publish the rule as SHADOW and fill them with POST /api/v1/backfills, or send"
+                            + " skipBackfill to go LIVE anyway.");
+        }
     }
 
     RuleView get(String ruleId, Integer version) {

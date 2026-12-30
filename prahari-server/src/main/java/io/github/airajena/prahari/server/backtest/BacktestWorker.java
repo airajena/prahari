@@ -36,9 +36,8 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 /**
- * Runs the back-tests, one at a time, on one thread of the lowest priority (FR-43). It shares only the
- * processor, memory and disk with live decisions. It rests most of the time, because even on another core
- * it slows them down, and it steps back whenever a live shard falls behind.
+ * Runs the back-tests and backfills, one at a time, on one thread of the lowest priority (FR-43). It shares only
+ * the processor, memory and disk with live decisions, and {@link Throttle} keeps its share small.
  */
 @Component
 public class BacktestWorker {
@@ -58,18 +57,12 @@ public class BacktestWorker {
     private static final Duration JOURNAL_DELAY = Duration.ofSeconds(1);
 
     private static final long REPORT_NANOS = TimeUnit.SECONDS.toNanos(1);
-    private static final long BUSY_PAUSE_MILLIS = 50;
     private static final long RETRY_MILLIS = 5_000;
 
-    /**
-     * After this much work it rests {@link #REST_FACTOR} times as long. Without a rest, live p99 at 5,000
-     * requests per second was a fifth higher (09 §7.2, entry 19).
-     */
-    private static final long WORK_NANOS = TimeUnit.MILLISECONDS.toNanos(5);
-
-    private static final int REST_FACTOR = 3;
-
     private final BacktestStore store;
+    private final BackfillStore backfills;
+    private final BackfillRunner backfillRunner;
+    private final Throttle throttle;
     private final EngineHost host;
     private final Publisher publisher;
     private final ProfileReloader profiles;
@@ -77,7 +70,6 @@ public class BacktestWorker {
 
     private final Map<String, Timer> durations = new HashMap<>();
     private final Counter recordsRead;
-    private final Counter restedSeconds;
     private volatile boolean running;
     private volatile int waiting;
 
@@ -87,12 +79,18 @@ public class BacktestWorker {
 
     BacktestWorker(
             BacktestStore store,
+            BackfillStore backfills,
+            BackfillRunner backfillRunner,
+            Throttle throttle,
             EngineHost host,
             Publisher publisher,
             ProfileReloader profiles,
             @Value("${prahari.labels-dir}") Path labelsDir,
             MeterRegistry metrics) {
         this.store = store;
+        this.backfills = backfills;
+        this.backfillRunner = backfillRunner;
+        this.throttle = throttle;
         this.host = host;
         this.publisher = publisher;
         this.profiles = profiles;
@@ -108,9 +106,6 @@ public class BacktestWorker {
                             .register(metrics));
         }
         this.recordsRead = metrics.counter("prahari.backtest.records.replayed");
-        this.restedSeconds = Counter.builder("prahari.backtest.throttled")
-                .baseUnit("seconds")
-                .register(metrics);
         Gauge.builder("prahari.backtest.jobs", () -> running ? 1 : 0)
                 .tag("state", "running")
                 .register(metrics);
@@ -134,6 +129,10 @@ public class BacktestWorker {
         int interrupted = store.failInterrupted();
         if (interrupted > 0) {
             LOG.warn("backtest_interrupted: {} job(s) by the last restart", interrupted);
+        }
+        int repeated = backfills.repeatInterrupted();
+        if (repeated > 0) {
+            LOG.info("backfill_repeated: {} job(s) that the last restart interrupted", repeated);
         }
         thread = Thread.ofPlatform()
                 .name("prahari-backtest")
@@ -160,8 +159,12 @@ public class BacktestWorker {
     private void loop() {
         while (!stopping) {
             try {
-                Optional<BacktestJob> next = store.startNext();
-                if (next.isPresent()) {
+                // A backfill is short, and somebody waits for it to make a rule live.
+                Optional<BackfillJob> backfill = backfills.startNext();
+                Optional<BacktestJob> next = backfill.isPresent() ? Optional.empty() : store.startNext();
+                if (backfill.isPresent()) {
+                    backfillRunner.run(backfill.get(), () -> stopping);
+                } else if (next.isPresent()) {
                     run(next.get());
                 } else {
                     wake.acquireUninterruptibly();
@@ -169,7 +172,7 @@ public class BacktestWorker {
                 }
             } catch (RuntimeException e) {
                 LOG.warn("backtest_queue_unavailable: trying again in 5 s: {}", e.toString());
-                pause(RETRY_MILLIS);
+                Throttle.pause(RETRY_MILLIS);
             }
         }
     }
@@ -192,7 +195,7 @@ public class BacktestWorker {
         String outcome;
         try {
             BacktestResult found = test(job, read);
-            result = save(() -> store.succeeded(job.id(), read[0], found)) ? "success" : "cancelled";
+            result = save(() -> stopping, () -> store.succeeded(job.id(), read[0], found)) ? "success" : "cancelled";
             outcome = result.equals("success") ? "succeeded" : result;
         } catch (CancellationException e) {
             result = stopping ? "interrupted" : "cancelled";
@@ -227,20 +230,20 @@ public class BacktestWorker {
 
     /** Returns {@code false} if the job was cancelled. */
     private boolean fail(BacktestJob job, String why) {
-        return save(() -> store.failed(job.id(), why));
+        return save(() -> stopping, () -> store.failed(job.id(), why));
     }
 
     /** A database that is away for a while must not cost the result of a long job. */
-    private boolean save(BooleanSupplier write) {
+    static boolean save(BooleanSupplier stopping, BooleanSupplier write) {
         while (true) {
             try {
                 return write.getAsBoolean();
             } catch (RuntimeException e) {
-                if (stopping) {
+                if (stopping.getAsBoolean()) {
                     throw e;
                 }
                 LOG.warn("backtest_not_saved: trying again in 5 s: {}", e.toString());
-                pause(RETRY_MILLIS);
+                Throttle.pause(RETRY_MILLIS);
             }
         }
     }
@@ -248,7 +251,7 @@ public class BacktestWorker {
     private BacktestResult test(BacktestJob job, long[] read) throws IOException {
         Duration untilJournaled = Duration.between(Instant.now(), job.to().plus(JOURNAL_DELAY));
         if (untilJournaled.isPositive()) {
-            pause(untilJournaled.toMillis() + 1);
+            Throttle.pause(untilJournaled.toMillis() + 1);
         }
         if (stopping || !report(job.id(), 0, 0)) {
             throw new CancellationException();
@@ -269,7 +272,7 @@ public class BacktestWorker {
                     labels,
                     MAX_BYTES);
             long[] reported = {System.nanoTime()};
-            long[] rested = {System.nanoTime()};
+            throttle.begin();
             return Backtest.run(request, (records, percent) -> {
                 recordsRead.increment(records - read[0]);
                 read[0] = records;
@@ -282,14 +285,7 @@ public class BacktestWorker {
                         throw new CancellationException();
                     }
                 }
-                long worked = System.nanoTime() - rested[0];
-                if (host.isBusy()) {
-                    rest(BUSY_PAUSE_MILLIS);
-                    rested[0] = System.nanoTime();
-                } else if (worked > WORK_NANOS) {
-                    rest(TimeUnit.NANOSECONDS.toMillis(worked * REST_FACTOR));
-                    rested[0] = System.nanoTime();
-                }
+                throttle.pace();
             });
         } catch (RuleSetException e) {
             throw new BacktestException("The rules do not compile together any more: " + e.getMessage());
@@ -305,20 +301,6 @@ public class BacktestWorker {
         } catch (RuntimeException e) {
             LOG.warn("backtest_progress_not_saved: {}", e.toString());
             return true;
-        }
-    }
-
-    private void rest(long millis) {
-        long from = System.nanoTime();
-        pause(millis);
-        restedSeconds.increment((System.nanoTime() - from) / 1e9);
-    }
-
-    private static void pause(long millis) {
-        try {
-            Thread.sleep(millis);
-        } catch (InterruptedException e) {
-            throw new IllegalStateException("nobody interrupts this thread", e);
         }
     }
 }

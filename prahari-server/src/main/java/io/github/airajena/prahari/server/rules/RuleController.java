@@ -30,7 +30,8 @@ class RuleController {
 
     record EditRequest(Integer baseVersion, String condition, String action, String description) {}
 
-    record ModeRequest(String mode, String reason) {}
+    /** @param skipBackfill {@code true} to go LIVE although a counter still shows too little */
+    record ModeRequest(String mode, String reason, Boolean skipBackfill) {}
 
     /** Both values are set, so a missing {@code segment} removes the one there was. */
     record RolloutRequest(Integer baseVersion, Integer rolloutPercent, String segment) {}
