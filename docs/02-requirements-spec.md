@@ -4,7 +4,7 @@
 > A numbered list of exactly what Prahari must do (**functional requirements, FR**) and how well it must do it (**non-functional requirements, NFR**). Each requirement has an ID so tests, milestones and code reviews can point to it ("this test covers FR-21").
 > Often called an **SRS** (Software Requirements Specification). On many teams this is a section of the design doc. We keep it separate because it's long.
 
-**How to read a requirement:** "must" means required. "V1" or "V2" says which version builds it. "Check" says how we'll know it's done.
+**How to read a requirement:** "must" means required. "V1" or "V2" says which version builds it, "Later" that it may come after V2, and "Not planned" that it is only designed ([plan](13-implementation-plan.md) §2). "Check" says how we'll know it's done.
 
 ---
 
@@ -79,8 +79,8 @@
 | FR-33 | Publishing compiles all active rules into a new rule set. If any rule fails to compile, nothing changes. | V1 | API test |
 | FR-34 | A published rule set takes effect for new requests immediately, without a restart. | V1 | Integration test |
 | FR-35 | It must be possible to roll back to any earlier rule-set version. | V1 | API test |
-| FR-36 | **V2:** a live rule can be limited to a percentage of users (stable per user) and/or a segment (for example one merchant category). | V2 | Unit test |
-| FR-37 | **V2:** before a rule that uses a new counter goes live, Prahari can fill that counter from journal history (backfill). | V2 | Integration test |
+| FR-36 | A live rule can be limited to a percentage of users (stable per user) and/or a segment (for example one merchant category). | Not planned | Unit test |
+| FR-37 | Before a rule that uses a new counter goes live, Prahari can fill that counter from journal history (backfill). | Not planned | Integration test |
 
 ### H. Journal, replay and back-testing
 
@@ -132,13 +132,13 @@
 | FR-56 | **V2:** Prahari must detect keys receiving a disproportionate share of traffic and report them in metrics. | V2 | Load test |
 | FR-57 | **V2:** count and sum counters for hot keys can be split across sub-keys so one shard isn't overloaded. | V2 | Load test |
 
-### N. LLM rule assistant (V2)
+### N. LLM rule assistant (later)
 
 | ID | Requirement | Version | Check |
 |---|---|---|---|
-| FR-58 | **V2:** given a plain-English description, the assistant must produce a rule in the rule language as a `DRAFT`. | V2 | Eval set |
-| FR-59 | **V2:** every generated rule must pass the compiler, and its back-test result must be shown, before it can move to `SHADOW`. It can never go straight to `LIVE`. | V2 | API test |
-| FR-60 | **V2:** an evaluation set of at least 50 prompts with expected rules; report the compile-pass rate and match rate. | V2 | Eval report |
+| FR-58 | Given a plain-English description, the assistant must produce a rule in the rule language as a `DRAFT`. | Later | Eval set |
+| FR-59 | Every generated rule must pass the compiler, and its back-test result must be shown, before it can move to `SHADOW`. It can never go straight to `LIVE`. | Later | API test |
+| FR-60 | An evaluation set of at least 50 prompts with expected rules; report the compile-pass rate and match rate. | Later | Eval report |
 
 ---
 

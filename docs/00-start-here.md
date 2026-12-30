@@ -68,7 +68,7 @@ Read them in this order. The first four are the foundation. Everything else buil
 The project is built in two versions. Every document marks which version a feature belongs to.
 
 - **Version 1 (V1):** the complete core. A working risk engine with rules, counters, the journal, replay and back-testing, the simulator and benchmarks. Finish and measure this before starting V2.
-- **Version 2 (V2):** the advanced parts. Gradual rollout, fast crash recovery with snapshots, hot-key handling, a Kafka feed of payment outcomes, late events, filling new counters from history, and an LLM rule assistant.
+- **Version 2 (V2):** the advanced parts. Fast crash recovery with snapshots, hot-key handling, and a Kafka feed of payment outcomes with blocklists and late events. An LLM rule assistant may follow later. Gradual rollout and filling new counters from history are designed, but not planned ([plan](13-implementation-plan.md) §2).
 
 ---
 

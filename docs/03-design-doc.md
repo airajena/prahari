@@ -257,7 +257,7 @@ Requests that got a fallback answer are left out: no rule ran on them and no fac
 Details of the on-disk format are in [06 Data and storage](06-data-and-storage.md). The key design points:
 
 - **Append-only segment files**, one per hour (for example `journal-2026-12-24T10.seg`). Old segments are deleted after a retention period (default 7 days), which bounds back-tests.
-- **Each record:** length, record type, payload, CRC32C checksum. Record types: `DECISION` in V1. V2 adds `OUTCOME`, `BLOCKLIST_CHANGE`, `BACKFILL_MARKER` and `SNAPSHOT_MARKER`.
+- **Each record:** length, record type, payload, CRC32C checksum. Record types: `DECISION` in V1. V2 adds `OUTCOME` and `BLOCKLIST_CHANGE`.
 - **A `DECISION` record holds:** global seq, receive time, request fields, the `(shardId, shardSeq)` list, all facts used (counter values, profile fields, request fields), rule-set version, profile version, decision, reasons, shadow matches, and latency.
 - **Group commit:** the writer thread drains its queue, writes a batch, and fsyncs every 5 ms or 256 records. **The response to the caller doesn't wait for fsync.** If the process crashes, up to ~5 ms of decisions might be missing from the journal (NFR-5). Counters rebuilt after the crash will be very slightly low. That's acceptable for risk counters, which approximate behaviour, unlike a money ledger, where it would not be acceptable. See [ADR-005](adr/ADR-005-journal-group-commit.md).
 - **Torn writes:** after a crash, the last record may be half-written. The reader checks the length and CRC, and stops at the first bad record at the *end* of the last segment. A bad record in the *middle* of a file is reported as corruption (FR-39).
@@ -306,11 +306,13 @@ Full language details are in [04 Rule language spec](04-rule-language-spec.md).
 ## 13. Crash recovery
 
 - **V1:** on startup, before opening the decision port, recovery runs. It loads the rule set and profiles, then replays the last 24 hours of journal into the shards using **recompute** (§8), then rebuilds the idempotency cache, then opens the port. Counters only cover the last 24 hours, so 24 hours of journal is enough. Between recovery and opening the port, Prahari sends 20,000 calls to a throwaway copy of itself (about 3 s). Java runs new code slowly at first, and without this the first real callers would run into the time limit. Target: under 60 s for a 24-hour journal of 5 million decisions (NFR-8). **Measured (M6):** 14 to 16 s. Recovery only adds events; it does not read the counters, which would double that time.
-- **V2: snapshots.** Every 5 minutes, each shard writes its counter state to a snapshot file, labelled with its `shardSeq`. It does this between messages, as one more message type, so no locking is needed. Recovery then loads the latest snapshot per shard and replays only journal events after that `shardSeq`. The benchmark compares recovery time with and without snapshots (NFR-9). The snapshot pause per shard is measured too: it shows up as tail latency.
+- **V2: snapshots.** Every 5 minutes, each shard saves its counters as they were at one exact `shardSeq`. The shard does this itself, between messages and without a lock, in steps of 256 keys. Before an event changes keys that are not saved yet, the shard saves them first, so the snapshot still shows one moment. Recovery loads the latest snapshot of every shard and replays only the journal events after it. If a snapshot is damaged, or knows events that the journal lost in the crash, recovery uses the one before it, or replays the whole day. Details: [06](06-data-and-storage.md) §6. Measured: [09](09-benchmark-plan.md), Experiment 9.
 
 ---
 
 ## 14. Version 2 designs
+
+In V2, only §14.2, §14.3 and snapshots (§13) are built. The assistant may come later; rollout and backfill stay designs ([plan](13-implementation-plan.md) §2).
 
 ### 14.1 Gradual rollout (FR-36)
 A live rule can have `rolloutPercent` (0–100) and a `segment` filter (for example `merchant_category == "P2P"`). A user is "in" if `hash(userId, ruleId) mod 100 < rolloutPercent`. That's stable: the same user stays in or out as the percentage grows. Users outside the rollout get the rule evaluated as shadow, so metrics compare both groups.
@@ -403,7 +405,7 @@ Each line is explained fully in its ADR.
 | The hand-written MPSC queue has a subtle concurrency bug | Stress tests plus comparison with JCTools; if in doubt, ship JCTools as the default and keep ours as a benchmarked experiment. **M2 outcome:** passed TS-09 on every shape, made default; JCTools remains one config switch away (§5). |
 | Latency targets are wrong for the laptop | Measure first, adjust targets, record why. **M12 outcome:** see [09](09-benchmark-plan.md) §7.4. |
 | Scatter-gather across 4 shards adds too much latency | Measure. Option: put `user` and `pair` keys on the user's shard (shard by user ID). Device keys stay on their own shard, because device rules count across users. Payee keys also stay separate. A request then touches 3 shards instead of 4. Write an ADR if changed. See [14 Multi-node design](14-multi-node-design.md). **M12 outcome:** 2.98 shards per request become 2.44, p99 falls by 2 to 3 µs. Not changed. |
-| Recovery takes too long at high rates | That's what V2 snapshots solve; measure both. |
+| Recovery takes too long at high rates | Solved by snapshots (§13). Both ways are measured in [09](09-benchmark-plan.md), Experiment 9. |
 | Shards on a laptop compete with the load generator for CPU | Run the load generator on a separate machine where possible; always record the setup. |
 | A single machine is a single point of failure | Out of scope; see the [multi-node design](14-multi-node-design.md). |
 

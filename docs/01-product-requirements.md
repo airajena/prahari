@@ -70,14 +70,14 @@ When a payment service is about to move money (or add a new payee), it asks Prah
 
 ### Version 2 (advanced)
 
-1. Gradual rollout: live for a percentage of users, or for one segment only.
-2. Fast crash recovery using snapshots.
-3. Handle hot keys (one giant payee).
-4. Consume a Kafka feed of payment outcomes (success, failure, confirmed fraud). Use it for outcome counters and blocklists.
-5. Handle late and out-of-order events correctly.
-6. Fill a new counter from journal history before a rule using it goes live (backfill).
-7. An LLM assistant that turns plain-English rule ideas into rule-language drafts, always checked by the compiler and back-testing.
-8. Grafana dashboards and alerts.
+1. Fast crash recovery using snapshots.
+2. Handle hot keys (one giant payee).
+3. Consume a Kafka feed of payment outcomes (success, failure, chargeback, confirmed fraud). Use it for outcome counters and blocklists.
+4. Handle late and out-of-order events correctly.
+
+**Maybe later:** an LLM assistant that turns plain-English rule ideas into rule-language drafts, always checked by the compiler and back-testing.
+
+**Designed, but not planned** ([plan](13-implementation-plan.md) §2): gradual rollout (live for a percentage of users, or for one segment only), filling a new counter from journal history (backfill), and alerts.
 
 ## 6. Non-goals (things we deliberately won't do)
 

@@ -518,7 +518,7 @@ After the header, the file is a sequence of records. Every record, of every type
 | Field | Meaning |
 |---|---|
 | `length` | Number of bytes in `type` + `payload`. Does not count itself or the CRC. Must be between 1 and 65,536. |
-| `type` | `1` = `DECISION` (V1). V2 adds `2` = `OUTCOME`, `3` = `BLOCKLIST_CHANGE`, `4` = `BACKFILL_MARKER`, `5` = `SNAPSHOT_MARKER`. **`0` is never valid**, so a run of zero bytes is always detected as "not a record". |
+| `type` | `1` = `DECISION` (V1). V2 adds `2` = `OUTCOME`, `3` = `BLOCKLIST_CHANGE`, and `4` = `BACKFILL_MARKER` (reserved, not built). `5` was planned for snapshots and is not used. **`0` is never valid**, so a run of zero bytes is always detected as "not a record". |
 | `payload` | The record's content, described below. |
 | `crc` | CRC32C over `length` + `type` + `payload`. Java has it built in (`java.util.zip.CRC32C`), and modern CPUs compute it in hardware. Covering `length` too means a damaged length is caught. |
 
@@ -606,7 +606,6 @@ All use the same frame (§3.4) and start with `payloadVersion u8`.
 | `2` **OUTCOME** | A payment outcome from Kafka was applied (FR-52, FR-53, FR-55). | `globalSeq i64`, `receiveTimeMicros i64`, `eventTimeMicros i64` (when the outcome really happened), `outcomeType u8` (`SUCCESS`, `FAILED`, `CHARGEBACK`, `FRAUD_CONFIRMED`), `amountPaise i64`, `kafkaPartition u16`, `kafkaOffset i64`, `lateStatus u8` (on time / late but in window / dropped as too old), `originalRequestId str16`, `userId str16`, `payeeId str16`, `deviceId str16`, then `shardTouches` (same encoding as `DECISION`). |
 | `3` **BLOCKLIST_CHANGE** | A device or payee was added to or removed from a blocklist (FR-54). | `globalSeq i64`, `receiveTimeMicros i64`, `listType u8` (DEVICE, PAYEE), `op u8` (ADD, REMOVE), `entityId str16`, `keyHash i64`, `sourceType u8` (FRAUD_CONFIRMED, ADMIN), `sourceRef str16`, `shardId u16`, `shardSeq i64`. |
 | `4` **BACKFILL_MARKER** | A backfilled counter was merged into the live shards (FR-37). | `globalSeq i64`, `receiveTimeMicros i64`, `ruleSetVersion i64`, `counterSpec str16`, `sourceFromMicros i64`, `sourceToMicros i64`, then `u16` count and per shard: `shardId u16`, `liveStartShardSeq i64` (first shard event where the counter was kept live), `mergeShardSeq i64` (the shard event number of the merge message). |
-| `5` **SNAPSHOT_MARKER** | A shard finished writing a snapshot (FR-45). | `receiveTimeMicros i64`, `shardId u16`, `shardSeq i64` (last event included), `snapshotFile str16`, `snapshotCrc u32`, `keyCount u32`. |
 
 Notes:
 
@@ -820,7 +819,7 @@ What this tells us:
 
 - **It fits under 2 GB, but at 5,000 req/s the margin is only about 460 MB.** The biggest single item at high rates is the idempotency cache, not the counters.
 - **First lever if the test fails:** shrink idempotency entries (§5 lists how).
-- **V2 snapshots** add a copy of one shard's state while it is being written (about 430 MB ÷ N, so ~110 MB with 4 shards). At 5,000 req/s that would bring the total near 1.65 GB. See §6.
+- **Snapshots** normally need a few 64 KB buffers on top. If the disk is slow, it can be the whole snapshot of one shard, a few dozen bytes per key. See §6.
 - Run with `-Xmx3g`. A garbage collector needs free space to work well, so "heap use under 2 GB" means the **live data after a full GC** stays under 2 GB.
 
 ### 4.6 The eviction sweep (FR-20)
@@ -873,46 +872,65 @@ A snapshot is a saved copy of one shard's counters at a known `shardSeq`, so rec
 
 ### 6.1 How a snapshot is taken
 
-The design says shards never do I/O. So the work is split:
+A snapshot must show **one exact moment**: every event up to `shardSeq = S`, and none after it. Copying a whole shard takes long: tens of milliseconds, more than the time limit of a payment. So the shard copies in small steps, and still gets one exact moment. The trick is *copy before you change*, page by page:
 
-1. Every 5 minutes, a **snapshot message** is put on each shard's queue, one shard at a time.
-2. The shard, between two messages, **copies** its arrays into a pre-allocated snapshot buffer and notes its current `shardSeq`. This is a memory copy, not I/O. It is the "snapshot pause", measured as `prahari_snapshot_duration_seconds` ([11 Observability](11-observability.md) §3.7).
-3. A separate **snapshot writer thread** encodes the buffer to a file, fsyncs it, renames it into place, and asks the journal writer to add a `SNAPSHOT_MARKER` record.
+1. Every 5 minutes (`prahari.snapshot-interval`), the **snapshot writer thread** asks one shard after the other for a snapshot.
+2. Between two messages, the shard notes its current `shardSeq`. That is `S`. Nothing is copied yet.
+3. From then on, the shard writes its counters page by page into 64 KB buffers. A page holds 256 keys. The shard does one page each time it has nothing else to do, and one page every 16 messages if it is always busy.
+4. **If an event is about to change a page that is not copied yet, the shard copies that page first.** The same goes for keys that the sweep removes (§4.6). So every page is copied the way it was at `S`, however late its turn comes.
+5. The writer thread writes the full buffers to a file and hands them back empty. Then it syncs and renames the file. Shards never do I/O.
 
-The pause matters. Copying about 165 MB (one of 4 shards at 5,000 req/s) could take tens of milliseconds, longer than the 20 ms time limit, which would cause fallbacks. If the measured pause is too long, the planned fix is a **chunked snapshot**: copy a few thousand slots between messages, and store a "last applied `shardSeq`" per key, so replay can skip events a key already includes. This is the same idea databases use for "fuzzy" checkpoints. It is designed here, not built unless needed.
+No payment waits for more than a few pages. The longest time a shard was held up is `prahari_snapshot_pause_seconds` ([11 Observability](11-observability.md) §3.4).
+
+- **The writer is slow:** the shard never waits for it. It takes new buffers, so in the worst case the whole snapshot of one shard (a few dozen bytes per key) is in memory for a moment.
+- **A new rule set with other counters arrives:** the pages change their shape, so the shard gives the snapshot up. The writer asks again.
+- **Nothing happened since the last snapshot:** the shard skips it.
+
+*The first plan was to copy the whole shard at once, and a "fuzzy" copy with a sequence number per key as the way out if that took too long. Copying before changing needs no extra number per key, and recovery does not have to compare anything per key.*
 
 ### 6.2 File format
 
 ```
-data/snapshots/shard-03/snap-000000000088412.snap        (88412 = shardSeq)
+data/snapshots/shard-03/snap-0001766900000123-000000000088412.snap
+                             (boot ID)        (shardSeq S)
 ```
+
+`shardSeq` starts again with each start of the process, so the name needs the boot ID too.
 
 | Part | Fields |
 |---|---|
-| **Header** (64 bytes) | `magic` = `PRHS`, `formatVersion u16`, `headerLength u16`, `shardId u16`, `shardCount u16`, `bootId i64`, `shardSeq i64` (last event included), `newestEventMicros i64`, `layoutRuleSetVersion i64` (which counter columns exist), `keyCount u32`, reserved, `headerCrc u32`. |
-| **Layout section** | The list of counter specs (entity type, kind, window, checkpoint) in column order. |
-| **Per entity table** | `entityType u8`, `slotCount u32`, then per key: `keyHash i64`, `lastEventMicros i64`, then all 12 buckets of each column. Free slots are not written. |
-| **Distinct section** | Per payee key: `count u16`, then for that many payers: payer hash (`i64`) and the newest bucket it paid in (`i64`). |
+| **Header** | `magic` = `PRHS`, `formatVersion u16`, `headerLength u16`, `shardId u16`, `shardCount u16`, `bootId i64`, `shardSeq i64` (last event included), `newestEventMicros i64`, `layoutRuleSetVersion i64`, the number of keys per entity type (`u32` each), then the list of counters: `u16` count and per counter entity, kind, window and checkpoint (`u8` each). Last `headerCrc u32`. |
+| **Pages**, in any order | `entityType u8`, `keyCount u16`, then per key: `keyHash i64`, `lastEventMicros i64` and its counters in the order of the header. |
+| **A count or sum** | `u16` with one bit per bucket that is not empty, then only those buckets (`i64` each). |
+| **A distinct counter** | How many payers, then per payer its hash (`i64`) and the newest bucket it paid in, and how long the counter counts as saturated. |
 | **Footer** | `bodyCrc u32` (CRC32C of everything after the header), then ASCII `END!`. |
 
-**Writing safely:** write to `snap-….snap.tmp`, fsync the file, rename it to its final name (a rename is atomic: other readers see the old state or the new file, never half), then fsync the directory so the rename itself survives a crash. Keep the 2 newest snapshots per shard.
+Most buckets of most keys are empty. Leaving them out makes the file several times smaller than the memory it describes.
+
+**Writing safely:** write to `snap-….snap.tmp`, fsync the file, rename it to its final name (a rename is atomic: other readers see the old state or the new file, never half), then fsync the directory so the rename itself survives a power cut. (Windows cannot sync a directory; there, a power cut may lose the newest name.) The 2 newest snapshots per shard are kept.
 
 ### 6.3 How recovery uses snapshots
 
 ```mermaid
 flowchart TD
-    A[Start recovery] --> B{"For each shard: newest snapshot<br/>with valid header, CRC and END! ?"}
-    B -- "none valid, or shardCount changed,<br/>or older than 24 h" --> F[Full replay of last 24 h<br/>for this shard]
-    B -- valid --> C[Load snapshot into shard<br/>remember its shardSeq S]
-    C --> D[Read journal from the segment holding<br/>the SNAPSHOT_MARKER, minus 15 s]
-    D --> E[Apply this shard's events<br/>with shardSeq greater than S, in order]
-    F --> G[Rebuild idempotency cache<br/>from last 10 min]
-    E --> G
+    A[Start recovery] --> B{"For every shard: a snapshot<br/>with valid header, checksums and END! ?"}
+    B -- "one shard has none" --> F[Full replay of the last 24 h]
+    B -- "one of each" --> C[Load them all<br/>each shard remembers its S]
+    C --> D[Read the journal from<br/>the oldest snapshot minus 10 min 15 s]
+    D --> E[Apply to each shard<br/>only its events after S, in order]
+    E --> X{"Do snapshot and<br/>journal fit together?"}
+    X -- "no: leave this snapshot out" --> B
+    X -- yes --> G
+    F --> G[Idempotency cache<br/>from the last 10 min]
     G --> H[Open the decision port]
 ```
 
-- A bad snapshot falls back to the previous one, then to full replay. A snapshot can make recovery faster, never wrong.
-- If the shard count changed since the snapshot, snapshots are ignored and recovery does a full replay. This is simpler than splitting snapshot contents, and shard-count changes are rare.
+- **All or nothing.** Reading the journal is what takes the time, and all shards share one journal. Without a snapshot of one shard, the whole day must be read anyway.
+- **Where to start reading.** 10 minutes before the oldest snapshot, because the idempotency cache needs the answers of the last 10 minutes, and 15 seconds more, because records are not perfectly in order of time. A binary search finds the place inside the hourly file.
+- A damaged snapshot falls back to the previous one, then to a full replay. A snapshot can make recovery faster, never wrong.
+- **A snapshot may not know more than the journal.** A crash can lose the last few milliseconds of the journal (NFR-5), but a snapshot may already have counted those decisions. Used like that, live counters would hold events that no later replay could ever find, and "replay gives the same answer" would be broken for a day. So recovery looks for the event `S` in the journal. If it is missing, or if events before it are, that snapshot is left out and the older one is used.
+- If the shard count changed, snapshots are ignored and recovery does a full replay. That is simpler than splitting them, and it happens rarely.
+- **The journal has no record about snapshots.** The first plan had a `SNAPSHOT_MARKER`. The header says everything recovery needs, so the marker was left out.
 
 ---
 
@@ -1003,7 +1021,7 @@ These fill gaps the design doc left open. Each is the smallest sensible choice. 
 20. **One payer set per key, in pooled power-of-two `long[]` arrays, with the newest bucket of each payer** (since M12; before, one set per bucket). Saturation is sticky until the saturated buckets leave the window (`saturatedUntil`) (§4.3).
 21. **Eviction threshold is 26 hours of inactivity** by shard event time (24 h + one 2 h bucket) (§4.6).
 22. **Idempotency cache has a 5-million-entry safety cap** and caches fallback decisions too (§5).
-23. **V2 snapshots: the shard copies, a separate thread writes.** Chunked "fuzzy" snapshots with per-key sequence numbers are the planned fix if the copy pause is too long. Snapshots are ignored if the shard count changed (§6).
+23. **Snapshots show one exact moment without stopping the shard.** The shard copies a page of 256 keys before it changes it; a separate thread writes. A snapshot that holds events the journal lost is not used (§6).
 24. **V2 blocklist flags live on keys inside shards**, are persisted in a `blocklist_entries` table, and are reloaded "as of replay start" before replay (§3.7).
 25. **V2 Kafka offsets are taken from the journal's `OUTCOME` records on restart**, not from Kafka's committed offsets (§3.7).
 26. **Simulator labels are CSV** with a JSON run-description file, both in the configured labels folder with per-run unique names (§7).27. **Journal emergency mode**: on low disk, delete old segments early but never the last 48 hours (§3.8).

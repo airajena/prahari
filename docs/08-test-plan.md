@@ -437,12 +437,12 @@ In plain words: "after a crash, counters equal what they should be, minus at mos
 
 ### 4.10 TS-17 V2 suites
 
-These are written when V2 starts. They follow the same patterns as V1.
+They are written together with the feature they test, and follow the same patterns as V1. 17a, 17f and 17g belong to features that are not part of V2 ([plan](13-implementation-plan.md) §2).
 
 | Suite | What it checks | Invariant |
 |---|---|---|
 | **17a Rollout stability (FR-36)** | `hash(userId, ruleId) mod 100 < rolloutPercent` | (1) A user who is in at 10% is still in at 20%, 50% and 100%. (2) For 100,000 random users, the share that is in is within ±1 percentage point of `rolloutPercent`. (3) Two rules with the same percent pick different user sets (the hash includes `ruleId`). (4) Users outside the rollout get the rule as shadow. |
-| **17b Snapshot recovery equivalence (FR-45, NFR-9)** | Recovery from snapshot + journal tail | For random snapshot points, including snapshots taken mid-load: counters after "latest snapshot + replay after its `shardSeq`" equal counters after full journal replay, exactly. A corrupted snapshot is detected by checksum and recovery falls back to an older snapshot or full replay. |
+| **17b Snapshot recovery equivalence (FR-45, NFR-9)** | Recovery from snapshot + journal tail. Built: `RecoveryTest`, `SimulationTest`, `ThreadedRun`, `ServerCrashTest` | For random snapshot points, including snapshots taken while events arrive: counters after "latest snapshot + replay after its `shardSeq`" equal the counters after a full replay, exactly. A damaged snapshot, and one that knows events the journal lost in a crash, is left out, and recovery falls back to an older one or to a full replay. |
 | **17c Late events (FR-55)** | Outcome events with old event times | Property test with the TS-02 reference counter: a late event goes into the bucket for its event time if still inside the window; otherwise it is dropped and the drop metric goes up by one. The reference and real counter agree exactly. |
 | **17d Kafka outcomes, exactly-once effect (FR-52 to FR-54)** | Testcontainers Kafka | Kafka delivers "at least once": after a restart, some outcomes arrive again. The invariant is that each outcome changes counters **exactly once**. Test: publish 10,000 outcomes, kill and restart the consumer and the server at random points, then compare outcome counters with the reference fed each outcome once. Duplicates are skipped by recording the Kafka partition and offset in each `OUTCOME` journal record and ignoring offsets already journaled (D-10). `FRAUD_CONFIRMED` adds device and payee to the blocklist, and the blocklist is rebuilt correctly after restart. |
 | **17e Hot keys (FR-56, FR-57)** | Top-K detection and split counters | A planted hot payee (30% of traffic) is reported in metrics. For a split key, the sum of sub-key counts equals the unsplit reference count. |

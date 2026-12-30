@@ -1012,7 +1012,7 @@ Prometheus metrics are at `/actuator/prometheus` on the same port (design doc §
 
 ## 4. V2 endpoints
 
-Everything in this section is **V2**. None of it exists in V1.
+Everything in this section is a design. **None of it is built**: the assistant may come later, rollout and backfill are not planned ([plan](13-implementation-plan.md) §2).
 
 #### V2-1. Draft a rule with the LLM assistant
 

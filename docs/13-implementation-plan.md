@@ -75,15 +75,17 @@ On top of each milestone's own list:
 | M11 | Observability | V1 | M | ☑ |
 | M12 | Benchmarks, results and README | V1 | L | ☑ |
 | — | **V1 complete** (tag `v1.0`) | | | ☑ |
-| M13 | Gradual rollout and segments | V2 | S | ☐ |
-| M14 | Snapshots and fast recovery | V2 | M | ☐ |
+| M13 | Gradual rollout and segments | – | S | not planned |
+| M14 | Snapshots and fast recovery | V2 | M | ☑ |
 | M15 | Hot keys | V2 | M | ☐ |
 | M16 | Kafka outcome feed, blocklists, late events | V2 | L | ☐ |
-| M17 | Backfill | V2 | M | ☐ |
-| M18 | LLM rule assistant and eval set | V2 | M | ☐ |
-| M19 | Polished dashboards and alerts | V2 | S | ☐ |
+| M17 | Backfill | – | M | not planned |
+| M18 | LLM rule assistant and eval set | later | M | later |
+| M19 | Polished dashboards and alerts | – | S | not planned |
 | M20 | Final write-up | V2 | M | ☐ |
 | — | **V2 complete** (tag `v2.0`) | | | ☐ |
+
+**Scope of Version 2** (decided 2026-12-30): M14, M15 and M16, then the write-up M20. M13, M17 and M19 would add features, but no new hard problem, so they are left out. M18 may come later as a project step of its own. The sections of all of them stay in this plan as designs.
 
 ---
 
@@ -113,18 +115,15 @@ flowchart TD
     M11 --> M12
     M12 --> V1((V1 complete))
 
-    V1 --> M13[M13 Rollout]
     V1 --> M14[M14 Snapshots]
-    V1 --> M15[M15 Hot keys]
-    V1 --> M16[M16 Kafka outcomes]
-    V1 --> M17[M17 Backfill]
-    V1 --> M18[M18 LLM assistant]
-    M13 & M14 & M15 & M16 & M17 & M18 --> M19[M19 Dashboards + alerts]
-    M19 --> M20[M20 Final write-up]
+    M14 --> M15[M15 Hot keys]
+    M14 --> M16[M16 Kafka outcomes]
+    M15 & M16 --> M20[M20 Final write-up]
     M20 --> V2((V2 complete))
+    V2 -. maybe later .-> M18[M18 LLM assistant]
 ```
 
-**Reading the diagram:** M1 (counters) and M3 (rule language) don't depend on each other. If you get stuck on one, you can switch to the other. The V2 milestones are mostly independent of each other too, so their order can change based on what interests you, as long as M19 and M20 come last.
+**Reading the diagram:** M1 (counters) and M3 (rule language) don't depend on each other. If you get stuck on one, you can switch to the other. In V2, snapshots come first, because everything that is added to a shard later must also be in its snapshots.
 
 ---
 
@@ -624,7 +623,7 @@ flowchart TD
 
 Each V2 milestone adds one advanced feature on top of a finished, measured V1.
 
-### M13 · Gradual rollout and segments
+### M13 · Gradual rollout and segments (not planned)
 
 **Goal:** a live rule can apply to a stable percentage of users and/or one segment, with users outside the rollout evaluated as shadow.
 
@@ -651,13 +650,13 @@ Each V2 milestone adds one advanced feature on top of a finished, measured V1.
 **Goal:** recovery loads the latest per-shard snapshot and replays only the journal after it, at least 5× faster than full replay.
 
 **Tasks:**
-- [ ] Snapshot as a shard message type, every 5 minutes, labelled with `shardSeq`.
-- [ ] Snapshot file format and `SNAPSHOT_MARKER` journal records ([06](06-data-and-storage.md)).
-- [ ] Recovery: latest valid snapshot per shard + journal after that `shardSeq`; fall back to an older snapshot or full replay if one is damaged.
-- [ ] Measure the per-shard pause while snapshotting.
+- [x] A snapshot of every shard, every 5 minutes, labelled with `shardSeq`.
+- [x] Snapshot file format ([06](06-data-and-storage.md) §6).
+- [x] Recovery: latest valid snapshot per shard + journal after that `shardSeq`; fall back to an older snapshot or full replay if one is damaged.
+- [x] Measure the per-shard pause while snapshotting.
 
 **Done when:**
-- [ ] Snapshot recovery gives the same counters as full replay (FR-45): recovery test.
+- [x] Snapshot recovery gives the same counters as full replay (FR-45): `RecoveryTest`, and 1,000 simulated days with random crashes.
 - [ ] Snapshot recovery is at least 5× faster than full replay (NFR-9): measured and charted.
 - [ ] Snapshot pause shows up in the tail-latency chart and is documented.
 
@@ -717,7 +716,7 @@ Each V2 milestone adds one advanced feature on top of a finished, measured V1.
 
 **Interview story this unlocks:** "Event time vs processing time, late events, and committing Kafka offsets only after the journal is durable (at-least-once, made safe)."
 
-### M17 · Backfill
+### M17 · Backfill (not planned)
 
 **Goal:** a new counter can be filled from journal history before the rule using it goes live, so it doesn't start cold.
 
@@ -738,7 +737,7 @@ Each V2 milestone adds one advanced feature on top of a finished, measured V1.
 
 **Interview story this unlocks:** "The cold-start problem for new features, and how backfill merges history into live state without stopping traffic."
 
-### M18 · LLM rule assistant and eval set
+### M18 · LLM rule assistant and eval set (later)
 
 **Goal:** an analyst describes a rule in plain English and gets a compiled, back-tested `DRAFT`, never a live rule.
 
@@ -763,7 +762,7 @@ Each V2 milestone adds one advanced feature on top of a finished, measured V1.
 
 **Interview story this unlocks:** "Using an LLM safely in a risk system: untrusted output, compiler as the guardrail, back-test before shadow, never auto-live, and an eval set to measure it."
 
-### M19 · Polished dashboards and alerts
+### M19 · Polished dashboards and alerts (not planned)
 
 **Goal:** production-style dashboards and alerts, with each alert rehearsed against its runbook entry.
 
@@ -793,7 +792,7 @@ Each V2 milestone adds one advanced feature on top of a finished, measured V1.
 - [ ] Final resume bullets from measured numbers.
 
 **Done when:**
-- [ ] All V2 FR/NFR checks green (FR-36, FR-37, FR-45, FR-52–60, NFR-9).
+- [ ] All V2 FR/NFR checks green (FR-45, FR-52–57, NFR-9).
 - [ ] V2 results published with reproduce scripts.
 
 **Demo:** the write-up.
@@ -863,7 +862,7 @@ You still read and understand everything before committing it.
 
 ## Decisions made in this document
 
-1. **Milestones M13–M20 are numbered for V2** in the order given (rollout, snapshots, hot keys, Kafka, backfill, LLM, dashboards and alerts, final write-up). Apart from M19 and M20 coming last, their order can change.
+1. **V2 is M14, M15, M16 and the write-up M20.** M13, M17 and M19 are not planned, M18 may come later (§2). The numbers stay as they were.
 2. **Simulator profiles go to a file in M7** and are imported into Postgres in M8, so M7 doesn't depend on M8. Before M8, the engine's profile store is loaded from test data.
 3. **The journal inspect command is built in M5**, because the runbook ([11 Observability](11-observability.md)) depends on it.
 4. **The lock-based counter store is built in M2** (alongside the queues), so it's ready for the M12 comparison.

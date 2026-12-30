@@ -64,7 +64,7 @@ description: >
   A payment over ₹10,000 from a device that is new for this user.
   Common first step of an account takeover.
 
-# V2 only (FR-36). Leave out in V1. Only matters when mode is LIVE.
+# Designed only (FR-36), not built: leave out. Only matters when mode is LIVE.
 rolloutPercent: 10
 segment: txn.merchant_category == "P2P"
 ```
@@ -820,7 +820,9 @@ A shadow rule is compiled, gathers its counters and is evaluated exactly like a 
 
 An ERROR (§8.4) is treated as no match, for live and shadow rules alike, and is recorded separately.
 
-### 12.5 V2: rollout and segments (FR-36)
+### 12.5 Rollout and segments (FR-36, not planned)
+
+This is a design; it is not built ([plan](13-implementation-plan.md) §2).
 
 For a `LIVE` rule with `segment` and/or `rolloutPercent < 100`:
 

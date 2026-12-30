@@ -38,7 +38,7 @@ Redis is still used, but only as a **benchmark baseline**, so we can show the co
 - One fewer system on the request path that can fail or slow down.
 
 **Bad**
-- **State is lost on a crash.** Recovery replays the journal, which takes time (target under 60 s, NFR-8). V2 snapshots shorten this (FR-45).
+- **State is lost on a crash.** Recovery replays the journal, which takes time (target under 60 s, NFR-8). Snapshots shorten this (FR-45, since M14).
 - **Bounded by one machine's RAM.** We must keep memory under 2 GB at 200,000 active users (NFR-6). Eviction of idle keys (FR-20) and keeping only needed counters (FR-19) are required, not optional.
 - **Can't share across instances.** A second Prahari process would have its own counters. How a multi-machine version would work is in the [multi-node design](../14-multi-node-design.md), not built.
 - The startup port opens only after recovery, so a restart means a short period of no decisions (callers use their own fallback).
