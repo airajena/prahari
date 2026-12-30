@@ -82,8 +82,17 @@ public final class LoadBenchmark {
         // up to 30 ms now and then, with most processors idle (09 §7.3).
         Thread.currentThread().setPriority(Thread.MAX_PRIORITY);
         boolean warm = false;
+        // The rate grows during the first half of the warm-up. A cold JVM that gets everything at once falls so far
+        // behind that the run would show its start and not what it can do.
+        double rampMicros = Math.max(1, warmUp.toNanos() / 1_000.0 / 2);
+        double due = 0;
         while (traffic.hasNext()) {
             PlannedRequest next = traffic.next();
+            due += Math.min(1, next.offsetMicros() / rampMicros);
+            if (due < 1) {
+                continue;
+            }
+            due -= 1;
             if (!warm && next.offsetMicros() >= warmUp.toNanos() / 1_000) {
                 warm = true;
                 target.startMeasuring();

@@ -34,6 +34,6 @@ esac
 echo "java: $("$java" -version 2>&1 | sed -n 2p | tr -d '\r')"
 echo "jvm flags: $flags"
 echo "load generator: on the same machine"
-if [ -z "$(git status --porcelain -- '*.java' '*.kts' '*.toml' '*.sh' '*.proto' '*.sql' '*.yml')" ]; then changes=no; else changes=yes; fi
+if [ -z "$(git status --porcelain -- '*.java' '*.kts' '*.toml' '*.sh' '*.proto' '*.sql' '*.yml' ':!prahari-bench/results')" ]; then changes=no; else changes=yes; fi
 echo "commit: $(git rev-parse --short HEAD), uncommitted code changes: $changes"
 echo "date: $(date +%F)"

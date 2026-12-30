@@ -160,7 +160,7 @@ case "$experiment" in
     prepare_server
     again=fresh_server
     for run in $(seq "${RUNS:-5}"); do
-      for rate in ${RATES:-1000 5000 10000 15000 20000}; do
+      for rate in ${RATES:-1000 5000 10000 20000}; do
         fresh_server
         grpc "$run" "whole server" "$rate"
       done
@@ -262,7 +262,7 @@ case "$experiment" in
     server_with_history() {
       again=fresh_server
       fresh_server
-      warm_up=0 grpc 0 "history" 5000
+      warm_up=4 grpc 0 "history" 5000
       again=server_with_history
     }
     for run in $(seq "${RUNS:-3}"); do
