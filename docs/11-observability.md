@@ -188,7 +188,7 @@ Columns: **type** (counter / gauge / histogram), **labels**, and **why it matter
 | `prahari_journal_fsync_seconds` | Histogram | none | Time for each fsync. Slow fsync makes the crash-loss window bigger than NFR-5's 5 ms. |
 | `prahari_journal_commit_delay_seconds` | Histogram | none | Time from a record being handed to the writer until its fsync finished, for the oldest record of each group commit. This is the real-world measure of NFR-5 ("at most ~5 ms of decisions lost in a crash"). |
 | `prahari_journal_bytes_written_total` | Counter | none | Bytes written. `rate()` gives MB/s, which tells you how fast the disk will fill (runbook §8.3). |
-| `prahari_journal_records_written_total` | Counter | `type` (`DECISION`; V2 adds `OUTCOME`, `BLOCKLIST_CHANGE`, `BACKFILL_MARKER`, `SNAPSHOT_MARKER`) | Records written, by type. Together with the next metric it should match the decisions made. |
+| `prahari_journal_records_written_total` | Counter | `type` (`DECISION`; V2 adds `OUTCOME`, `BLOCKLIST_CHANGE`) | Records written, by type. Together with the next metric it should match the decisions made. |
 | `prahari_journal_unrecorded_total` | Counter | none | Overload fallbacks that have no journal record, because the journal itself had no room ([07](07-failure-modes.md) FM-JRN-3). |
 | `prahari_journal_disk_used_bytes` | Gauge | none | Total size of all journal segments. |
 | `prahari_journal_disk_free_bytes` | Gauge | none | Free space on the disk holding the journal. |
@@ -203,6 +203,12 @@ Columns: **type** (counter / gauge / histogram), **labels**, and **why it matter
 |---|---|---|---|
 | `prahari_recovery_duration_seconds` | Gauge | `phase` (`rules` / `profiles` / `replay` / `idempotency` / `warm_up` / `total`) | How long the last startup recovery took, split by phase. `total` ends when the decision port opens. Compare it with NFR-8 (under 60 s). Set once at startup. |
 | `prahari_recovery_records_replayed` | Gauge | none | How many journal records the last recovery replayed. Divide by `replay` time for records per second. |
+| `prahari_recovery_snapshots` | Gauge | none | How many shards the last recovery continued from a snapshot: all of them, or 0 if it replayed the whole day (FR-45). |
+| `prahari_snapshots_total` | Counter | `result` (`written` / `failed`) | Snapshots since the start. A failed one costs nothing now, but if they keep failing, the next restart is slow. |
+| `prahari_snapshot_age_seconds` | Gauge | `shard` | Time since the shard's last snapshot, or since the start. Normally at most a little over 5 minutes. Keeps growing for a shard without events, which needs no new one. |
+| `prahari_snapshot_pause_seconds` | Histogram | `shard` | The longest that copying a snapshot held up a single message, once per snapshot ([06](06-data-and-storage.md) §6.1). This is the part that callers can feel. Writing the file happens on another thread. |
+| `prahari_snapshot_bytes` | Gauge | `shard` | Size of the shard's last snapshot. |
+| `prahari_snapshot_load_failures_total` | Counter | none | Snapshots that the last recovery could not use, because they were damaged or knew events that the journal had lost ([07](07-failure-modes.md) FM-REC-5). |
 | `prahari_recovery_in_progress` | Gauge | none | 1 until the decision port opens, then 0. |
 | `prahari_recompute_shard_gaps_total` | Counter | none | Places where events of a shard are missing in the journal ([06 §3.10](06-data-and-storage.md)). One per shard is normal after a crash. More means a damaged or missing file. |
 | `prahari_recompute_unknown_seq_total` | Counter | none | Shard messages whose number is unknown, because the shard died before it answered. |
@@ -244,8 +250,6 @@ Columns: **type** (counter / gauge / histogram), **labels**, and **why it matter
 | Metric | Type | Labels | Why it matters |
 |---|---|---|---|
 | `prahari_rollout_matches_total` | Counter | `rule_id`, `group` (`in_rollout` / `outside`) | Compares a rule's behaviour inside vs outside its rollout percentage (FR-36). |
-| `prahari_snapshot_duration_seconds` | Histogram | `shard` | Time each shard pauses to copy its counters into the snapshot buffer. Writing the file happens on a separate thread ([06 Data and storage](06-data-and-storage.md) §6.1). This pause shows up as tail latency ([design §13](03-design-doc.md#13-crash-recovery)). |
-| `prahari_snapshot_bytes` | Gauge | `shard` | Snapshot size. |
 | `prahari_hot_key_share` | Gauge | `shard`, `rank` (1–10) | Share of the shard's traffic taken by its top keys (FR-56). Labelled by **rank, not key**, to avoid high cardinality. The actual key IDs of the current top keys are available from an admin endpoint and a periodic log line. |
 | `prahari_outcome_events_total` | Counter | `type` (`SUCCESS` / `FAILED` / `CHARGEBACK` / `FRAUD_CONFIRMED`) | Outcome events consumed from Kafka (FR-52). |
 | `prahari_outcome_consumer_lag_records` | Gauge | none | How far behind the Kafka consumer is. |

@@ -10,6 +10,7 @@ import io.github.airajena.prahari.core.profile.ProfileSet;
 import io.github.airajena.prahari.core.replay.Recovery;
 import io.github.airajena.prahari.core.replay.RuleSetHistory;
 import io.github.airajena.prahari.core.rule.RuleSet;
+import io.github.airajena.prahari.core.snapshot.SnapshotWriter;
 import io.github.airajena.prahari.server.web.ApiException;
 import io.github.airajena.prahari.server.web.ErrorCode;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -29,12 +30,14 @@ import org.springframework.stereotype.Component;
 @Component
 public class EngineHost {
 
-    private record Running(DecisionEngine engine, JournalWriter journal, Duration recoveryTook) {}
+    private record Running(
+            DecisionEngine engine, JournalWriter journal, SnapshotWriter snapshots, Duration recoveryTook) {}
 
     private final Path dataPath;
     private final FaultHooks hooks;
     private final MeterRegistry metrics;
     private final StartupReport startup;
+    private final Duration snapshotInterval;
     private DataDir dataDir;
     private volatile int recoveryPercent;
     private volatile Running running;
@@ -44,11 +47,13 @@ public class EngineHost {
             @Value("${prahari.data-dir}") Path dataPath,
             ObjectProvider<FaultHooks> hooks,
             MeterRegistry metrics,
-            StartupReport startup) {
+            StartupReport startup,
+            @Value("${prahari.snapshot-interval}") Duration snapshotInterval) {
         this.dataPath = dataPath;
         this.hooks = hooks.getIfAvailable(() -> FaultHooks.NONE);
         this.metrics = metrics;
         this.startup = startup;
+        this.snapshotInterval = snapshotInterval;
     }
 
     /** Whether an earlier run left a journal. */
@@ -63,14 +68,17 @@ public class EngineHost {
     }
 
     /**
-     * Rebuilds the counters from the journal and starts deciding (FR-44).
+     * Rebuilds the counters from snapshots and the journal and starts deciding (FR-44).
      *
      * @param published every rule set the journal may refer to, the current one last
      */
     synchronized void start(List<RuleSet> published, ProfileSet profiles) throws IOException {
         dataDir = DataDir.open(dataPath);
-        Recovery recovery =
-                Recovery.run(dataDir.journal(), new RuleSetHistory(published), percent -> recoveryPercent = percent);
+        Recovery recovery = Recovery.run(
+                dataDir.journal(),
+                dataDir.snapshots(),
+                new RuleSetHistory(published),
+                percent -> recoveryPercent = percent);
         Recovery.Report report = recovery.report();
         startup.journalRead(report);
         startup.phaseDone("replay", report.took().toNanos());
@@ -86,9 +94,16 @@ public class EngineHost {
                 config.shardCount(),
                 bootId,
                 new JournalMetrics(metrics));
+        SnapshotWriter snapshots = new SnapshotWriter(
+                engine.shards(),
+                dataDir.snapshots(),
+                snapshotInterval,
+                bootId,
+                new SnapshotMetrics(metrics, config.shardCount()));
         engine.start();
         journal.start();
-        running = new Running(engine, journal, report.took());
+        snapshots.start();
+        running = new Running(engine, journal, snapshots, report.took());
     }
 
     /**
@@ -197,6 +212,7 @@ public class EngineHost {
         running = null;
         try {
             if (last != null) {
+                last.snapshots().close();
                 last.engine().close();
                 last.journal().close();
             }

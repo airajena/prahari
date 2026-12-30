@@ -202,7 +202,7 @@ class MetricsTest {
 
     @Test
     void theNumbersAreRight() throws Exception {
-        start();
+        start("--prahari.snapshot-interval=100ms");
         server.post("/api/v1/profiles/reload", null).expect(200);
         publishTwoRules();
         server.post("/api/v1/rule-sets", "{\"config\": {\"timeLimitMs\": 0}}").expect(400);
@@ -230,7 +230,14 @@ class MetricsTest {
         await("the journal", () -> Scrape.of(server).value("prahari_journal_records_written_total") == 3);
         await("the shards", () -> Scrape.of(server).value("prahari_shard_sequence") == 3);
 
+        await(
+                "a snapshot of the only shard with events",
+                () -> Scrape.of(server).value("prahari_snapshots_total", "result", "written") >= 1);
+
         Scrape now = Scrape.of(server);
+        assertThat(now.value("prahari_snapshots_total", "result", "failed")).isZero();
+        assertThat(now.value("prahari_snapshot_bytes")).isPositive();
+        assertThat(now.value("prahari_snapshot_pause_seconds_count")).isPositive();
         assertThat(now.value("prahari_decisions_total")).isEqualTo(3);
         assertThat(now.value("prahari_decisions_total", "checkpoint", "PAYMENT", "action", "BLOCK"))
                 .isEqualTo(1);

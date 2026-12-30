@@ -75,7 +75,8 @@ class ServerCrashTest {
                             database,
                             data,
                             temp.resolve("server.log").toFile(),
-                            "--prahari.warm-up-requests=2000");
+                            "--prahari.warm-up-requests=2000",
+                            "--prahari.snapshot-interval=50ms");
                     PrahariClient prahari = new PrahariClient(server.target())) {
                 if (run == 0) {
                     assertThat(RuleImport.publish(server.admin(), TestServer.KEY))
@@ -140,6 +141,12 @@ class ServerCrashTest {
     /** Only a server knows them, so this starts one more. */
     private RuleSetHistory publishedRuleSets(Path data) {
         try (TestServer server = TestServer.start(database, data)) {
+            assertThat(server.send("GET", "/actuator/prometheus", null, null)
+                            .raw()
+                            .body())
+                    .as("this start continued from snapshots")
+                    .contains("prahari_recovery_snapshots "
+                            + server.engine().shards().size() + ".0");
             RuleSet newest = server.engine().ruleSet();
             assertThat(newest.version()).isEqualTo(2);
             return RuleSetHistory.of(newest);

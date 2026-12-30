@@ -26,8 +26,10 @@ class StartupReport {
     private final Counter gaps;
     private final Counter unknownRuleSets;
     private final Counter unknownShardSeqs;
+    private final Counter unusedSnapshots;
     private volatile boolean done;
     private volatile long records;
+    private volatile int snapshots;
 
     StartupReport(MeterRegistry metrics) {
         this.metrics = metrics;
@@ -37,6 +39,8 @@ class StartupReport {
         gaps = metrics.counter("prahari.recompute.shard.gaps");
         unknownRuleSets = metrics.counter("prahari.recompute.unknown.rule.set");
         unknownShardSeqs = metrics.counter("prahari.recompute.unknown.seq");
+        unusedSnapshots = metrics.counter("prahari.snapshot.load.failures");
+        Gauge.builder("prahari.recovery.snapshots", () -> snapshots).register(metrics);
         Gauge.builder("prahari.recovery.in.progress", () -> done ? 0 : 1).register(metrics);
         Gauge.builder("prahari.recovery.records.replayed", () -> records).register(metrics);
     }
@@ -60,6 +64,11 @@ class StartupReport {
 
     void journalRead(Recovery.Report report) {
         records = report.decisions();
+        snapshots = report.snapshots();
+        unusedSnapshots.increment(report.snapshotProblems().size());
+        report.snapshotProblems().stream()
+                .limit(MAX_LINES)
+                .forEach(problem -> LOG.warn("snapshot_not_used: {}", problem));
         for (JournalReader.Damage damage : report.damage()) {
             (damage.kind() == JournalReader.Damage.Kind.TORN_TAIL ? tornTails : corruptions).increment();
             skippedBytes.increment(damage.bytes());
@@ -77,7 +86,9 @@ class StartupReport {
                     report.unknownRuleSets());
         }
         LOG.info(
-                "recovery_done: {} decisions and {} remembered answers in {} ms, {} gaps, {} damaged places",
+                "recovery_done: {} snapshots, {} decisions and {} remembered answers in {} ms, {} gaps, {} damaged"
+                        + " places",
+                report.snapshots(),
                 report.decisions(),
                 report.answersRemembered(),
                 report.took().toMillis(),
