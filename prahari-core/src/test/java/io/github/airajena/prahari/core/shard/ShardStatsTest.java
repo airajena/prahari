@@ -37,7 +37,7 @@ class ShardStatsTest {
 
     private static void step(Shard shard, long version, CounterLayout layout, long time, long user) {
         shard.offer(new ShardRequest(version, layout)
-                .event(time, Checkpoint.PAYMENT, 100, user)
+                .event(time, Checkpoint.PAYMENT, 100, 1 + user) // 0 would mean many payers
                 .addKey(USER, user)
                 .addKey(PAYEE, 1));
         shard.processOne();

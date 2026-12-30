@@ -646,10 +646,13 @@ final class Simulation {
             }
             journal.step();
         }
-        boolean anyDead = IntStream.range(0, shardCount)
-                .anyMatch(i -> engine.shards().shard(i).failure() != null);
-        // A dead shard never takes its share, but every message that was sent must get an answer.
-        while (engine.mergeSplitPayees() && !(anyDead && engine.journal().unfinished() == 0)) {
+        // A dead shard never takes its share, but every message that was sent must get an answer. It may also die
+        // right here, while it is told what the other parts have.
+        for (int round = 0;
+                engine.mergeSplitPayees()
+                        && !(anyShardIsDead() && engine.journal().unfinished() == 0);
+                round++) {
+            expect(round < 100_000, "TS-17e", "the parts of the split payees never agree");
             for (int i = 0; i < shardCount; i++) {
                 stepShard(i);
             }
@@ -660,6 +663,11 @@ final class Simulation {
             journal.step();
         }
         log("quiet");
+    }
+
+    private boolean anyShardIsDead() {
+        return IntStream.range(0, shardCount)
+                .anyMatch(i -> engine.shards().shard(i).failure() != null);
     }
 
     private void shutDown() throws IOException {
