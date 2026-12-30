@@ -91,7 +91,7 @@ Every number must be reproducible by someone else (NFR-12). Each result folder c
 | `raw/*.hlog`, `raw/*.seconds.csv` | The full HdrHistogram of each run, and its p99 second by second. |
 | `summary.md`, `charts/*.svg` | Tables and charts, made from the files above by a program (`Report`), never by hand. |
 
-`env.txt` is written by a script (`prahari-bench/scripts/capture-env.sh`), so it's never forgotten. Scripts are bash. On Windows, run them in Git Bash (D-1).
+`env.txt` is written by a script (`prahari-bench/scripts/capture-env.sh`), so it's never forgotten. (Until 2026-12-30 it also counted new result files as uncommitted code, so most folders from before say "yes".) Scripts are bash. On Windows, run them in Git Bash (D-1).
 
 One script runs every experiment: `prahari-bench/scripts/run.sh <experiment>`. Its results go to `prahari-bench/results/<date>-<experiment>/`.
 
@@ -103,15 +103,15 @@ One script runs every experiment: `prahari-bench/scripts/run.sh <experiment>`. I
 - **Dead-code elimination:** if a result is never used, the JIT may delete the code being timed. Always return results or pass them to JMH's `Blackhole`.
 - **Constant folding:** if inputs are constants, the JIT may compute the answer once at compile time. Keep inputs in a JMH `@State` object.
 
-**Default settings:** `@Fork(3)`, `@Warmup(iterations = 5, time = 2s)`, `@Measurement(iterations = 10, time = 2s)`. Run with `-prof gc` to get **bytes allocated per operation** (`gc.alloc.rate.norm`). For the counter benchmarks this must be about 0, which cross-checks NFR-7 from a second angle (the main check is [test TS-10](08-test-plan.md#49-ts-10-hot-path-allocation-nfr-7)).
+**Default settings:** 1 to 2 forks, 3 to 5 warm-up and 5 measured iterations of 1 second. The first plan was 3 forks and 10 iterations of 2 seconds; the shorter runs separate everything we compare, and the error is always reported. Run with `-prof gc` to get **bytes allocated per operation** (`gc.alloc.rate.norm`). For the counter benchmarks this must be about 0, which cross-checks NFR-7 from a second angle (the main check is [test TS-10](08-test-plan.md#49-ts-10-hot-path-allocation-nfr-7)).
 
 | Benchmark | What it measures | Variants | Notes |
 |---|---|---|---|
 | **Counter read+update** | One "read then add" on one key | 1 window vs all 3 windows; key in a small map (fits in CPU cache) vs 200,000 keys (cache misses) | The large map is the realistic one. |
 | **Distinct counter** | Add a payer and read the distinct count | Set of 10, 1,000 and 9,999 values; saturated | Shows how cost grows with set size. |
-| **Rule evaluation** | Evaluate compiled rules on ready-made facts | One simple rule (`amount > X`) vs one complex rule (8 conditions, counters, profile fields) vs the full standard rule set | Compare with the test-only tree-walking interpreter, to show what compiling buys. |
+| **Rule evaluation** | Evaluate compiled rules on ready-made facts | One simple rule (`amount > X`) vs one complex rule (8 conditions, counters, profile fields) vs the full standard rule set | Only the ten standard rules were measured, not the variants. |
 | **Compiler** | Parse + type-check + compile | 1 rule; a 200-rule set | This runs on publish, not per request, but it decides how fast hot swap can be. |
-| **Journal encode** | Turn one decision record into bytes, including CRC32C | Typical record; record with many facts | Done on the journal writer thread. |
+| **Journal encode** | Turn one decision record into bytes, including CRC32C | Typical record; record with many facts | Done on the journal writer thread. **Not built:** the journal as a whole is measured instead (entry 6). |
 | **Queue handoff latency** | Time from `offer` on a producer to `poll` on the consumer | `ArrayBlockingQueue`, JCTools `MpscArrayQueue`, our MPSC; 1, 4 and 16 producers | Use JMH's `SampleTime` mode to get percentiles, not just an average. |
 
 JMH reports a score with an error range. Report both. If two variants' error ranges overlap, say "no clear difference", not "A is faster".
@@ -175,6 +175,7 @@ Unless stated otherwise: engine-only level, 5,000 req/s, standard rule set, 5 ru
 | **Metric** | p50/p99/p99.9/max per decision; throughput knee for each store. |
 | **Chart** | Latency vs throughput, two lines per percentile (in-memory vs Redis). |
 | **Fairness notes** | Docker on Windows runs inside a virtual machine. A JVM outside it reaches Redis only through a proxy, which costs more than Redis itself. So the JVM runs inside too, and so does Prahari's side of the comparison. The price: this virtual machine wakes threads late, so its tail latencies say more about it than about either store. Medians and throughput can be compared. Also say clearly what Redis gives that Prahari doesn't: state shared between many machines and survival of an engine crash. This is a tradeoff, not a knockout ([ADR-002](adr/ADR-002-in-memory-counters.md)). |
+| **Result** ([data](../prahari-bench/results/2026-12-30-redis/summary.md)) | **Confirmed, by a factor of 2 to 3 in the median.** Inside the same Linux virtual machine: p50 at 1,000/s 141 µs in memory and 272 µs in Redis, at 2,500/s 118 and 222 µs, at 5,000/s 70 and 224 µs. p99 at 1,000/s 323 and 647 µs, at 2,500/s 0.28 and 1.2 ms. At 5,000/s both tails are mostly the virtual machine (3.2 and 5.4 ms, ranges overlap), so no claim there. Flat out, Redis did 21,700 requests/s from 32 threads over one connection; the shards were not run flat out in there, because their counters would have filled its small memory. Most of the time in memory is not counting either: it is waking threads. |
 
 ### Experiment 2: single-owner shards vs locks vs ConcurrentHashMap + atomics
 
@@ -196,6 +197,7 @@ Unless stated otherwise: engine-only level, 5,000 req/s, standard rule set, 5 ru
 | **Chart** | Bar chart of handoff p99 per queue per producer count; latency vs throughput with one line per queue. |
 | **Outcome** | The fastest *correct* queue becomes the default ([design doc §5](03-design-doc.md#5-threading-model)). |
 | **Interim result (M2, micro only)** | Hypothesis half right. `ArrayBlockingQueue` is clearly slowest. Our ring and JCTools are tied within error, so "JCTools is fastest" was not confirmed. Our ring is the default; see §7.2 entries 2–3. Handoff percentiles (`SampleTime`) and the engine-level runs come with M12. |
+| **Result, micro** ([data](../prahari-bench/results/2026-12-30-jmh/summary.md)) | `ArrayBlockingQueue` clearly loses once several threads send: with 4 callers a hand-over takes 3.2 µs at p50 and 189 µs at p99, against 0.4 and 0.8 µs for both others. With one caller all are close (0.2 to 0.3 µs at p50). JCTools and our ring are tied. |
 | **Result, whole engine** ([data](../prahari-bench/results/2026-12-29-queues/summary.md)) | No clear difference. p99 at 5,000/s: 96 µs (`ArrayBlockingQueue`), 100 µs (JCTools), 100 µs (ours); at 20,000/s 83, 87 and 80 µs, with overlapping ranges. The queue is too small a part of a decision to matter at these rates. |
 
 ### Experiment 4: G1 vs Generational ZGC
@@ -206,7 +208,7 @@ Unless stated otherwise: engine-only level, 5,000 req/s, standard rule set, 5 ru
 | **Setup** | `-XX:+UseG1GC` vs `-XX:+UseZGC` (in Java 25, ZGC is generational). Same heap size. End-to-end level, at 5k and at the knee rate. GC logging on (§5). |
 | **Metric** | p99, p99.9, max; GC pause times and counts from the GC log; CPU use; allocation rate. |
 | **Chart** | Percentile distribution, one line per GC. Table of pause stats. |
-| **Result** ([data](../prahari-bench/results/2026-12-29-gc/summary.md)) | **Confirmed for the tail: ZGC.** Engine level, a day of counters, 1.3 GB heap. p99.9 at 5,000/s: ZGC 0.23 ms, G1 9.0 ms, G1 with a 5 ms pause goal 2.8 ms. At 20,000/s: 3.8, 26.8 and 4.8 ms. Longest pause at 20,000/s: ZGC 0.035 ms, G1 31 ms, G1 with the goal 6.4 ms. A 31 ms pause is longer than the whole time limit. G1 allocates about a quarter less per request and its p50 is the same. |
+| **Result** ([data](../prahari-bench/results/2026-12-29-gc/summary.md)) | **Confirmed for the tail: ZGC.** Engine level, a day of counters, 1.3 GB heap. p99.9 at 5,000/s: ZGC 0.23 ms, G1 9.0 ms, G1 with a 5 ms pause goal 2.8 ms. At 20,000/s: 3.8, 26.8 and 4.8 ms. Longest pause at 20,000/s: ZGC 0.035 ms, G1 31 ms, G1 with the goal 6.4 ms. A 31 ms pause is longer than the whole time limit. G1 is not worse everywhere: p50 is the same, it allocates about a quarter less per request, and with the goal its p99.99 at 5,000/s is better (4.1 against 8.5 ms). |
 
 ### Experiment 5: shard count scaling
 
@@ -269,6 +271,7 @@ Unless stated otherwise: engine-only level, 5,000 req/s, standard rule set, 5 ru
 | **Metric** | Live p99 and p99.9 with and without the back-test; back-test speed (journal events replayed per second). |
 | **Chart** | Latency over time with the back-test start and end marked. |
 | **Pass rule** | FR-43 says "not noticeably". We define that as: live p99 rises by no more than 10% (D-4). |
+| **Result** ([data](../prahari-bench/results/2026-12-30-backtest/summary.md)) | **No clear difference.** Over gRPC p99 is 0.62 ms alone (0.58 to 0.67) and 0.69 ms while back-tests run one after another (0.43 to 0.74). Inside Prahari it is 115 µs in both cases. The median of the end-to-end numbers is 12% higher, just over the limit, but the ranges overlap, so three runs on this laptop can neither confirm nor rule out the 10%. Entry 20 is the more exact measurement of the engine: +4%. |
 
 ---
 
@@ -373,9 +376,15 @@ Fill this in as results come in. Never delete an old entry; if a number turns ou
 | 19 | 2026-12-29 | Experiment 10, first version: live traffic at 5,000/s with and without back-tests over 23 hours of journal that never rest, `BacktestLoadTest`, 4 runs each, alternating, 9 s measured per run, ZGC | Test output | Inside Prahari p99: **72 to 84 µs alone, 92 to 101 µs with a back-test**. End to end p99, median of 4: 661 and 782 µs, but the sender was late at p99.9 in 7 of 8 runs. No fallbacks. Back-test speed: about 300,000 records per second. At 1,000/s: 96 to 107 and 105 to 113 µs. | **Fail** (D-4): about 20% more, 10% allowed |
 | 20 | 2026-12-29 | Same at 5,000/s, the back-test works a quarter of the time | Test output | Inside Prahari p99: **70 to 76 µs alone, 75 to 78 µs with a back-test** (+4%). End to end: 447 to 500 and 498 to 549 µs (+11%); the sender, on the same laptop, was late at p99.9 in 4 of 8 runs. No fallbacks. Back-test speed: about 50,000 records per second. | **Pass** inside Prahari. End to end just over the limit, and not a valid measurement: repeat in M12 |
 | 21 | 2026-12-29 | What the metrics cost (M11): the engine before and after, 5 runs each, alternating, one caller, 2 rules, ZGC | Console output (not archived) | One shard message: 113 to 124 ns before, **176 to 202 ns** after. A whole decision: p50 16.8 to 17.5 µs before, 16.8 to 17.6 µs after; p99 50 to 51 µs before, 46 to 53 µs after. | About 75 ns per message, mostly for reading the time twice. Nothing to see in a decision |
-| 22 | 2026-12-29 | Counting distinct payers, before and after the change in §7.3 (JMH, short trial) | Console output (not archived) | One call with 10, 1,000, 3,000 and 9,000 payers: **0.3, 4.3, 20.6 and 106 µs before, 43 to 75 ns after**, for any number. | Entry 25 has the real run |
+| 22 | 2026-12-29 | Counting distinct payers, before and after the change in §7.3 (JMH, short trial) | Console output (not archived) | One call with 10, 1,000, 3,000 and 9,000 payers: **0.3, 4.3, 20.6 and 106 µs before, 43 to 75 ns after**, for any number. | Entry 29 has the real run |
 | 23 | 2026-12-29 | Growing a counter table, before and after (one insert per call, 1 million keys) | Console output (not archived) | Longest insert **145 ms before** (at 262,144 keys), 1.5 ms after, apart from one of 5 ms. | See §7.3 |
 | 24 | 2026-12-29 | NFR-3, `DeadlineLoadTest` strict version again, after the change in §7.3 | Test output | Later than 21 ms: 2 and 6 of 200,000 answers. p99.9 18.5 ms, worst 26.3 ms. Before: 11 to 49. | Pass, with the new target (§7.4) |
+| 25 | 2026-12-30 | **NFR-2**, engine only, a day of counters, 10 rules, ZGC, 5 runs | [2026-12-30-engine](../prahari-bench/results/2026-12-30-engine/summary.md) | p99 at 5,000/s **70 µs** (63 to 119), p99.9 0.22 ms. At 40,000/s p99 68 µs (57 to 163), p99.9 9.0 ms, no fallbacks. | **Pass** (500 µs). From 10,000/s on the sender was late in at least one run, so those numbers are upper limits |
+| 26 | 2026-12-30 | **NFR-1**, whole server over gRPC, 5 runs, each with a new server | [2026-12-30-grpc](../prahari-bench/results/2026-12-30-grpc/summary.md) | p99 at 5,000/s **0.52 ms** (0.36 to 1.1), p99.9 5.6 ms, every request answered. 10,000/s held in 4 of 5 runs with p99 0.32 to 2.6 ms; 15,000/s in 2; 20,000/s in 2. | **Pass** (5 ms). Honest limit of this setup: **5,000/s**, the highest rate that held in every run. The failed runs fell behind at once when the rate reached its full height, five seconds after the start, while Java was still optimising |
+| 27 | 2026-12-30 | **NFR-6 and NFR-8**, recovery of 5,011,200 decisions, 5 runs | [2026-12-30-recovery](../prahari-bench/results/2026-12-30-recovery/recovery.txt) | **21.0 to 22.2 s**, then about **710 MB** of heap for 3.0 million keys | **Pass** (60 s, 2 GB). The slow run of 68.5 s (§7.3) did not come back in 5 runs |
+| 28 | 2026-12-30 | The other experiments | [results](../prahari-bench/results/) | In §4, in the row "Result" of each experiment | |
+| 29 | 2026-12-30 | All micro-benchmarks (JMH) | [2026-12-30-jmh](../prahari-bench/results/2026-12-30-jmh/summary.md) | One `readAndAdd` with 200,000 keys: user table **268 ns**, payee table with distinct payers **166 ns** (328 ns in entry 1). Distinct payers alone: 28 to 39 ns with 10 to 9,999 payers. Ten rules: 163 ns to evaluate, 76 µs to compile; 200 rules: 1.1 ms to compile. No bytes allocated per counter call. | Errors of up to 45% for the compiler and rules: orders of magnitude, not fine comparisons |
+| 30 | 2026-12-30 | **FR-43**, Experiment 10 again, end to end, 3 runs each | [2026-12-30-backtest](../prahari-bench/results/2026-12-30-backtest/summary.md) | p99 0.62 ms alone, 0.69 ms with back-tests, overlapping ranges; inside Prahari 115 µs both. One fallback in 180,000 requests. | No clear difference. A first version asked for a new back-test 5 times per second and showed +55%: starting that many `curl` processes needed 2 processors by itself |
 
 ### 7.3 Surprises
 
@@ -413,10 +422,10 @@ NFR-1 and NFR-2 (and other first targets) may be revised after the first real me
 
 | Requirement | Original target | New target | Date | Reason | Evidence (result folder) |
 |---|---|---|---|---|---|
-| NFR-1 | p99 ≤ 5 ms end-to-end at 5,000 req/s | (unchanged) | | | |
-| NFR-2 | p99 ≤ 500 µs engine-only at 5,000 req/s | (unchanged) | | | |
+| NFR-1 | p99 ≤ 5 ms end-to-end at 5,000 req/s | (unchanged, met: 0.52 ms) | | | Entry 26 |
+| NFR-2 | p99 ≤ 500 µs engine-only at 5,000 req/s | (unchanged, met: 70 µs) | | | Entry 25 |
 | NFR-3 | No response after time limit + 1 ms | At most 1 in 10,000 responses after time limit + 1 ms | 2026-12-29 | An ordinary operating system does not promise when it wakes a thread. On the reference laptop a bare wait is more than 1 ms late in 4 to 5% of cases (§7.3), so "none" cannot be kept by any program that waits. | Entries 17 and 24 |
-| NFR-8 | Recovery from a 24 h journal of 5M decisions < 60 s | (unchanged) | | | |
+| NFR-8 | Recovery from a 24 h journal of 5M decisions < 60 s | (unchanged, met: 22 s) | | | Entry 27 |
 | NFR-9 | Snapshot recovery ≥ 5x faster (V2) | (unchanged) | | | |
 
 ---
@@ -425,9 +434,13 @@ NFR-1 and NFR-2 (and other first targets) may be revised after the first real me
 
 A resume line is a claim. It should survive the follow-up question "how did you measure that?". A good bullet says what was built, gives a measured number with its conditions, and names the method or the comparison.
 
-**A good example** (fill in real numbers only after measuring):
+**Good examples,** with the numbers of §7.2:
 
-> Built a single-node, rule-based payment risk engine in Java 25 with single-owner sharded in-memory counters; measured end-to-end gRPC p99 of **X ms at 5,000 req/s** on an 8-core laptop (HdrHistogram, open-model load, 5 runs), **Y× lower p99** than a Redis counter baseline under the same workload.
+> Built a single-node, rule-based payment risk engine in Java 25 that answers over gRPC with a **p99 of 0.52 ms at 5,000 requests/s** on a 6-core laptop (open-loop load, HdrHistogram, median of 5 runs), with counters in memory at **half to a third of the median latency** of a Redis baseline.
+
+> Made every past decision replayable from an append-only journal: **400,000 decisions replayed with 0 differences** on every build, and recovery from a day of 5 million decisions in **22 s**.
+
+> Found and removed a 145 ms stall and a distinct count that slowed down 350 times for large merchants, using my own benchmarks; compared shards, locks and a concurrent map, and kept shards for replay, not for speed.
 
 Why it's good: the number has conditions (rate, hardware, method), the comparison is against a real alternative measured the same way, and "single-node" sets scope honestly. Every part can be backed by a result folder.
 

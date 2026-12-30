@@ -2,13 +2,66 @@
 
 **A small, rule-based, real-time payment risk engine.** Before money moves, a payment service asks Prahari "should this happen?". Prahari answers `ALLOW`, `CHALLENGE`, `REVIEW` or `BLOCK`, with reasons, within a strict time limit.
 
-It focuses on three hard problems in payment risk checking:
+```mermaid
+flowchart LR
+    PAY[Payment service<br/>or the simulator] -- gRPC --> H
 
-1. **Speed:** in-memory sharded counters with one owner thread per shard and no locks.
-2. **Exact replay:** per-shard sequence numbers let the journal reproduce exactly what every past decision saw, so back-tests are honest.
-3. **Safe live changes:** rule sets and profiles swap atomically while traffic flows, with shadow mode for testing rules.
+    subgraph P [Prahari, one Java process]
+        H[Request<br/>virtual thread] -- "read, then add" --> S[Shards<br/>counters in memory,<br/>one owner thread each]
+        S -- "counts, sums,<br/>distinct payers" --> H
+        H --> R[Compiled rules<br/>and profiles<br/>swapped atomically]
+        H -- record --> J[Journal writer]
+        A[Admin API<br/>Spring Boot] --> R
+        A --> B[Back-test worker]
+    end
 
-> Status: **in development** (Version 1). Progress follows the milestones in [docs/13-implementation-plan.md](docs/13-implementation-plan.md). New here? Start with [docs/00-start-here.md](docs/00-start-here.md).
+    J --> F[(Journal files)]
+    F -- "recovery, replay" --> S
+    F --> B
+    AN[Analyst] -- REST --> A
+    A <--> DB[(PostgreSQL)]
+    P -- metrics --> G[Prometheus<br/>and Grafana]
+```
+
+## Key ideas
+
+1. **Counters in memory, one owner per shard.** "Payments of this user in the last hour" is a few memory reads, not a network call. Only one thread ever touches a shard, so its events have one clear order.
+2. **Exact replay.** Every decision is journaled with its number in each shard. Replaying the journal rebuilds exactly what each past decision saw, so a back-test of a new rule is honest and a crash loses at most a few milliseconds. Checked on every build: 400,000 decisions, 0 differences.
+3. **A small rule language**, type-checked and compiled when a rule is published: `device.is_new && txn.amount > 10000`. It cannot run code.
+4. **Safe live changes.** Rules and profiles are swapped as a whole while traffic flows. A new rule can run in shadow first, where it is only counted.
+5. **Always an answer.** Too slow or too full? Prahari answers from a simple fallback policy within its time limit, 20 ms by default, instead of making the payment wait.
+
+## Results
+
+Measured on a laptop (Intel i5-11400H, 6 cores, Windows 11, Java 25) that also ran the load generator. 200,000 simulated users, ten rules. Requests are sent on a fixed schedule and timed from when they *should* have been sent, so a stall counts for everybody who had to wait. Median of five runs.
+
+| What | Result | Target |
+|---|---|---|
+| Decision over gRPC at 5,000 requests/s | p50 0.19 ms, **p99 0.52 ms** | p99 ≤ 5 ms |
+| Decision inside the engine at 5,000 requests/s | p50 28 µs, **p99 70 µs** | p99 ≤ 500 µs |
+| Highest rate that held in every run, whole server | 5,000 requests/s (10,000 in 4 of 5 runs) | |
+| Recovery from a day with 5 million decisions | **22 s** | < 60 s |
+| Memory for the counters of 200,000 users | **710 MB** | < 2 GB |
+
+![Latency by request rate, engine only](prahari-bench/results/2026-12-30-engine/charts/latency.svg)
+
+**What the comparisons showed**
+
+| Question | Answer |
+|---|---|
+| Counters in memory or in Redis? | In memory: the median is 2 to 3 times lower, even with Redis on the same machine. |
+| Shards or locks? | **Equally fast**, which I did not expect. Shards stay, because exact replay needs one order of events. |
+| Which garbage collector? | ZGC: longest pause 0.035 ms. The default one stopped everything for up to 31 ms, longer than the time limit. |
+| Does a rule change slow down payments? | No, not even 100 changes per second. |
+| Is one disk flush per decision affordable? | No: the disk manages 1,800 per second. One flush every 5 ms carries every rate we tried. |
+
+All numbers, what surprised me and how it was measured: [docs/09-benchmark-plan.md](docs/09-benchmark-plan.md). To repeat one, with `JAVA_HOME` set to a JDK 25:
+
+```bash
+prahari-bench/scripts/run.sh engine     # or grpc, redis, locks, gc, queues, shards, publish, commit, pairs, recovery, backtest
+```
+
+> Status: **Version 1 is complete.** What comes next is in [docs/13-implementation-plan.md](docs/13-implementation-plan.md). New here? Start with [docs/00-start-here.md](docs/00-start-here.md).
 
 ## Build and run
 
@@ -85,6 +138,15 @@ grpcurl -plaintext -import-path proto -proto prahari/v1/decision.proto \
 ```
 
 Both APIs: [docs/05-api-spec.md](docs/05-api-spec.md).
+
+## Honest limits
+
+- **One machine.** If it dies, nobody answers until it is back. [How it would scale out](docs/14-multi-node-design.md) is designed, not built.
+- **All traffic is simulated**, and so is the fraud. The rules catch the patterns that the simulator produces; that says nothing about real fraud.
+- **Laptop numbers.** Sender and server share six cores under Windows. The numbers compare designs; they do not size a production system.
+- **Recovery replays a whole day**, about 20 seconds for 5 million decisions. Snapshots are planned for Version 2.
+- **A flood of made-up IDs** still grows the memory; the key limit per shard is designed but not built.
+- The long versions of the tests are started by hand; there is no nightly job.
 
 ## Repository layout
 

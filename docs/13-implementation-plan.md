@@ -73,8 +73,8 @@ On top of each milestone's own list:
 | M9 | gRPC decision server and end-to-end | V1 | M | ☑ |
 | M10 | Back-testing and detection report | V1 | M | ☑ |
 | M11 | Observability | V1 | M | ☑ |
-| M12 | Benchmarks, results and README | V1 | L | ☐ |
-| — | **V1 complete** (tag `v1.0`) | | | ☐ |
+| M12 | Benchmarks, results and README | V1 | L | ☑ |
+| — | **V1 complete** (tag `v1.0`) | | | ☑ |
 | M13 | Gradual rollout and segments | V2 | S | ☐ |
 | M14 | Snapshots and fast recovery | V2 | M | ☐ |
 | M15 | Hot keys | V2 | M | ☐ |
@@ -486,7 +486,7 @@ flowchart TD
 **Done when:**
 - [x] FR-1, FR-2 and FR-4 pass as API tests over gRPC.
 - [x] Idempotency conflicts return the documented error: API test.
-- [ ] No response is later than the time limit + 1 ms under load (NFR-3): load test. *The test exists, and it fails:* 11 to 49 of 200,000 answers were later, the worst after 30 ms. Moved to M12.
+- [x] No response is later than the time limit + 1 ms under load (NFR-3): load test. *It failed here:* 11 to 49 of 200,000 answers were later. Finished in M12, with a changed target.
 - [x] Decision port stays closed until recovery finishes: integration test.
 - [x] End-to-end test passes in CI.
 
@@ -524,7 +524,7 @@ flowchart TD
 **Done when:**
 - [x] Back-test reports matches per rule, plus caught/affected when labels exist (FR-42): integration test.
 - [x] Back-test results for a rule that was live equal what it actually did live: test.
-- [x] Live p99 doesn't rise noticeably while a back-test runs (FR-43): benchmark, number recorded. *Inside Prahari +4% at 5,000/s. End to end +11%, where 10% is allowed, measured with a sender that was itself late: again in M12.*
+- [x] Live p99 doesn't rise noticeably while a back-test runs (FR-43): benchmark, number recorded. *Inside Prahari +4% at 5,000/s. End to end +11%, where 10% is allowed, measured with a sender that was itself late. Again in M12: inside no difference, end to end no clear one.*
 
 **Demo:** write a new mule rule, back-test it over the last hour of simulated traffic, and show "caught X% of mule fraud, affected Y% of honest requests".
 
@@ -580,32 +580,37 @@ flowchart TD
 **Read first:** [09 Benchmark plan](09-benchmark-plan.md), [PRD §7](01-product-requirements.md#7-how-well-know-it-worked-success-metrics).
 
 **Tasks:**
-- [ ] Load harness: open-loop, HdrHistogram, timing from the *intended* send time (no coordinated omission).
-- [ ] Engine-only benchmark (JMH) and end-to-end benchmark at 5,000 requests/second.
-- [ ] Baselines: Redis counters, lock-based shards, `ArrayBlockingQueue`.
-- [ ] JFR recording proving the hot path allocates nothing.
-- [ ] Memory test with 200,000 active users.
-- [ ] Recovery-time measurement.
-- [ ] Scripts that run each benchmark and record hardware, OS, JDK version and flags.
-- [ ] Charts (latency percentiles, baselines comparison, queue comparison, recovery time).
-- [ ] Results section in the benchmark plan, including surprises and any revised targets with reasons.
-- [ ] CI runs the build on Windows, macOS and Linux.
-- [ ] README: what it is, architecture diagram, key design ideas, charts, how to run, how to reproduce, honest limits.
-- [ ] Draft resume bullets from measured numbers only.
+- [x] Load harness: open-loop, HdrHistogram, timing from the *intended* send time (no coordinated omission).
+- [x] Engine-only benchmark (JMH) and end-to-end benchmark at 5,000 requests/second.
+- [x] Baselines: Redis counters, lock-based shards, `ArrayBlockingQueue`.
+- [x] Proof that the hot path allocates nothing: an exact count of the bytes per thread (TS-10), not a JFR recording, which only takes samples.
+- [x] Memory test with 200,000 active users.
+- [x] Recovery-time measurement.
+- [x] Scripts that run each benchmark and record hardware, OS, JDK version and flags.
+- [x] Charts (latency percentiles, baselines comparison, queue comparison). Recovery time is one number, so it has none.
+- [x] Results section in the benchmark plan, including surprises and any revised targets with reasons.
+- [x] CI runs the build on Windows, macOS and Linux.
+- [x] README: what it is, architecture diagram, key design ideas, charts, how to run, how to reproduce, honest limits.
+- [x] Draft resume bullets from measured numbers only.
 
 **Done when:**
-- [ ] End-to-end p99 measured at 5,000 req/s (NFR-1) and engine-only p99 measured (NFR-2), against targets or with revised targets explained.
-- [ ] Zero responses later than time limit + 1 ms (NFR-3). Open since M9: `DeadlineLoadTest`, strict version, finds 1 to 3 in 10,000.
-- [ ] Choose the garbage collector again, with a full heap: in M9 neither was clearly better.
-- [ ] Heap under 2 GB with 200,000 users (NFR-6).
-- [ ] JFR shows no allocation on the shard path (NFR-7).
-- [ ] Recovery under 60 s (NFR-8).
-- [ ] Every benchmark has a script and recorded environment (NFR-12).
-- [ ] Coverage of `prahari-core` ≥ 80% (NFR-13).
-- [ ] Builds and tests pass on all three operating systems (NFR-14).
-- [ ] In-memory counters vs Redis compared and charted ([PRD §7](01-product-requirements.md#7-how-well-know-it-worked-success-metrics)).
+- [x] End-to-end p99 measured at 5,000 req/s (NFR-1) and engine-only p99 measured (NFR-2), against targets or with revised targets explained.
+- [x] At most 1 in 10,000 responses later than the time limit + 1 ms (NFR-3): 2 and 6 of 200,000. *The target was "none", which no program that waits can keep on an ordinary operating system* ([09](09-benchmark-plan.md) §7.4).
+- [x] Choose the garbage collector again, with a full heap: ZGC, clearly.
+- [x] Heap under 2 GB with 200,000 users (NFR-6): about 710 MB.
+- [x] No allocation on the shard path for existing keys (NFR-7): 0 bytes. New keys make the tables grow, which costs about 110 bytes per request at 5,000/s.
+- [x] Recovery under 60 s (NFR-8): 21 to 22 s.
+- [x] Every benchmark has a script and recorded environment (NFR-12).
+- [x] Coverage of `prahari-core` ≥ 80% (NFR-13): 95% of the lines, and the build fails below 80%.
+- [x] Builds and tests pass on all three operating systems (NFR-14).
+- [x] In-memory counters vs Redis compared and charted ([PRD §7](01-product-requirements.md#7-how-well-know-it-worked-success-metrics)).
 
 **Demo:** the README itself, and one command that reproduces the headline benchmark.
+
+**Found on the way:**
+- **Two of the ideas behind the design did not hold.** Shards are not faster than locks here, and more shards change nothing up to 20,000 requests per second. The shards stay for the order of events ([ADR-003](adr/ADR-003-single-owner-shards.md)).
+- **The benchmark found three real problems:** a counter table that stood still for 145 ms while it grew, a distinct count that became 350 times as expensive for a big merchant, and answers that were late because the operating system wakes threads late. All three are fixed.
+- **Most surprises were in the measuring, not in the engine:** a sender that lost its processor, a server shared by all runs, a probe that took 4 seconds, other programs on the same laptop. Sender lag, recorded in every run, gave nearly all of them away.
 
 **Size:** L
 

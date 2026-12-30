@@ -54,6 +54,12 @@ Redis is still used, but only as a **benchmark baseline**, so we can show the co
 - If heap use goes over 2 GB at 200,000 active users even after eviction, memory is the wrong home for this much state. Revisit.
 - If recovery can't meet 60 s even with V2 snapshots, revisit.
 
+## What the measurements said (M12)
+
+Counters in memory are two to three times as fast as the Redis baseline in the median (70 against 224 µs at 5,000 requests/second), with both inside the same Linux virtual machine. The tail could not be compared fairly there ([benchmark plan, Experiment 1](../09-benchmark-plan.md#experiment-1-in-memory-sharded-counters-vs-redis)). Memory stays at about 710 MB with 200,000 users, and recovery takes 22 s. None of the three conditions above came true.
+
+On a real Linux server a Redis version might meet the 5 ms target too; that was not measured. In memory also means one system fewer that can fail on the way of a payment.
+
 ## Interview angle
 
 - **"Why not just use Redis like everyone else?"** One decision touches up to 4 counter keys. Each Redis call is a network round trip, which would dominate a 500 µs engine budget. In memory, a counter step is a few memory accesses. I keep a Redis baseline in the benchmarks to show the difference with numbers.
