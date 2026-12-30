@@ -12,8 +12,11 @@ import io.github.airajena.prahari.core.journal.TestJournal;
 import io.github.airajena.prahari.core.queue.QueueType;
 import io.github.airajena.prahari.core.replay.Simulation.Fault;
 import io.github.airajena.prahari.core.rule.RuleSet;
+import io.github.airajena.prahari.core.snapshot.SnapshotListener;
+import io.github.airajena.prahari.core.snapshot.SnapshotWriter;
 import java.io.IOException;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -129,15 +132,19 @@ final class ThreadedRun {
                 }
             }
         };
-        DecisionEngine engine = Recovery.run(dir, history)
+        DecisionEngine engine = Recovery.run(dir, dir.resolve("snapshots"), history, percent -> {})
                 .engine(
                         new EngineConfig(shardCount, QueueType.DEFAULT, small ? 4 : 1_024, small ? 32 : 4_096),
                         versions.get(version - 1),
                         SimRules.profiles(profileVersion),
                         hooks,
                         newest -> this::now);
-        TestJournal journal = new TestJournal(engine.journal(), dir, shardCount, now(), System::nanoTime);
+        long bootId = now();
+        TestJournal journal = new TestJournal(engine.journal(), dir, shardCount, bootId, System::nanoTime);
+        SnapshotWriter snapshots = new SnapshotWriter(
+                engine.shards(), dir.resolve("snapshots"), Duration.ofMillis(5), bootId, SnapshotListener.NONE);
         engine.start();
+        snapshots.start();
         journal.start();
 
         boolean cutPower = faults.contains(Fault.POWER_LOSS) && !lastBoot;
@@ -161,6 +168,7 @@ final class ThreadedRun {
             }
             nextRequest.set(end); // every thread took one number too many
             if (cutPower && round == ROUNDS) {
+                snapshots.close();
                 engine.shards().close();
                 try {
                     journal.close();
@@ -172,6 +180,7 @@ final class ThreadedRun {
             waitForJournal(engine);
             jumped.addAndGet(random.nextLong(3 * 3_600_000_000L));
         }
+        snapshots.close();
         engine.close();
         journal.close();
     }

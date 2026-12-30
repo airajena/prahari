@@ -36,6 +36,22 @@ class SimulationTest {
         }
     }
 
+    /** Otherwise the runs would say nothing about snapshots. */
+    @Test
+    void restartsUseSnapshotsAndRefuseThoseThatKnowTooMuch() {
+        long used = 0;
+        long refused = 0;
+        for (int seed = 1; seed <= 20; seed++) {
+            Simulation.Stats run =
+                    Simulation.run(seed, Simulate.REQUESTS, EnumSet.allOf(Fault.class), dir.resolve("run-" + seed));
+            used += run.snapshotRecoveries();
+            refused += run.rejectedSnapshots();
+        }
+        System.out.printf("simulation: %d recoveries from snapshots, %d snapshots refused%n", used, refused);
+        assertThat(used).isGreaterThan(5);
+        assertThat(refused).isGreaterThan(5);
+    }
+
     @Test
     void theSameSeedGivesTheSameRun() {
         Simulation.Stats first =

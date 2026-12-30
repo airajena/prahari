@@ -35,6 +35,7 @@ final class RecordCodec {
     static final int MAX_RECORD_BYTES = MAX_LENGTH + FRAME_BYTES;
 
     private static final byte PAYLOAD_VERSION = 1;
+    private static final int RECEIVE_MICROS_OFFSET = 10;
 
     private static final int FLAG_RULE_ERROR = 1;
     private static final int FLAG_SHARD_SEQ_UNKNOWN = 1 << 2;
@@ -88,6 +89,11 @@ final class RecordCodec {
                     "DECISION payload version " + version + ", but this build only knows version " + PAYLOAD_VERSION);
         }
         return getDecision(payload);
+    }
+
+    /** The receive time of the valid record at {@code at}. It is at the same place in all payload versions. */
+    static long receiveMicros(ByteBuffer in, int at) {
+        return in.getLong(at + Integer.BYTES + 1 + RECEIVE_MICROS_OFFSET);
     }
 
     /** CRC32C of the bytes from {@code from} to {@code to}. */

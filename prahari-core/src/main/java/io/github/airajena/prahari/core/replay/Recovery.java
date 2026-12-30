@@ -28,15 +28,23 @@ import java.util.function.LongFunction;
 /**
  * Brings an engine back after a restart (design doc §13): replays the last 24 hours of the journal into
  * its counters, remembers the answers of the last 10 minutes, and continues the clock and the sequence
- * numbers after the newest record.
+ * numbers after the newest record. If there is a snapshot of every shard, it loads those and replays only what
+ * came after them (FR-45).
  *
  * <p>It only reads. If the process dies meanwhile, the next start does the same again (FM-REC-1).
  */
 public final class Recovery {
 
-    /** What was found in the journal. */
+    /**
+     * What was found in the journal.
+     *
+     * @param snapshots how many shards continued from a snapshot: all or none
+     * @param snapshotProblems why snapshots were not used
+     */
     public record Report(
             long decisions,
+            int snapshots,
+            List<String> snapshotProblems,
             long answersRemembered,
             long unknownRuleSets,
             long unknownShardSeqs,
@@ -47,6 +55,9 @@ public final class Recovery {
 
     /** As long as the idempotency cache remembers a request (FR-11). */
     private static final long ANSWERS_MICROS = Duration.ofMinutes(10).toNanos() / 1_000;
+
+    /** From how long before the oldest snapshot the journal is read: enough for the answers, too. */
+    private static final long BEFORE_SNAPSHOT_MICROS = ANSWERS_MICROS + ShardOrder.HORIZON_MICROS;
 
     private final RuleSetHistory history;
     private final Deque<AnsweredRequest> answered = new ArrayDeque<>();
@@ -61,34 +72,57 @@ public final class Recovery {
     }
 
     /**
-     * Reads the journal. The new run's journal writer must not have started yet.
+     * Reads the journal, and no snapshots. The new run's journal writer must not have started yet.
      *
      * @param history every rule set the journal may refer to
      */
     public static Recovery run(Path journalDir, RuleSetHistory history) throws IOException {
-        return run(journalDir, history, percent -> {});
+        return run(journalDir, null, history, percent -> {});
     }
 
-    /** @param progress hears how much of the journal is read, in percent, after each hourly file */
-    public static Recovery run(Path journalDir, RuleSetHistory history, IntConsumer progress) throws IOException {
-        Recovery recovery = new Recovery(history);
-        recovery.read(new JournalReader(journalDir), progress);
-        return recovery;
-    }
-
-    private void read(JournalReader journal, IntConsumer progress) throws IOException {
+    /**
+     * @param snapshotDir where a snapshot writer keeps its files, or {@code null} to replay the whole day
+     * @param progress hears how much of the journal is read, in percent, after each hourly file
+     */
+    public static Recovery run(Path journalDir, Path snapshotDir, RuleSetHistory history, IntConsumer progress)
+            throws IOException {
         long from = System.nanoTime();
+        JournalReader journal = new JournalReader(journalDir);
+        SnapshotSet snapshots = new SnapshotSet(snapshotDir);
+        while (true) {
+            Recovery recovery = new Recovery(history);
+            SnapshotSet.Loaded loaded = snapshots.load();
+            try {
+                recovery.read(journal, loaded, snapshots, from, progress);
+                return recovery;
+            } catch (SnapshotRejected e) {
+                snapshots.reject(e); // with one less to try, so this ends
+            }
+        }
+    }
+
+    /** @param loaded where to continue, or {@code null} to replay the whole day */
+    private void read(
+            JournalReader journal,
+            SnapshotSet.Loaded loaded,
+            SnapshotSet snapshots,
+            long startNanos,
+            IntConsumer progress)
+            throws IOException {
         List<CounterReplay.Gap> gaps = new ArrayList<>();
         List<JournalReader.Damage> damage = new ArrayList<>();
-        CounterReplay replay = new CounterReplay(history, new CounterReplay.Listener() {
+        CounterReplay.Listener listener = new CounterReplay.Listener() {
             @Override
             public void gap(CounterReplay.Gap gap) {
                 if (gap.cause() != CounterReplay.GapCause.RANGE_START) {
                     gaps.add(gap);
                 }
             }
-        });
-        journal.readLastDay(new JournalReader.Visitor() {
+        };
+        CounterReplay replay = loaded == null
+                ? new CounterReplay(history, listener)
+                : new CounterReplay(history, listener, loaded.shards(), loaded.headers());
+        JournalReader.Visitor visitor = new JournalReader.Visitor() {
             private int files;
             private int started;
 
@@ -121,19 +155,27 @@ public final class Recovery {
             public void damage(JournalReader.Damage d) {
                 damage.add(d);
             }
-        });
+        };
+        if (loaded == null) {
+            journal.readLastDay(visitor);
+        } else if (!journal.readFrom(loaded.oldestMicros() - BEFORE_SNAPSHOT_MICROS, visitor)) {
+            throw new SnapshotRejected(
+                    SnapshotRejected.ALL_SHARDS, "the snapshots are older than the last day of the journal");
+        }
         replay.finish();
         progress.accept(100);
         counters = replay.shards();
         report = new Report(
                 decisions,
+                loaded == null ? 0 : loaded.headers().size(),
+                snapshots.problems(),
                 answered.size(),
                 replay.unknownRuleSets(),
                 replay.unknownShardSeqs(),
                 replay.duplicates(),
                 List.copyOf(gaps),
                 List.copyOf(damage),
-                Duration.ofNanos(System.nanoTime() - from));
+                Duration.ofNanos(System.nanoTime() - startNanos));
     }
 
     private void remember(JournaledDecision d) {
@@ -166,6 +208,11 @@ public final class Recovery {
 
     public Report report() {
         return report;
+    }
+
+    /** The rebuilt counters. {@code null} if there is no journal. */
+    ShardGroup counters() {
+        return counters;
     }
 
     /** An engine that continues where the journal ends. It is not started yet. Call this once. */

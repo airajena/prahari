@@ -176,4 +176,25 @@ class JournalReaderTest {
                 .hasMessageContaining(FIRST.toString())
                 .hasMessageContaining("version 9");
     }
+
+    @Test
+    void readingFromAMomentSkipsMostOfWhatCameBefore() throws IOException {
+        int all = 5_000;
+        segment(dir, new SegmentName(HOUR - SegmentName.HOUR_MICROS, 0), 1, decisions(1, 2));
+        List<Long> offsets = segment(dir, new SegmentName(HOUR, 0), 1, decisions(0, all));
+        long recordBytes = offsets.get(1) - offsets.get(0);
+        for (int from = 0; from < all; from += 333) {
+            Journals.Contents contents = new Journals.Contents();
+            assertThat(new JournalReader(dir).readFrom(HOUR + from, contents)).isTrue();
+            long first = contents.sequences().getFirst();
+            assertThat(first).isBetween(Math.max(0, from - (1 << 16) / recordBytes - 2), (long) from);
+            assertThat(contents.sequences())
+                    .containsExactlyElementsOf(
+                            LongStream.range(first, all).boxed().toList());
+            assertThat(contents.damage).isEmpty();
+        }
+        assertThat(new JournalReader(dir).readFrom(HOUR - 25 * SegmentName.HOUR_MICROS, new Journals.Contents()))
+                .as("a day has less")
+                .isFalse();
+    }
 }

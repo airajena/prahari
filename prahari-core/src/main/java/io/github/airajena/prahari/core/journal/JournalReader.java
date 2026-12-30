@@ -29,7 +29,7 @@ public final class JournalReader {
     /** Receives the journal in order. */
     public interface Visitor {
 
-        /** Reading starts at a later file, not at the beginning of the journal. Called at most once, first. */
+        /** Reading does not start at the beginning of the journal. Called at most once, first. */
         default void olderFilesSkipped() {}
 
         /** How many files will be read. Called once, before the first {@link #segment}. */
@@ -66,6 +66,9 @@ public final class JournalReader {
 
     private static final int WINDOW_BYTES = 1 << 20;
 
+    /** Reading this much too much costs less than searching on. */
+    private static final int SEARCH_BYTES = 1 << 16;
+
     private final Path dir;
 
     public JournalReader(Path dir) {
@@ -90,6 +93,14 @@ public final class JournalReader {
      */
     public void readLastDay(Visitor visitor) throws IOException {
         List<SegmentName> names = SegmentName.list(dir);
+        int first = firstOfLastDay(names);
+        if (first > 0) {
+            visitor.olderFilesSkipped();
+        }
+        read(names, first, names.size(), Long.MAX_VALUE, visitor);
+    }
+
+    private int firstOfLastDay(List<SegmentName> names) throws IOException {
         int newest = names.size() - 1;
         while (newest >= 0 && !hasRecords(names.get(newest))) {
             newest--; // a crash can leave a file behind before its first record
@@ -101,10 +112,29 @@ public final class JournalReader {
                 first++;
             }
         }
-        if (first > 0) {
-            visitor.olderFilesSkipped();
+        return first;
+    }
+
+    /**
+     * Reads every record received from {@code fromMicros} on, and a few before. Does not read the hours before,
+     * nor most of what came before in the same hour. Records are only nearly sorted by receive time, so give a
+     * moment somewhat before the first one that matters.
+     *
+     * @return {@code false}, without reading anything, if {@link #readLastDay} would read less
+     * @throws JournalFormatException if a newer build wrote a file
+     */
+    public boolean readFrom(long fromMicros, Visitor visitor) throws IOException {
+        List<SegmentName> names = SegmentName.list(dir);
+        int first = firstOfLastDay(names);
+        if (names.isEmpty() || fromMicros < names.get(first).hourStartMicros()) {
+            return false;
         }
-        read(names, first, names.size(), Long.MAX_VALUE, visitor);
+        while (first < names.size() && names.get(first).hourStartMicros() < SegmentName.hourOf(fromMicros)) {
+            first++;
+        }
+        visitor.olderFilesSkipped();
+        read(names, first, names.size(), fromMicros, Long.MAX_VALUE, visitor);
+        return true;
     }
 
     /**
@@ -151,6 +181,12 @@ public final class JournalReader {
     /** Reads the files from {@code first} up to {@code end}, each until the first record after {@code untilMicros}. */
     private void read(List<SegmentName> names, int first, int end, long untilMicros, Visitor visitor)
             throws IOException {
+        read(names, first, end, Long.MIN_VALUE, untilMicros, visitor);
+    }
+
+    /** May skip records before {@code fromMicros}. */
+    private void read(List<SegmentName> names, int first, int end, long fromMicros, long untilMicros, Visitor visitor)
+            throws IOException {
         visitor.files(end - first);
         List<SegmentHeader> headers = new ArrayList<>(names.size());
         for (SegmentName name : names) {
@@ -181,7 +217,10 @@ public final class JournalReader {
             boolean lastOfBoot = following == null || following.bootId() != header.bootId();
             visitor.segment(names.get(i).toString(), header.bootId(), header.shardCount());
             try (Window file = new Window(names.get(i))) {
-                readRecords(names.get(i), file, SegmentHeader.BYTES, lastOfBoot, untilMicros, visitor);
+                long from = names.get(i).hourStartMicros() < fromMicros
+                        ? file.shortlyBefore(fromMicros)
+                        : SegmentHeader.BYTES;
+                readRecords(names.get(i), file, from, lastOfBoot, untilMicros, visitor);
             }
         }
     }
@@ -270,6 +309,22 @@ public final class JournalReader {
                 }
             }
             return -1;
+        }
+
+        /** Where a record starts that is less than {@code micros}, but not much. Or the first one. */
+        long shortlyBefore(long micros) throws IOException {
+            long before = SegmentHeader.BYTES;
+            long after = size;
+            while (after - before > SEARCH_BYTES) {
+                long middle = before + (after - before) / 2;
+                long record = nextValidRecord(middle);
+                if (record < 0 || record >= after || RecordCodec.receiveMicros(buffer, index(record)) >= micros) {
+                    after = middle;
+                } else {
+                    before = record;
+                }
+            }
+            return before;
         }
 
         @Override

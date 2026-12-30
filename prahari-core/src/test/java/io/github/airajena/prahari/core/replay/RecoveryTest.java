@@ -19,12 +19,16 @@ import io.github.airajena.prahari.core.profile.ProfileSet;
 import io.github.airajena.prahari.core.queue.QueueType;
 import io.github.airajena.prahari.core.rule.RuleAction;
 import io.github.airajena.prahari.core.rule.RuleSet;
+import io.github.airajena.prahari.core.snapshot.SnapshotFile;
+import io.github.airajena.prahari.core.snapshot.SnapshotOutput;
+import io.github.airajena.prahari.core.snapshot.TestSnapshots;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -47,6 +51,7 @@ class RecoveryTest {
     private DecisionEngine engine;
     private TestJournal journal;
     private Recovery recovery;
+    private long bootId;
 
     private void start(RuleSet rules, int shards) throws IOException {
         start(rules, shards, RuleSetHistory.of(RULES));
@@ -54,14 +59,44 @@ class RecoveryTest {
 
     private void start(RuleSet rules, int shards, RuleSetHistory history) throws IOException {
         clock.advance(Duration.ofSeconds(1)); // a real clock starts after the newest record, too
-        recovery = Recovery.run(dir, history);
+        recovery = Recovery.run(dir, snapshots(), history, percent -> {});
         engine = recovery.engine(
                 new EngineConfig(shards, QueueType.DEFAULT, 64, 64),
                 rules,
                 ProfileSet.EMPTY,
                 FaultHooks.NONE,
                 newest -> clock);
-        journal = new TestJournal(engine.journal(), dir, shards, clock.nowMicros(), System::nanoTime);
+        bootId = clock.nowMicros();
+        journal = new TestJournal(engine.journal(), dir, shards, bootId, System::nanoTime);
+    }
+
+    private Path snapshots() {
+        return dir.resolve("snapshots");
+    }
+
+    private void takeSnapshots() throws IOException {
+        for (int i = 0; i < engine.shards().size(); i++) {
+            SnapshotOutput out = TestSnapshots.output(bootId, engine.shards().size(), i);
+            engine.shards().shard(i).snapshot(out);
+            Engines.runShards(engine);
+            assertThat(TestSnapshots.write(snapshots(), out)).isTrue();
+        }
+    }
+
+    /** One payment of each of 30 users, which reach every shard. */
+    private void sendRound(String round) {
+        for (int u = 0; u < 30; u++) {
+            send(round + u, "U" + u, "P" + u);
+        }
+    }
+
+    private void assertThirdPayments(String round) throws IOException {
+        for (int u = 0; u < 30; u++) {
+            assertThat(send(round + u, "U" + u, "P" + u).reasons()).containsExactly("THIRD");
+        }
+        stop();
+        ReplayCheck.Report check = ReplayCheck.run(dir, RuleSetHistory.of(RULES));
+        assertThat(check.matches()).as(check.toString()).isTrue();
     }
 
     private Decision send(String id, String user, String payee) {
@@ -177,6 +212,150 @@ class RecoveryTest {
         assertThat(check.isComplete()).as(check.toString()).isTrue();
     }
 
+    /** FR-45. */
+    @ParameterizedTest
+    @ValueSource(ints = {1, 4, 8})
+    void withSnapshotsOnlyTheEndOfTheJournalIsRead(int shardsAfter) throws IOException {
+        start(RULES, 4);
+        for (int hour = 0; hour < 5; hour++) {
+            send("early" + hour, "X", "P1");
+            clock.advance(Duration.ofHours(1));
+        }
+        sendRound("a");
+        takeSnapshots();
+        Decision late = send("late", "X", "P1");
+        sendRound("b");
+        stop();
+
+        start(RULES, shardsAfter);
+        assertThat(recovery.report().snapshots()).isEqualTo(4);
+        assertThat(recovery.report().snapshotProblems()).isEmpty();
+        assertThat(recovery.report().decisions())
+                .as("30 in the snapshots, 31 after")
+                .isEqualTo(61);
+        assertThat(engine.admit(payment("late", "X", "P1", 100)).answer().join())
+                .isEqualTo(late);
+        assertThirdPayments("c");
+    }
+
+    @Test
+    void aDamagedSnapshotIsReplacedByTheOneBefore() throws IOException {
+        start(RULES, 4);
+        sendRound("a");
+        takeSnapshots();
+        clock.advance(Duration.ofMinutes(5));
+        sendRound("b");
+        takeSnapshots();
+        stop();
+        Path newest = SnapshotFile.list(snapshots(), 2).getFirst();
+        byte[] bytes = Files.readAllBytes(newest);
+        bytes[bytes.length / 2]++;
+        Files.write(newest, bytes);
+
+        start(RULES, 4);
+        assertThat(recovery.report().snapshots()).isEqualTo(4);
+        assertThat(recovery.report().snapshotProblems())
+                .singleElement()
+                .asString()
+                .startsWith("shard-02/" + newest.getFileName())
+                .endsWith("damaged");
+        assertThirdPayments("c");
+    }
+
+    @Test
+    void withoutAGoodSnapshotOfEveryShardTheWholeDayIsReplayed() throws IOException {
+        start(RULES, 4);
+        sendRound("a");
+        takeSnapshots();
+        sendRound("b");
+        stop();
+        Files.write(SnapshotFile.list(snapshots(), 1).getFirst(), new byte[100]);
+        start(RULES, 4);
+        assertThat(recovery.report().snapshots()).isZero();
+        assertThat(recovery.report().snapshotProblems()).hasSize(1);
+        assertThirdPayments("c");
+    }
+
+    /** The power goes after a snapshot is on disk, but before the journal has the last events in it. */
+    @Test
+    void aSnapshotWithLostDecisionsIsRefused() throws IOException {
+        start(RULES, 4);
+        sendRound("a");
+        clock.advance(Duration.ofMinutes(5));
+        sendRound("b");
+        while (journal.durable() < 60) {
+            journal.step();
+        }
+        send("lost1", "U1", "P1");
+        send("lost2", "U1", "P1");
+        takeSnapshots();
+        journal.cutPower();
+
+        start(RULES, 4);
+        assertThat(recovery.report().snapshots()).isZero();
+        assertThat(recovery.report().snapshotProblems())
+                .isNotEmpty()
+                .allMatch(p -> p.endsWith("contains events that the journal does not have"));
+        assertThirdPayments("c");
+    }
+
+    @Test
+    void aSnapshotIsRefusedIfTheJournalAroundItIsGone() throws IOException {
+        start(RULES, 4);
+        send("early", "U1", "P1");
+        clock.advance(Duration.ofHours(3));
+        sendRound("a");
+        takeSnapshots();
+        clock.advance(Duration.ofHours(1));
+        sendRound("b");
+        stop();
+        Files.delete(files().get(1));
+        start(RULES, 4);
+        assertThat(recovery.report().snapshots()).isZero();
+        assertThat(recovery.report().snapshotProblems())
+                .singleElement()
+                .asString()
+                .endsWith("contains events that the journal does not have");
+    }
+
+    private List<Path> files() throws IOException {
+        try (Stream<Path> files = Files.list(dir)) {
+            return files.filter(Files::isRegularFile).sorted().toList();
+        }
+    }
+
+    @Test
+    void snapshotsFromBeforeTheLastDayAreNotUsed() throws IOException {
+        start(RULES, 4);
+        sendRound("old");
+        takeSnapshots();
+        clock.advance(Duration.ofHours(30));
+        sendRound("a");
+        sendRound("b");
+        stop();
+        start(RULES, 4);
+        assertThat(recovery.report().snapshots()).isZero();
+        assertThat(recovery.report().snapshotProblems())
+                .containsExactly("the snapshots are older than the last day of the journal");
+        assertThirdPayments("c");
+    }
+
+    /** Two restarts later, with another number of shards in between. */
+    @Test
+    void snapshotsOfAnEarlierRunAreGoodEnough() throws IOException {
+        start(RULES, 4);
+        sendRound("a");
+        takeSnapshots();
+        stop();
+        start(RULES, 3);
+        assertThat(recovery.report().snapshots()).isEqualTo(4);
+        sendRound("b");
+        stop();
+        start(RULES, 5);
+        assertThat(recovery.report().snapshots()).isEqualTo(4);
+        assertThirdPayments("c");
+    }
+
     /** What a crash leaves behind if it comes between creating a file and writing its first record. */
     @Test
     void reportsProgressPerHourlyFile() throws IOException {
@@ -187,7 +366,7 @@ class RecoveryTest {
         }
         stop();
         List<Integer> percent = new ArrayList<>();
-        Recovery.run(dir, RuleSetHistory.of(RULES), percent::add);
+        Recovery.run(dir, null, RuleSetHistory.of(RULES), percent::add);
         assertThat(percent).containsExactly(0, 25, 50, 75, 100);
     }
 

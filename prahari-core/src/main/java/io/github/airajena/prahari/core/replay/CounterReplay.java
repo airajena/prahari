@@ -10,7 +10,9 @@ import io.github.airajena.prahari.core.queue.QueueType;
 import io.github.airajena.prahari.core.shard.CounterLayout;
 import io.github.airajena.prahari.core.shard.ShardGroup;
 import io.github.airajena.prahari.core.shard.ShardRequest;
+import io.github.airajena.prahari.core.snapshot.SnapshotHeader;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 
@@ -20,6 +22,9 @@ import java.util.Objects;
  *
  * <p>It runs the same shard code as the live engine, on one thread. Boots are replayed one after the
  * other, each with the number of shards it had. When that number changes, keys move to their new shard.
+ *
+ * <p>It can also continue from snapshots. Then it leaves out what each shard's snapshot already contains, and
+ * makes sure that nothing the snapshot contains is missing from the journal.
  */
 public final class CounterReplay implements JournalReader.Visitor {
 
@@ -68,6 +73,12 @@ public final class CounterReplay implements JournalReader.Visitor {
     private ShardGroup shards;
     private final List<ShardOrder> orders = new ArrayList<>();
 
+    /** By shard, until the replay has passed it. Empty without snapshots. */
+    private final SnapshotHeader[] ahead;
+
+    private int snapshotsAhead;
+    private boolean beforeSnapshots;
+
     private boolean startsMidHistory;
     private boolean bootOpen;
     private long bootId;
@@ -86,8 +97,19 @@ public final class CounterReplay implements JournalReader.Visitor {
     private long duplicates;
 
     public CounterReplay(RuleSetHistory history, Listener listener) {
+        this(history, listener, null, List.of());
+    }
+
+    /**
+     * @param restored the counters that the snapshots show
+     * @param snapshots one of every shard. Every event that is not in them must be read
+     */
+    CounterReplay(RuleSetHistory history, Listener listener, ShardGroup restored, List<SnapshotHeader> snapshots) {
         this.history = Objects.requireNonNull(history, "history");
         this.listener = Objects.requireNonNull(listener, "listener");
+        this.shards = restored;
+        this.ahead = snapshots.toArray(new SnapshotHeader[0]);
+        this.snapshotsAhead = ahead.length;
     }
 
     @Override
@@ -102,6 +124,16 @@ public final class CounterReplay implements JournalReader.Visitor {
         }
         finishBoot();
         this.bootId = bootId;
+        beforeSnapshots = snapshotsAhead > 0
+                && snapshotsAhead == ahead.length
+                && Arrays.stream(ahead).noneMatch(s -> s.bootId() == bootId);
+        if (beforeSnapshots) {
+            return; // the snapshots have all of it, however many shards there were
+        }
+        if (snapshotsAhead > 0 && shardCount != shards.size()) {
+            throw new SnapshotRejected(
+                    SnapshotRejected.ALL_SHARDS, "the number of shards changed between two shards' snapshots");
+        }
         if (shards == null) {
             shards = emptyShards(Math.max(1, shardCount));
         } else if (shardCount > 0 && shardCount != shards.size()) {
@@ -124,6 +156,9 @@ public final class CounterReplay implements JournalReader.Visitor {
         }
         newestMicros = Math.max(newestMicros, micros);
         for (ShardTouch touch : decision.shardTouches()) {
+            if (isInOlderBootThanSnapshot(touch.shardId())) {
+                continue;
+            }
             if (touch.shardSeq() == ShardTouch.UNKNOWN_SEQ) {
                 unknownShardSeqs++;
                 continue;
@@ -138,6 +173,10 @@ public final class CounterReplay implements JournalReader.Visitor {
         }
     }
 
+    private boolean isInOlderBootThanSnapshot(int shardId) {
+        return beforeSnapshots || shardId < ahead.length && ahead[shardId] != null && ahead[shardId].bootId() != bootId;
+    }
+
     private ShardOrder orderOf(int id) {
         long expectedFirst =
                 id < shards.size() ? shards.shard(id).shardSeq() + 1 : Long.MAX_VALUE; // shard count unknown
@@ -147,16 +186,29 @@ public final class CounterReplay implements JournalReader.Visitor {
     /** What to do with the ordered events of one shard of the current boot. */
     private final class Shard implements ShardOrder.Sink {
         private final int id;
+        /** The last event that the shard's snapshot of this boot contains, or 0. */
+        private final long inSnapshot;
+
         private boolean afterCrashGap;
         private boolean anyApplied;
 
         Shard(int id) {
             this.id = id;
+            this.inSnapshot = id < ahead.length && ahead[id] != null ? ahead[id].shardSeq() : 0;
         }
 
         @Override
         public void apply(ShardOrder.Event event) {
             anyApplied = true;
+            if (event.shardSeq() <= inSnapshot) {
+                if (event.shardSeq() == inSnapshot) {
+                    passed(id);
+                }
+                return;
+            }
+            if (ahead.length > id && ahead[id] != null) {
+                throw notInJournal(id);
+            }
             CounterReplay.this.apply(event, !afterCrashGap);
         }
 
@@ -176,8 +228,24 @@ public final class CounterReplay implements JournalReader.Visitor {
                 cause = GapCause.DAMAGE;
                 inexactFor(micros);
             }
+            if (firstMissing <= inSnapshot && (finishingBoot || cause != GapCause.RANGE_START)) {
+                throw notInJournal(id);
+            }
             listener.gap(new Gap(cause, id, firstMissing, next.shardSeq() - firstMissing));
         }
+    }
+
+    private void passed(int shardId) {
+        ahead[shardId] = null;
+        snapshotsAhead--;
+    }
+
+    /**
+     * A power loss can take the last events from the journal although a snapshot has them. Those decisions are
+     * lost, and counting them would make every later replay of the journal differ.
+     */
+    private static SnapshotRejected notInJournal(int shardId) {
+        return new SnapshotRejected(shardId, "contains events that the journal does not have");
     }
 
     /** The live counters contained something else than ours. That lasts until it leaves every window. */
@@ -241,6 +309,11 @@ public final class CounterReplay implements JournalReader.Visitor {
             order.finish();
             duplicates += order.duplicates();
         }
+        for (int id = 0; id < ahead.length; id++) {
+            if (ahead[id] != null && ahead[id].bootId() == bootId) {
+                throw notInJournal(id);
+            }
+        }
         orders.clear();
         finishingBoot = false;
         firstBoot = false;
@@ -250,6 +323,11 @@ public final class CounterReplay implements JournalReader.Visitor {
     /** Call once, after the last record. */
     public void finish() {
         finishBoot();
+        for (int id = 0; id < ahead.length; id++) {
+            if (ahead[id] != null) {
+                throw notInJournal(id);
+            }
+        }
     }
 
     /** The rebuilt counters, for {@link ShardGroup#takeOver}. {@code null} if the journal had no files. */

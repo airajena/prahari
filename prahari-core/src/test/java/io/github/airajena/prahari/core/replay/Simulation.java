@@ -25,6 +25,8 @@ import io.github.airajena.prahari.core.rule.RuleSet;
 import io.github.airajena.prahari.core.shard.CounterLayout;
 import io.github.airajena.prahari.core.shard.ShardGroup;
 import io.github.airajena.prahari.core.shard.ShardRequest;
+import io.github.airajena.prahari.core.snapshot.SnapshotOutput;
+import io.github.airajena.prahari.core.snapshot.TestSnapshots;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -76,6 +78,9 @@ final class Simulation {
             long lostRecords,
             long counterValues,
             long gaps,
+            long snapshots,
+            long snapshotRecoveries,
+            long rejectedSnapshots,
             long fingerprint) {}
 
     private static final long TEN_MINUTES = 600_000_000L;
@@ -114,6 +119,7 @@ final class Simulation {
     private final int requests;
     private final Set<Fault> faults;
     private final Path dir;
+    private final Path snapshotDir;
     private final Random random;
     private final List<RuleSet> versions;
     private final RuleSetHistory history;
@@ -132,6 +138,9 @@ final class Simulation {
     private long stalledUntil;
     private boolean diskTrouble;
     private int doomedShard = -1;
+    private SnapshotOutput snapshot;
+    private int snapshotShard;
+    private long bootId;
 
     // what the checks expect
     private final Map<String, Known> known = new HashMap<>();
@@ -151,6 +160,9 @@ final class Simulation {
     private long restarts;
     private long crashes;
     private long lostRecords;
+    private long snapshots;
+    private long snapshotRecoveries;
+    private long rejectedSnapshots;
     private ReplayCheck.Report lastCheck;
 
     Simulation(long seed, int requests, Set<Fault> faults, Path dir) {
@@ -158,6 +170,7 @@ final class Simulation {
         this.requests = requests;
         this.faults = faults;
         this.dir = dir;
+        this.snapshotDir = dir.resolve("snapshots");
         this.random = new Random(seed);
         this.versions = SimRules.versions(random);
         this.history = new RuleSetHistory(versions);
@@ -209,7 +222,7 @@ final class Simulation {
     // ---- the run ----
 
     private Stats run() throws IOException {
-        boot(Recovery.run(dir, history));
+        boot(recover());
         while (admitted < requests || !active.isEmpty()) {
             step++;
             clock.addAndGet(random.nextInt(200));
@@ -225,6 +238,8 @@ final class Simulation {
                 stepJournal();
             } else if (choice < 996) {
                 injectFault();
+            } else if (choice == 999) {
+                stepSnapshot();
             } else if (choice < 997) {
                 quiet();
                 long jump = random.nextInt(4) == 0 ? random.nextLong(3 * 3_600_000_000L) : random.nextLong(90_000_000);
@@ -245,6 +260,9 @@ final class Simulation {
                 lostRecords,
                 lastCheck.counterValues(),
                 lastCheck.gaps().size(),
+                snapshots,
+                snapshotRecoveries,
+                rejectedSnapshots,
                 fingerprint);
     }
 
@@ -252,7 +270,34 @@ final class Simulation {
         return faults.contains(fault);
     }
 
+    private Recovery recover() throws IOException {
+        Recovery recovery = Recovery.run(dir, snapshotDir, history, percent -> {});
+        snapshotRecoveries += recovery.report().snapshots() > 0 ? 1 : 0;
+        rejectedSnapshots += recovery.report().snapshotProblems().size();
+        return recovery;
+    }
+
+    /** Begins a snapshot of the next shard, or writes the one that the shard has finished meanwhile. */
+    private void stepSnapshot() throws IOException {
+        if (snapshot == null) {
+            snapshotShard = (snapshotShard + 1) % shardCount;
+            if (engine.shards().shard(snapshotShard).failure() == null) {
+                snapshot = TestSnapshots.output(bootId, shardCount, snapshotShard);
+                engine.shards().shard(snapshotShard).snapshot(snapshot);
+                log("snapshot of shard " + snapshotShard);
+            }
+        } else if (snapshot.state() == SnapshotOutput.State.DONE || snapshot.state() == SnapshotOutput.State.ABORTED) {
+            boolean written = TestSnapshots.write(snapshotDir, snapshot);
+            snapshots += written ? 1 : 0;
+            log("snapshot of shard " + snapshotShard + " written: " + written);
+            snapshot = null;
+        } else if (engine.shards().shard(snapshotShard).failure() != null) {
+            snapshot = null;
+        }
+    }
+
     private void boot(Recovery recovery) throws IOException {
+        snapshot = null;
         int shardQueue = has(Fault.FULL_QUEUE) && random.nextInt(4) == 0 ? 2 << random.nextInt(3) : 1_024;
         int journalQueue = has(Fault.FULL_QUEUE) && random.nextInt(4) == 0 ? 8 << random.nextInt(3) : 1_024;
         FaultHooks hooks = new FaultHooks() {
@@ -277,10 +322,13 @@ final class Simulation {
                     clock.set(Math.max(clock.get(), newest + 1));
                     return receiveClock;
                 });
-        journal = new TestJournal(engine.journal(), dir, shardCount, clock.get(), () -> nanos);
+        bootId = clock.incrementAndGet();
+        journal = new TestJournal(engine.journal(), dir, shardCount, bootId, () -> nanos);
         published.clear();
         log("boot with " + shardCount + " shards, queues " + shardQueue + "/" + journalQueue + ", rules v"
-                + rules.version() + ", " + recovery.report().decisions() + " decisions recovered");
+                + rules.version() + ", " + recovery.report().decisions() + " decisions recovered, "
+                + recovery.report().snapshots() + " snapshots used, "
+                + recovery.report().snapshotProblems());
     }
 
     private void admitOne() {
@@ -598,7 +646,7 @@ final class Simulation {
             return !answer.isDone() || !journaledBefore.contains(answer.join().decisionId());
         });
         known.keySet().retainAll(new HashSet<>(knownIds));
-        boot(Recovery.run(dir, history));
+        boot(recover());
     }
 
     // ---- checks on the journal ----
@@ -668,8 +716,13 @@ final class Simulation {
         if (events.isEmpty()) {
             return;
         }
+        checkCounters(replay.shards(), events);
+        checkCounters(recover().counters(), events);
+    }
+
+    private void checkCounters(ShardGroup recovered, List<JournaledDecision> events) {
         ShardGroup shards = new ShardGroup(shardCount, new CounterLayout(List.of()), QueueType.DEFAULT, 2);
-        shards.takeOver(replay.shards());
+        shards.takeOver(recovered);
         long now = clock.get();
         CounterLayout layout = new CounterLayout(SimRules.alwaysKept());
         ShardRequest probe = new ShardRequest(0, layout);
