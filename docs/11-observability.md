@@ -167,6 +167,7 @@ Columns: **type** (counter / gauge / histogram), **labels**, and **why it matter
 | `prahari_shard_queue_depth` | Gauge | `shard` | Messages waiting in each shard's queue. Near capacity means load shedding is about to start (FR-9). |
 | `prahari_shard_queue_capacity` | Gauge | `shard` | The queue's fixed size. Exists so dashboards and alerts can show depth as a percentage. |
 | `prahari_shard_service_seconds` | Histogram | `shard` | Time a shard takes to handle one "read then add" message, without the wait in its queue. If one shard is much slower than the others, look for a hot key (or a GC pause hitting that thread). |
+| `prahari_hot_key_share` | Gauge | `shard`, `rank` (`1` / `2` / `3`) | Part of the shard's messages taken by each of its three hottest keys in the last 10 seconds, 0 if there is none (FR-56). Labelled by **rank, not key**, to avoid high cardinality. The admin API names the keys (`GET /api/v1/hot-keys`, [05](05-api-spec.md) K1). |
 | `prahari_shard_messages_total` | Counter | `shard` | Messages handled. `rate()` of this gives **messages per second per shard**. Shards should be roughly equal; one shard far above the rest is the signature of a hot key. |
 | `prahari_shard_errors_total` | Counter | `shard` | Messages that failed because of a bug ([07](07-failure-modes.md) FM-SHD-5). The request got an overload fallback, and the shard counted nothing. Should be zero. |
 | `prahari_shard_alive` | Gauge | `shard` | 1, or 0 after the shard died of a bug ([07](07-failure-modes.md) FM-SHD-1). Prahari then ends by itself, so a 0 is rarely seen. |
@@ -188,7 +189,7 @@ Columns: **type** (counter / gauge / histogram), **labels**, and **why it matter
 | `prahari_journal_fsync_seconds` | Histogram | none | Time for each fsync. Slow fsync makes the crash-loss window bigger than NFR-5's 5 ms. |
 | `prahari_journal_commit_delay_seconds` | Histogram | none | Time from a record being handed to the writer until its fsync finished, for the oldest record of each group commit. This is the real-world measure of NFR-5 ("at most ~5 ms of decisions lost in a crash"). |
 | `prahari_journal_bytes_written_total` | Counter | none | Bytes written. `rate()` gives MB/s, which tells you how fast the disk will fill (runbook §8.3). |
-| `prahari_journal_records_written_total` | Counter | `type` (`DECISION`; V2 adds `OUTCOME`, `BLOCKLIST_CHANGE`) | Records written, by type. Together with the next metric it should match the decisions made. |
+| `prahari_journal_records_written_total` | Counter | none | Records written. Mostly decisions; the others are the messages between the parts of a split payee ([03](03-design-doc.md) §14.2). |
 | `prahari_journal_unrecorded_total` | Counter | none | Overload fallbacks that have no journal record, because the journal itself had no room ([07](07-failure-modes.md) FM-JRN-3). |
 | `prahari_journal_disk_used_bytes` | Gauge | none | Total size of all journal segments. |
 | `prahari_journal_disk_free_bytes` | Gauge | none | Free space on the disk holding the journal. |
@@ -250,7 +251,6 @@ Columns: **type** (counter / gauge / histogram), **labels**, and **why it matter
 | Metric | Type | Labels | Why it matters |
 |---|---|---|---|
 | `prahari_rollout_matches_total` | Counter | `rule_id`, `group` (`in_rollout` / `outside`) | Compares a rule's behaviour inside vs outside its rollout percentage (FR-36). |
-| `prahari_hot_key_share` | Gauge | `shard`, `rank` (1–10) | Share of the shard's traffic taken by its top keys (FR-56). Labelled by **rank, not key**, to avoid high cardinality. The actual key IDs of the current top keys are available from an admin endpoint and a periodic log line. |
 | `prahari_outcome_events_total` | Counter | `type` (`SUCCESS` / `FAILED` / `CHARGEBACK` / `FRAUD_CONFIRMED`) | Outcome events consumed from Kafka (FR-52). |
 | `prahari_outcome_consumer_lag_records` | Gauge | none | How far behind the Kafka consumer is. |
 | `prahari_outcome_event_age_seconds` | Histogram | none | How late outcome events arrive (event time vs receive time, FR-55). |
@@ -660,7 +660,7 @@ Only the `prometheus` actuator endpoint is exposed. All others are turned off (s
 3. **Explicit histogram buckets** (listed in §2.6) instead of Micrometer's large default set, with edges at 500 µs, 5 ms and 20 ms so alerts line up with the NFR targets and the time limit.
 4. **Extra metrics beyond the requested list**, needed by the alerts and runbook: late shard replies, idempotency conflicts and cache size, decision errors, queue capacities, journal commit delay, disk used/free, segment count, write errors, corrupt records, cold counters, profile counts, admin auth failures, shard sequence.
 5. **"Journal lag" (NFR-10)** is measured as `prahari_journal_commit_delay_seconds` (hand-off to fsync done) plus journal queue depth.
-6. **Hot keys (V2) are labelled by rank (1–10), not by key**, to avoid high cardinality. Key IDs are available through an admin endpoint and a periodic log line.
+6. **Hot keys are labelled by rank (1 to 3), not by key**, to avoid high cardinality. The admin API names the keys. They are not logged, because a log line lives longer than anyone needs to know them.
 7. **Logs:** JSON lines to stdout and a rolling file under `logs/`; plain text in the `dev` profile. Audit events use a separate logger named `prahari.audit`.
 8. **Fallback summaries and repeated errors are logged at most once every 10 seconds.** Shard threads never log.
 9. **A journal inspect command** (print a decision by `requestId` or sequence number) is built as part of M5, because the runbook relies on it.

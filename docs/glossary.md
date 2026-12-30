@@ -84,6 +84,8 @@
 | **CRC / checksum** | A small number computed from data, used to detect a corrupted or half-written record. |
 | **Idempotency** | Doing the same request twice has the same effect as doing it once. If the caller retries, counters must not double-count. |
 | **Hot key** | One key (like a giant merchant) receiving far more traffic than others, overloading its shard. |
+| **Split payee** | A hot payee whose counters exist once on every shard. A payment uses one of these parts; every 10 ms the parts tell each other what they counted. |
+| **Space-Saving** | A way to find the most frequent keys with a small table of fixed size: a new key takes the place, and the count, of the least frequent one. |
 | **Allocation-free** | Code that creates no new Java objects while running, so the garbage collector has nothing to clean up and doesn't pause. |
 | **GC (garbage collector)** | The part of Java that frees memory from objects no longer used. It can pause the program. |
 | **gRPC** | A fast way for services to call each other, using binary messages defined in `.proto` files. |

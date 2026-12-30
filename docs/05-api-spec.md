@@ -9,7 +9,7 @@
 | **Status** | Draft v1 |
 | **Owner** | Aira Jena |
 | **Last updated** | 2026-12-24 |
-| **Requirements** | FR-1 to FR-13, FR-22 to FR-24, FR-31 to FR-37, FR-42, FR-43, FR-46, FR-47, FR-58, FR-59 in the [requirements spec](02-requirements-spec.md) |
+| **Requirements** | FR-1 to FR-13, FR-22 to FR-24, FR-31 to FR-37, FR-42, FR-43, FR-46, FR-47, FR-56, FR-58, FR-59 in the [requirements spec](02-requirements-spec.md) |
 | **Related** | [03 Design doc](03-design-doc.md), [04 Rule language spec](04-rule-language-spec.md), [12 Security and privacy](12-security-and-privacy.md) |
 
 New words are explained the first time they appear. Everything else is in the [glossary](glossary.md).
@@ -977,7 +977,30 @@ Response `200 OK`:
 }
 ```
 
-### 3.9 Health
+### 3.9 Hot keys
+
+#### K1. Hot keys
+
+`GET /api/v1/hot-keys` — covers FR-56.
+
+The users, devices and payees that took the largest part of each shard's messages in the last full 10 seconds. At most 10 per shard, the hottest first. The metric `prahari_hot_key_share` shows the same shares without the IDs.
+
+Response `200 OK`:
+
+```json
+{
+  "items": [
+    { "shard": 3, "entity": "PAYEE", "id": "M0000001", "share": 0.31, "split": false },
+    { "shard": 0, "entity": "USER", "id": "U0004711", "share": 0.02, "split": false }
+  ]
+}
+```
+
+`share` is a lower limit: the key had at least this part of the shard's messages. `split` is `true` for a payee whose counters are spread over all shards. Such payees are named in the server's configuration (`prahari.split-payees`, or `PRAHARI_SPLIT_PAYEES`), which is read at the start.
+
+Errors: `503 NOT_READY`.
+
+### 3.10 Health
 
 #### H1. Health
 
@@ -1186,6 +1209,7 @@ The rule language has its own version number, recorded in every rule set (`langu
 | FR-37 (V2) | R5, V2-3, V2-4 |
 | FR-42, FR-43 | B1 to B5 |
 | FR-46 | all of §3 |
+| FR-56 | K1 |
 | FR-47 | §3.1 |
 | FR-58, FR-59 (V2) | V2-1, R5 |
 

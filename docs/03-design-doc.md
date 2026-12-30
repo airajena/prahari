@@ -134,6 +134,7 @@ If the deadline passes at step 7, or a shard's queue is full at step 6, Prahari 
 | Request handlers | One virtual thread per request | Steps 1–10 of §3 | Yes (waiting for shards is fine on a virtual thread) |
 | Shard owners | N platform threads (default: half the CPU cores, at least 2) | Counter reads and updates | **Never.** No I/O, no locks, no logging on the hot path |
 | Journal writer | 1 platform thread | Batch writes + fsync | Yes (disk I/O, but off the request path) |
+| Merge (only with split payees) | 1 platform thread | Every 10 ms tells the parts of a split payee about each other (§14.2) | Sleeps between rounds, never waits for a shard |
 | Back-test worker | 1 platform thread, low priority | Replays journal for back-tests | Yes |
 | Admin (Spring MVC) | Virtual threads | REST requests | Yes |
 | Kafka outcome consumer (V2) | 1 | Turns outcome events into shard messages | Yes |
@@ -318,9 +319,27 @@ In V2, only §14.2, §14.3 and snapshots (§13) are built. The assistant may com
 A live rule can have `rolloutPercent` (0–100) and a `segment` filter (for example `merchant_category == "P2P"`). A user is "in" if `hash(userId, ruleId) mod 100 < rolloutPercent`. That's stable: the same user stays in or out as the percentage grows. Users outside the rollout get the rule evaluated as shadow, so metrics compare both groups.
 
 ### 14.2 Hot keys (FR-56, FR-57)
-- **Detect:** each shard tracks the heaviest keys with a small fixed-size "top-K" table (the Space-Saving method, which is simple counting). Heavy keys are exposed as metrics.
-- **Split:** for count and sum counters, a key flagged hot in configuration is split into `k` sub-keys (`P9#0 … P9#k-1`) spread over shards. Writes go to one sub-key, and reads add up all sub-keys (more scatter, but spread load).
-- **Distinct counters can't be split by adding** (sets don't add). For giant merchants they saturate at the cap. Rules should check `saturated` (for example, mule rules skip saturated payees). This is a pragmatic business answer: huge merchants are not mules.
+
+**Detect.** Each shard keeps a table of 64 keys (the Space-Saving method: a key without a place takes the one with the lowest count). It looks at one message in eight, starts again every 10 seconds, and publishes at most 10 keys. A reported share is a lower limit. The metric `prahari_hot_key_share` shows shares by rank, and `GET /api/v1/hot-keys` names the keys.
+
+**Why the usual split does not help here.** The textbook answer is `k` sub-keys: write to one, read all of them. But Prahari reads before it adds, for *every* payment ([ADR-006](adr/ADR-006-attempt-counters.md)). Each shard would still get a message for each payment of the hot payee, so nothing would be spread.
+
+**Split.** A payee named in `prahari.split-payees` gets one *part* on every shard. A payment asks only one part, chosen by the payer's hash, and adds to it. Every 10 ms the merge thread tells each part what the other parts have counted since the last time: one count and one sum per 5-second slice and checkpoint. So:
+
+```
+payments of the giant payee        every 10 ms
+payer U1 ──► part 0 (shard 0) ───┐
+payer U2 ──► part 1 (shard 1) ───┼──► merge thread ──► "+37 payments, +₹41,200" to every other part
+payer U3 ──► part 2 (shard 2) ───┘
+```
+
+- **Messages:** instead of one shard with all `n` payments per second, each of `N` shards gets `n / N`, plus one or two hundred merge messages.
+- **What it costs:** a part knows its own payments at once and those of the others some 10 ms later. For a rule about a giant merchant that is nothing. After a crash, a few milliseconds of payments can be missing in the other parts.
+- **Replay stays exact.** A merge is an ordinary shard message with a `shardSeq`, and it is journaled (`PAYEE_MERGE`, [06](06-data-and-storage.md) §3.7). Recovery, snapshots and back-tests need no special case for it.
+- **Distinct payers can't be merged by adding** (sets don't add). A split payee's payers are not counted at all; the counter reads as saturated at the cap, which is what it would soon be. Mule rules must check `saturated`. That is a pragmatic business answer: huge merchants are not mules.
+- **Only payees, only by configuration, read at the start.** A user or a device with this much traffic is an attack, not a customer; the answer to that is a rule. A payee that is split for the first time starts with empty counters, like a new counter does, and so does one whose number of parts changes with the number of shards.
+
+Why it is built this way: [ADR-013](adr/ADR-013-split-payees-exchange-sums.md).
 
 ### 14.3 Outcome feed and blocklists (FR-52 to FR-55)
 - A Kafka consumer thread reads the `payment-outcomes` topic: `SUCCESS`, `FAILED`, `CHARGEBACK`, `FRAUD_CONFIRMED`, each with the original `requestId` and an **event time**.

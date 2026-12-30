@@ -104,5 +104,6 @@ Links to design doc sections, requirement IDs and other ADRs.
 | [ADR-010](ADR-010-twelve-bucket-windows.md) | 12 buckets per counter window | Accepted |
 | [ADR-011](ADR-011-money-as-paise.md) | Money as `long` paise | Accepted |
 | [ADR-012](ADR-012-virtual-threads-for-requests.md) | Virtual threads for requests; platform threads for shards | Accepted |
+| [ADR-013](ADR-013-split-payees-exchange-sums.md) | The parts of a hot payee exchange sums; a payment asks only one | Accepted |
 
 Unfamiliar words? See the [glossary](../glossary.md).

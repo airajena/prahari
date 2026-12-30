@@ -518,7 +518,7 @@ After the header, the file is a sequence of records. Every record, of every type
 | Field | Meaning |
 |---|---|
 | `length` | Number of bytes in `type` + `payload`. Does not count itself or the CRC. Must be between 1 and 65,536. |
-| `type` | `1` = `DECISION` (V1). V2 adds `2` = `OUTCOME`, `3` = `BLOCKLIST_CHANGE`, and `4` = `BACKFILL_MARKER` (reserved, not built). `5` was planned for snapshots and is not used. **`0` is never valid**, so a run of zero bytes is always detected as "not a record". |
+| `type` | `1` = `DECISION` (V1). V2 adds `2` = `OUTCOME`, `3` = `BLOCKLIST_CHANGE`, and `4` = `BACKFILL_MARKER` (reserved, not built). `5` was planned for snapshots and is not used. `6` = `PAYEE_MERGE`. **`0` is never valid**, so a run of zero bytes is always detected as "not a record". |
 | `payload` | The record's content, described below. |
 | `crc` | CRC32C over `length` + `type` + `payload`. Java has it built in (`java.util.zip.CRC32C`), and modern CPUs compute it in hardware. Covering `length` too means a damaged length is caught. |
 
@@ -605,10 +605,13 @@ All use the same frame (§3.4) and start with `payloadVersion u8`.
 |---|---|---|
 | `2` **OUTCOME** | A payment outcome from Kafka was applied (FR-52, FR-53, FR-55). | `globalSeq i64`, `receiveTimeMicros i64`, `eventTimeMicros i64` (when the outcome really happened), `outcomeType u8` (`SUCCESS`, `FAILED`, `CHARGEBACK`, `FRAUD_CONFIRMED`), `amountPaise i64`, `kafkaPartition u16`, `kafkaOffset i64`, `lateStatus u8` (on time / late but in window / dropped as too old), `originalRequestId str16`, `userId str16`, `payeeId str16`, `deviceId str16`, then `shardTouches` (same encoding as `DECISION`). |
 | `3` **BLOCKLIST_CHANGE** | A device or payee was added to or removed from a blocklist (FR-54). | `globalSeq i64`, `receiveTimeMicros i64`, `listType u8` (DEVICE, PAYEE), `op u8` (ADD, REMOVE), `entityId str16`, `keyHash i64`, `sourceType u8` (FRAUD_CONFIRMED, ADMIN), `sourceRef str16`, `shardId u16`, `shardSeq i64`. |
+| `6` **PAYEE_MERGE** | One part of a split payee was told what the other parts have counted (FR-57, [03](03-design-doc.md) §14.2). | `flags u8` (bit 2 as in `DECISION`), `globalSeq i64`, `receiveTimeMicros i64`, `ruleSetVersion i64`, `eventTimeMicros i64` (of the newest of these payments), `checkpoint u8`, `count i64`, `amountPaise i64`, then `shardTouches` with exactly one shard and one key. |
 | `4` **BACKFILL_MARKER** | A backfilled counter was merged into the live shards (FR-37). | `globalSeq i64`, `receiveTimeMicros i64`, `ruleSetVersion i64`, `counterSpec str16`, `sourceFromMicros i64`, `sourceToMicros i64`, then `u16` count and per shard: `shardId u16`, `liveStartShardSeq i64` (first shard event where the counter was kept live), `mergeShardSeq i64` (the shard event number of the merge message). |
 
 Notes:
 
+- **Every type begins like a `DECISION`**: `payloadVersion u8`, `flags u8`, `globalSeq i64`, `receiveTimeMicros i64`. So the reader can skip by time without knowing the type.
+- **A split payee's key.** In a `DECISION` of a split payee, the payee key in `shardTouches` is the hash of one part, not of the payee: over a type byte of its own, the ID, the number of the part (`i32`), and an `i32` that is raised from 0 until the hash falls on the shard with the part's number. That is how a replay knows that the payers were not counted.
 - **Outcomes and blocklist changes go through the shards**, just like decisions. That gives them shard sequence numbers, so recompute stays exact ([03 Design doc](03-design-doc.md) §14.3).
 - **Blocklist flags live on the key inside its shard.** A blocklisted key is never evicted. On recovery, Prahari first loads blocklist entries from Postgres that were active *at the replay start time*, then replays `BLOCKLIST_CHANGE` records in order. That way a decision made before a block is rebuilt as "not blocked", matching what really happened.
 - **Kafka offsets come from the journal.** After a restart, the consumer starts from the highest `kafkaOffset` + 1 found in `OUTCOME` records per partition, not from Kafka's own committed offset. The journal is the single truth for "what has been applied", so an outcome is never applied twice.
