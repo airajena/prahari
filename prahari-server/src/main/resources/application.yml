@@ -71,6 +71,9 @@ prahari:
   data-dir: ${PRAHARI_DATA_DIR:data}
   # Time between two snapshots of the counters. A restart replays the journal since the last one.
   snapshot-interval: 5m
+  # IDs of payees that get too many payments for one shard, separated by commas. GET /api/v1/hot-keys finds them.
+  # Their distinct payers are not counted any more and read as saturated, so check that the rules skip those.
+  split-payees: ${PRAHARI_SPLIT_PAYEES:}
   # Where the simulator writes its label files. Back-tests read them from here and nowhere else.
   labels-dir: ${PRAHARI_LABELS_DIR:data/sim}
   # name:hash,name:hash - made by the generateApiKey task

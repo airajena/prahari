@@ -45,7 +45,7 @@ final class JournalMetrics implements JournalListener {
                 50_000,
                 100_000);
         bytes = metrics.counter("prahari.journal.bytes.written");
-        records = metrics.counter("prahari.journal.records.written", "type", "DECISION");
+        records = metrics.counter("prahari.journal.records.written");
         errors = metrics.counter("prahari.journal.write.errors");
     }
 

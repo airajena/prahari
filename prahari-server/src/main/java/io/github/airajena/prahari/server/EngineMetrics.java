@@ -7,6 +7,7 @@ import io.github.airajena.prahari.core.decision.DecisionStats;
 import io.github.airajena.prahari.core.decision.Fallback;
 import io.github.airajena.prahari.core.rule.CompiledRule;
 import io.github.airajena.prahari.core.rule.RuleMode;
+import io.github.airajena.prahari.core.shard.HotKey;
 import io.github.airajena.prahari.core.shard.Shard;
 import io.github.airajena.prahari.core.stats.Histogram;
 import io.prometheus.metrics.model.registry.MultiCollector;
@@ -24,6 +25,7 @@ import java.io.File;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.Arrays;
+import java.util.List;
 import java.util.function.ToLongFunction;
 import org.springframework.stereotype.Component;
 
@@ -35,6 +37,8 @@ import org.springframework.stereotype.Component;
  */
 @Component
 class EngineMetrics implements MultiCollector {
+
+    private static final int HOT_KEY_RANKS = 3;
 
     private final EngineHost host;
 
@@ -203,7 +207,22 @@ class EngineMetrics implements MultiCollector {
             drops.dataPoint(point(
                     shard.stats().outOfWindowDrops(), "shard", Integer.toString(shard.id()), "source", "request"));
         }
+        var hot = GaugeSnapshot.builder()
+                .name("prahari_hot_key_share")
+                .help("Part of the shard's messages that its hottest keys take. GET /api/v1/hot-keys names them");
+        for (Shard shard : shards) {
+            List<HotKey> hottest = shard.stats().hottestKeys();
+            for (int rank = 1; rank <= HOT_KEY_RANKS; rank++) {
+                hot.dataPoint(level(
+                        rank <= hottest.size() ? hottest.get(rank - 1).share() : 0,
+                        "shard",
+                        Integer.toString(shard.id()),
+                        "rank",
+                        Integer.toString(rank)));
+            }
+        }
         all.metricSnapshot(service.build())
+                .metricSnapshot(hot.build())
                 .metricSnapshot(alive.build())
                 .metricSnapshot(heartbeat.build())
                 .metricSnapshot(drops.build())

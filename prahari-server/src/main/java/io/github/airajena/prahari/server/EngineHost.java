@@ -20,6 +20,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 import org.springframework.beans.factory.ObjectProvider;
@@ -38,6 +39,7 @@ public class EngineHost {
     private final MeterRegistry metrics;
     private final StartupReport startup;
     private final Duration snapshotInterval;
+    private final Set<String> splitPayees;
     private DataDir dataDir;
     private volatile int recoveryPercent;
     private volatile Running running;
@@ -48,12 +50,14 @@ public class EngineHost {
             ObjectProvider<FaultHooks> hooks,
             MeterRegistry metrics,
             StartupReport startup,
-            @Value("${prahari.snapshot-interval}") Duration snapshotInterval) {
+            @Value("${prahari.snapshot-interval}") Duration snapshotInterval,
+            @Value("${prahari.split-payees}") Set<String> splitPayees) {
         this.dataPath = dataPath;
         this.hooks = hooks.getIfAvailable(() -> FaultHooks.NONE);
         this.metrics = metrics;
         this.startup = startup;
         this.snapshotInterval = snapshotInterval;
+        this.splitPayees = Set.copyOf(splitPayees);
     }
 
     /** Whether an earlier run left a journal. */
@@ -84,7 +88,7 @@ public class EngineHost {
         startup.phaseDone("replay", report.took().toNanos());
 
         long from = System.nanoTime();
-        EngineConfig config = EngineConfig.defaults();
+        EngineConfig config = EngineConfig.defaults().withSplitPayees(splitPayees);
         DecisionEngine engine = recovery.engine(config, published.getLast(), profiles, hooks);
         startup.phaseDone("idempotency", System.nanoTime() - from);
         long bootId = TimeUnit.MILLISECONDS.toMicros(System.currentTimeMillis());
@@ -117,6 +121,11 @@ public class EngineHost {
             throw new ApiException(ErrorCode.NOT_READY, "Prahari is still starting. See GET /api/v1/health.");
         }
         return now.engine();
+    }
+
+    /** Payees whose counters are spread over all shards. */
+    Set<String> splitPayees() {
+        return splitPayees;
     }
 
     public boolean isRunning() {
