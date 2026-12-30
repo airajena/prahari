@@ -64,6 +64,8 @@ final class ThreadedRun {
     private final Decision[] answers;
     private final AtomicIntegerArray sends;
     private final AtomicLong jumped = new AtomicLong(1_766_000_000_000_000L);
+    private final Object feeding = new Object();
+    private volatile boolean aboutToJump;
     private final long startNanos = System.nanoTime();
     private int version = 1;
     private int profileVersion = 1;
@@ -190,8 +192,7 @@ final class ThreadedRun {
                 }
                 return;
             }
-            waitForJournal(engine);
-            jumped.addAndGet(random.nextLong(3 * 3_600_000_000L));
+            jumpAhead(engine);
         }
         feedStops.set(true);
         feed.join();
@@ -221,8 +222,11 @@ final class ThreadedRun {
                     now() - late,
                     partition,
                     next[partition]);
-            if (engine.outcomes().apply(outcome, stops::get)) {
-                next[partition]++;
+            synchronized (feeding) {
+                // With a dead shard it would never begin, and never let go of the lock.
+                if (engine.outcomes().apply(outcome, () -> stops.get() || aboutToJump)) {
+                    next[partition]++;
+                }
             }
             LockSupport.parkNanos(100_000);
         }
@@ -252,6 +256,20 @@ final class ThreadedRun {
         if (faults.contains(Fault.PROFILE_RELOAD)) {
             LockSupport.parkNanos(random.nextInt(5_000_000));
             engine.publish(SimRules.profiles(++profileVersion));
+        }
+    }
+
+    /**
+     * Hours without traffic. No event may be half done meanwhile: it would come hours late to the journal, which
+     * a reader rightly takes for a lost one.
+     */
+    private void jumpAhead(DecisionEngine engine) {
+        aboutToJump = true;
+        synchronized (feeding) {
+            aboutToJump = false;
+            waitForJournal(engine);
+            jumped.addAndGet(random.nextLong(3 * 3_600_000_000L));
+            waitForJournal(engine); // a merge of a split payee may have begun just before the jump
         }
     }
 
