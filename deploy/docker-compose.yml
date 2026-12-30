@@ -32,6 +32,33 @@ services:
       timeout: 3s
       retries: 10
 
+  # What became of payments. Prahari works without it, see PRAHARI_KAFKA_SERVERS.
+  kafka:
+    image: apache/kafka:4.4.0
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://localhost:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT
+      # Topics are created when somebody first uses them.
+      KAFKA_NUM_PARTITIONS: 3
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      # Kafka would take 1 GB, more than Docker's small virtual machine on a laptop can spare.
+      KAFKA_HEAP_OPTS: -Xms256m -Xmx384m
+    ports:
+      - "127.0.0.1:9092:9092"
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null"]
+      interval: 10s
+      timeout: 10s
+      retries: 10
+
   prometheus:
     image: prom/prometheus:v3.17.0
     volumes:
@@ -67,4 +94,5 @@ services:
       retries: 10
 
 volumes:
+  kafka-data:
   postgres-data:

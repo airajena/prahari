@@ -18,6 +18,10 @@ testcontainers = "2.0.5"
 lettuce = "7.9.0.RELEASE"
 grpc = "1.86.0"
 protobuf = "4.37.1"
+# The version that Spring Boot names
+kafka = "4.4.0"
+# The version that the Kafka client brings
+slf4j = "1.7.36"
 protobufPlugin = "0.10.1"
 
 [libraries]
@@ -49,8 +53,11 @@ spring-boot-test = { module = "org.springframework.boot:spring-boot-test" }
 spring-boot-webmvc = { module = "org.springframework.boot:spring-boot-starter-webmvc" }
 flyway-postgresql = { module = "org.flywaydb:flyway-database-postgresql" }
 micrometer-prometheus = { module = "io.micrometer:micrometer-registry-prometheus" }
+slf4j-nop = { module = "org.slf4j:slf4j-nop", version.ref = "slf4j" }
+kafka-clients = { module = "org.apache.kafka:kafka-clients", version.ref = "kafka" }
 lettuce = { module = "io.lettuce:lettuce-core", version.ref = "lettuce" }
 testcontainers = { module = "org.testcontainers:testcontainers", version.ref = "testcontainers" }
+testcontainers-kafka = { module = "org.testcontainers:testcontainers-kafka", version.ref = "testcontainers" }
 testcontainers-postgresql = { module = "org.testcontainers:testcontainers-postgresql", version.ref = "testcontainers" }
 
 [plugins]

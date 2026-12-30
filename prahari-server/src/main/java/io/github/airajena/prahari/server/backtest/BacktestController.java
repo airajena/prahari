@@ -8,6 +8,7 @@ import io.github.airajena.prahari.core.backtest.BacktestResult.Outcome;
 import io.github.airajena.prahari.core.backtest.BacktestResult.ScenarioCount;
 import io.github.airajena.prahari.core.backtest.BacktestResult.Warning;
 import io.github.airajena.prahari.core.backtest.DetectionReport;
+import io.github.airajena.prahari.core.counter.CounterSpec;
 import io.github.airajena.prahari.core.rule.RuleAction;
 import io.github.airajena.prahari.server.backtest.BacktestJob.Candidate;
 import io.github.airajena.prahari.server.backtest.BacktestJob.Status;
@@ -126,12 +127,15 @@ class BacktestController {
                     OutcomeView.of(outcome, labelled),
                     outcome.counters().stream()
                             .map(use -> new CounterUse(
-                                    use.counter().ruleText() + " at "
-                                            + use.counter().checkpoint(),
-                                    use.live() ? Source.LIVE : Source.RECOMPUTED_NOT_LIVE))
+                                    text(use.counter()), use.live() ? Source.LIVE : Source.RECOMPUTED_NOT_LIVE))
                             .toList(),
                     outcome.sampleRequestIds());
         }
+    }
+
+    /** As in the warnings of a publish. Counters of outcomes belong to no checkpoint. */
+    private static String text(CounterSpec counter) {
+        return counter.event().isOutcome() ? counter.ruleText() : counter.ruleText() + " at " + counter.event();
     }
 
     record Range(Instant from, Instant to) {}

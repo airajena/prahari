@@ -17,11 +17,13 @@ dependencies {
     implementation(libs.spring.boot.actuator)
     implementation(libs.flyway.postgresql)
     implementation(libs.micrometer.prometheus)
+    implementation(libs.kafka.clients)
     runtimeOnly(libs.postgresql)
 
     testImplementation(project(":prahari-sim"))
     testImplementation(libs.spring.boot.test)
     testImplementation(libs.testcontainers.postgresql)
+    testImplementation(libs.testcontainers.kafka)
     testImplementation(libs.postgresql)
 }
 

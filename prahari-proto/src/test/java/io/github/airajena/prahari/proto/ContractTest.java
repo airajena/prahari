@@ -22,7 +22,7 @@ class ContractTest {
 
     /**
      * Callers were compiled against these names, numbers and types. A line in {@code v1-contract.txt} may
-     * never change or go away; a new field or value gets a new line (05 §5.1).
+     * never change or go away; a new field or value gets a new line (05 §6.1).
      */
     @Test
     void nothingThatCallersRelyOnHasChanged() throws IOException {

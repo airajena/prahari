@@ -265,6 +265,7 @@ public class BacktestWorker {
                     job.onlyRecordedFacts(),
                     new RuleSetHistory(publisher.published()),
                     profiles::find,
+                    host.engine().blocklist(),
                     labels,
                     MAX_BYTES);
             long[] reported = {System.nanoTime()};

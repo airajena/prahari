@@ -51,6 +51,9 @@ management:
         "[jvm.gc.pause]": 1ms, 5ms, 20ms, 100ms, 500ms
 
 logging:
+  level:
+    # Its clients write a line for every failed try. OutcomeConsumer says it once.
+    org.apache.kafka: error
   file:
     name: ${PRAHARI_LOG_DIR:logs}/prahari.log
   logback:
@@ -74,6 +77,9 @@ prahari:
   # IDs of payees that get too many payments for one shard, separated by commas. GET /api/v1/hot-keys finds them.
   # Their distinct payers are not counted any more and read as saturated, so check that the rules skip those.
   split-payees: ${PRAHARI_SPLIT_PAYEES:}
+  outcomes:
+    # host:port of Kafka, which tells what became of payments (topic payment-outcomes). Empty: no feed.
+    bootstrap-servers: ${PRAHARI_KAFKA_SERVERS:}
   # Where the simulator writes its label files. Back-tests read them from here and nowhere else.
   labels-dir: ${PRAHARI_LABELS_DIR:data/sim}
   # name:hash,name:hash - made by the generateApiKey task

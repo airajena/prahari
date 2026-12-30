@@ -204,8 +204,7 @@ class EngineMetrics implements MultiCollector {
                 .name("prahari_counter_out_of_window_drops")
                 .help("Events that a counter ignored because they were older than its window");
         for (Shard shard : shards) {
-            drops.dataPoint(point(
-                    shard.stats().outOfWindowDrops(), "shard", Integer.toString(shard.id()), "source", "request"));
+            drops.dataPoint(point(shard.stats().outOfWindowDrops(), "shard", Integer.toString(shard.id())));
         }
         var hot = GaugeSnapshot.builder()
                 .name("prahari_hot_key_share")

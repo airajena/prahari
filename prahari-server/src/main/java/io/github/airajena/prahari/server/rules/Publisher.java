@@ -216,7 +216,8 @@ public class Publisher {
             }
             warnings.add(new Warning(
                     "COLD_COUNTER",
-                    counter.ruleText() + " at " + counter.checkpoint()
+                    counter.ruleText()
+                            + (counter.event().isOutcome() ? "" : " at " + counter.event())
                             + " was not kept before this publish. It starts at 0 and is fully warm after "
                             + words(counter.window()) + ".",
                     null,

@@ -5,6 +5,8 @@ import io.github.airajena.prahari.core.rule.RuleSet;
 import io.github.airajena.prahari.server.backtest.BacktestWorker;
 import io.github.airajena.prahari.server.decision.DecisionPort;
 import io.github.airajena.prahari.server.decision.WarmUp;
+import io.github.airajena.prahari.server.outcomes.BlocklistService;
+import io.github.airajena.prahari.server.outcomes.OutcomeConsumer;
 import io.github.airajena.prahari.server.profiles.ProfileReloader;
 import io.github.airajena.prahari.server.rules.Publisher;
 import java.util.List;
@@ -30,6 +32,8 @@ class Startup implements ApplicationRunner {
     private final WarmUp warmUp;
     private final DecisionPort port;
     private final BacktestWorker backtests;
+    private final BlocklistService blocklist;
+    private final OutcomeConsumer outcomes;
     private final StartupReport report;
 
     Startup(
@@ -39,6 +43,8 @@ class Startup implements ApplicationRunner {
             WarmUp warmUp,
             DecisionPort port,
             BacktestWorker backtests,
+            BlocklistService blocklist,
+            OutcomeConsumer outcomes,
             StartupReport report) {
         this.publisher = publisher;
         this.profiles = profiles;
@@ -46,6 +52,8 @@ class Startup implements ApplicationRunner {
         this.warmUp = warmUp;
         this.port = port;
         this.backtests = backtests;
+        this.blocklist = blocklist;
+        this.outcomes = outcomes;
         this.report = report;
     }
 
@@ -58,12 +66,14 @@ class Startup implements ApplicationRunner {
         ProfileSet current = profiles.loadForStart();
         report.phaseDone("profiles", System.nanoTime() - rulesLoaded);
         host.start(published, current);
+        blocklist.loadForStart();
         long recovered = System.nanoTime();
         warmUp.run(host.engine());
         report.phaseDone("warm_up", System.nanoTime() - recovered);
         port.open();
         report.allDone(System.nanoTime() - from);
         backtests.start();
+        outcomes.start();
         LOG.atInfo()
                 .addKeyValue("ruleSetVersion", published.getLast().version())
                 .addKeyValue("profileVersion", current.version())

@@ -20,6 +20,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
@@ -144,6 +145,12 @@ public class EngineHost {
     /** Only when running. */
     public Duration journalLag() {
         return Duration.ofNanos(running.journal().lagNanos());
+    }
+
+    /** The newest outcomes that a crash cannot take away any more, per partition of the feed. */
+    public Map<Integer, Long> outcomesOnDisk() {
+        Running now = running;
+        return now == null ? Map.of() : now.journal().outcomesOnDisk();
     }
 
     public Path journalDir() {
