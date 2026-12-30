@@ -39,7 +39,7 @@ Prahari is **one Java process**. A decision never leaves the process (apart from
 flowchart LR
     P[Prahari process<br/>Micrometer meters] -- "/actuator/prometheus<br/>(scraped every 5 s)" --> PROM[(Prometheus<br/>stores time series)]
     PROM --> GRAF[Grafana<br/>dashboards]
-    PROM --> ALERT[Alert rules<br/>not built]
+    PROM --> ALERT[Alert rules<br/>alerts.yml]
     P -- JSON log lines --> LOGS[(stdout + logs/ folder)]
     P -- every decision --> J[(Journal<br/>the per-decision record)]
 ```
@@ -171,7 +171,7 @@ Columns: **type** (counter / gauge / histogram), **labels**, and **why it matter
 | `prahari_shard_messages_total` | Counter | `shard` | Messages handled. `rate()` of this gives **messages per second per shard**. Shards should be roughly equal; one shard far above the rest is the signature of a hot key. |
 | `prahari_shard_errors_total` | Counter | `shard` | Messages that failed because of a bug ([07](07-failure-modes.md) FM-SHD-5). The request got an overload fallback, and the shard counted nothing. Should be zero. |
 | `prahari_shard_alive` | Gauge | `shard` | 1, or 0 after the shard died of a bug ([07](07-failure-modes.md) FM-SHD-1). Prahari then ends by itself, so a 0 is rarely seen. |
-| `prahari_shard_heartbeat_age_seconds` | Gauge | `shard` | How long the shard has been busy with its current message. Normally some microseconds or 0. If it keeps growing, the shard hangs (FM-SHD-2). |
+| `prahari_shard_heartbeat_age_seconds` | Gauge | `shard` | How long ago the thread of the shard last gave a sign of life. It gives one with every message, and every 10 ms if there is none, so some milliseconds are normal. If it keeps growing, the thread hangs (FM-SHD-2). |
 | `prahari_shard_keys` | Gauge | `shard` | Number of counter keys held. Tracks memory use (NFR-6). It should rise and then level off as eviction catches up. |
 | `prahari_shard_evictions_total` | Counter | `shard` | Keys removed after 26 hours with no events, measured in event time (FR-20). If this stays at zero for more than a day while keys grow, the eviction sweep is broken (runbook §8.6). |
 | `prahari_distinct_saturations_total` | Counter | `shard` | Values that a distinct counter did not count because it already had 10,000 (FR-21). Expected for giant payees. A sudden rise can mean a rule is tracking the wrong thing. |
@@ -359,9 +359,6 @@ Specific rules:
 
 Two dashboards, both stored as JSON files in the repo under `deploy/grafana/dashboards/` and loaded automatically by Grafana's provisioning when Docker Compose starts.
 
-- **V1:** basic versions of both dashboards, committed in `deploy/`. Good enough for development and for screenshots in the README.
-- **Designed, not planned:** polished dashboards (consistent units, thresholds coloured, descriptions on every panel, rule-set publish annotations) plus the alerts in §6.
-
 ### 5.1 "Prahari: Overview" dashboard
 
 The first screen on-call looks at. It answers: "Is Prahari healthy, and are decisions sensible?"
@@ -380,6 +377,12 @@ The first screen on-call looks at. It answers: "Is Prahari healthy, and are deci
 | 10 | Heap; GC pauses (two panels) | Heap used vs 2 GB line; GC pause p99 | JVM metrics |
 | 11 | CPU | Process and system CPU | JVM metrics |
 | 12 | Last recovery | Stat: total recovery seconds (60 s threshold) | `prahari_recovery_duration_seconds{phase="total"}` |
+| 13 | Alerts | What fires, and since when, at the top of the dashboard | `ALERTS{alertstate="firing"}` |
+| 14 | Rules in rollout | For how many percent of the payers each partly live rule is live | `prahari_rule_rollout_percent < 100` |
+| 15 | Matches inside and outside of the rollout | The same rules: matches that count, and matches that only show what 100% would do | `prahari_rule_matches_total` |
+| 16 | Outcomes per second | `SUCCESS`, `FAILED`, `CHARGEBACK`, `FRAUD_CONFIRMED` | `rate(prahari_outcome_events_total[...])` |
+| 17 | Outcomes waiting | Messages in Kafka that Prahari has not read | `prahari_outcome_consumer_lag_records` |
+| 18 | Blocklist and refused outcomes | Stat: devices, payees, unusable messages | `prahari_blocklist_entries`, `prahari_outcomes_dlq_total` |
 
 Every time-series panel shows an **annotation** (a vertical line) whenever `prahari_ruleset_version` changes, so "the BLOCK rate jumped right after publish 42" is obvious at a glance.
 
@@ -409,12 +412,15 @@ The second screen, for digging into *why* the overview looks bad.
 | 12 | Disk | Used, free, and a "days until full" estimate | `prahari_journal_disk_*` |
 | 13 | Journal errors | Write errors and corrupt records by kind | the two counters |
 | 14 | Back-tests (two panels) | Jobs queued/running; replay records per second | `prahari_backtest_*` |
+| 15 | Hottest key's share | Per shard, the part of its messages that one key takes | `prahari_hot_key_share{rank="1"}` |
+| 16 | Age of the last snapshot | Per shard | `prahari_snapshot_age_seconds` |
+| 17 | Snapshot pause, p99 | How long a snapshot held up one message | `prahari_snapshot_pause_seconds` |
+| 18 | Snapshots and backfills since the start | Stat: good and failed ones | `prahari_snapshots_total`, `prahari_backfill_duration_seconds` |
 
-Snapshots, hot keys and the outcome feed have metrics (§3.2, §3.4, §3.5), but no panels yet. Grafana's *Explore* page shows them.
 
 ---
 
-## 6. Alerts (designed, not built)
+## 6. Alerts
 
 An **alert** is a rule that Prometheus checks continuously, such as "p99 latency above 5 ms for 5 minutes". When it's true, the alert **fires**.
 
@@ -422,68 +428,45 @@ An **alert** is a rule that Prometheus checks continuously, such as "p99 latency
 - **Severity `warning`** means "look at it soon: something is degrading".
 - **`for: 5m`** means the condition must stay true for 5 minutes before firing. This stops alerts flapping on short blips.
 
-Alert rules live in `deploy/prometheus/alerts.yml`. For a portfolio project, firing alerts are shown in the Prometheus and Grafana UIs. Sending them to email or Slack through Alertmanager is optional.
+The rules are in [`deploy/prometheus/alerts.yml`](../deploy/prometheus/alerts.yml), which is also the place to read the exact expressions. Firing alerts are at the top of the Overview dashboard and at http://localhost:9091/alerts. Nothing sends them to a phone: that would be one more program (Alertmanager), and nobody is on call.
 
-Every alert links to its runbook section (§8).
+**Alerts are tested like code.** [`alerts-test.yml`](../deploy/prometheus/alerts-test.yml) plays made-up metrics to every rule and checks when it fires, when it does not, and what it says. CI runs it on every push. In the [game day](#9-game-day) every alert also fired for a real reason.
 
-| Alert | Condition (PromQL) | For | Severity | Runbook |
+| Alert | Fires when | For | Severity | Runbook |
 |---|---|---|---|---|
-| **LatencyP99High** | `histogram_quantile(0.99, sum by (le) (rate(prahari_decision_latency_seconds_bucket[5m]))) > 0.005` | 5m | warning | §8.1 |
-| **LatencyP99NearDeadline** | same expression `> 0.015` (75% of the 20 ms time limit) | 2m | critical | §8.1 |
-| **FallbackRateHigh** | `sum(rate(prahari_fallbacks_total[5m])) / sum(rate(prahari_decisions_total[5m])) > 0.01` | 5m | critical | §8.2 |
-| **ShardQueueNearFull** | `max by (shard) (prahari_shard_queue_depth / prahari_shard_queue_capacity) > 0.8` | 1m | warning | §8.2 |
-| **JournalFsyncSlow** | `histogram_quantile(0.99, sum by (le) (rate(prahari_journal_fsync_seconds_bucket[5m]))) > 0.02` | 5m | warning | §8.3 |
-| **JournalBacklog** | `prahari_journal_queue_depth / prahari_journal_queue_capacity > 0.5` | 1m | critical | §8.3 |
-| **JournalWriteErrors** | `increase(prahari_journal_write_errors_total[5m]) > 0` | 0m | critical | §8.3 |
-| **JournalDiskFillingUp** | `predict_linear(prahari_journal_disk_free_bytes[6h], 24*3600) < 0` | 30m | warning | §8.3 |
-| **RecoveryTooSlow** | `prahari_recovery_duration_seconds{phase="total"} > 60 and on() process_uptime_seconds < 600` | 0m | warning | §8.5 |
-| **ShadowRuleMatchSpike** | see below | 10m | warning | §8.4 |
-| **BlockReviewRateSpike** | see below | 5m | critical | §8.4 |
-| **JournalCorruption** | `increase(prahari_journal_corrupt_records_total{kind="mid_file"}[1h]) > 0` | 0m | critical | §8.7 |
-| **PrahariDown** | `up{job="prahari"} == 0` | 1m | critical | §8.5 |
+| **PrahariDown** | Prometheus can't read the metrics | 1m | critical | §8.5 |
+| **LatencyP99High** | p99 of the last 5 minutes above 5 ms | 5m | warning | §8.1 |
+| **LatencyP99NearDeadline** | the same above 15 ms | 2m | critical | §8.1 |
+| **FallbackRateHigh** | more than 1% fallbacks in the last 5 minutes | 5m | critical | §8.2 |
+| **ShardQueueNearFull** | a shard's queue is more than 80% full | 1m | warning | §8.2 |
+| **ShardHangs** | the thread of a shard has given no sign of life for more than 0.5 s | 0m | critical | §8.2 |
+| **BlockReviewRateSpike** | `BLOCK` and `REVIEW` have more than twice their usual share, and more than 2% | 5m | critical | §8.4 |
+| **ShadowRuleMatchSpike** | a shadow rule matches more than 3 times its usual share, and more than 1% | 10m | warning | §8.4 |
+| **JournalFsyncSlow** | p99 of an fsync above 20 ms | 5m | warning | §8.3 |
+| **JournalBacklog** | the journal's queue is more than half full | 1m | critical | §8.3 |
+| **JournalWriteErrors** | a write failed in the last 5 minutes | 0m | critical | §8.3 |
+| **JournalDiskFillingUp** | the disk will be full in 24 hours if it goes on like in the last 6 hours, and also if it goes on like in the last hour | 30m | warning | §8.3 |
+| **JournalCorruption** | the last start found damage in the middle of a file | 0m | critical | §8.7 |
+| **RecoveryTooSlow** | the last start took more than 60 s | 0m | warning | §8.5 |
+| **SnapshotsFailing** | a snapshot failed in the last 15 minutes | 5m | warning | §8.9 |
+| **PostgresUnreachable** | Postgres doesn't answer | 1m | warning | §8.10 |
+| **OutcomeFeedSilent** | there were outcomes in the last 6 hours, but none for 10 minutes, and payments go on | 5m | warning | §8.11 |
 
 **Notes on the thresholds:**
 
 - **5 ms** is the NFR-1 target. **15 ms** leaves a little room before the 20 ms time limit, after which every request becomes a fallback.
 - **1% fallbacks**: each fallback is a decision made *without* rules. 1 in 100 is already a lot of unchecked payments.
-- **80% queue** gives warning before load shedding (FR-9) starts at 100%. A gauge read every 5 seconds can miss short bursts, so `FallbackRateHigh` with `reason="overload"` is the ground truth for "queues were actually full".
+- **80% queue** gives warning before load shedding (FR-9) starts at 100%. A gauge read every 5 seconds can miss short bursts, so fallbacks with `reason="overload"` are the ground truth for "queues were actually full".
+- **0.5 s without a sign of life**: normal is at most some 10 ms. A garbage collection or a busy computer doesn't take that long.
 - **20 ms fsync**: with a 5 ms group-commit interval, an fsync four times longer means the crash-loss window (NFR-5) is effectively four times bigger.
-- **`predict_linear`** fits a straight line to the last 6 hours of free disk and asks "will free space hit zero within 24 hours?"
-- **60 s recovery** is NFR-8. The `process_uptime_seconds < 600` part makes the alert fire only in the first 10 minutes after a start, instead of forever.
+- **`predict_linear`** fits a straight line to the last 6 hours of free disk and asks "will free space hit zero within 24 hours?" The same question for the last hour makes the alert end soon after somebody has made room. With 6 hours alone it went on for up to 80 minutes, because the line still remembered the loss.
+- **60 s recovery** is NFR-8. The alert only looks at the first 10 minutes after a start. Otherwise it would fire until the next one.
 
-**ShadowRuleMatchSpike:** a shadow rule suddenly matches far more than usual. Either fraud is happening (good to know) or the rule, or the data feeding it, is wrong. Fires when a shadow rule's match rate over 10 minutes is more than 3× its rate over the previous 6 hours **and** it matches more than 1% of all decisions:
+**What is "usual"?** Two alerts compare a share with the one of the last 6 hours: "how many of the decisions were `BLOCK` or `REVIEW`", and "how many of the decisions did this shadow rule match". Shares, not numbers per second, because more payments are no reason for an alarm.
 
-```promql
-(
-  rate(prahari_rule_matches_total{mode="shadow"}[10m])
-    > 3 * rate(prahari_rule_matches_total{mode="shadow"}[6h] offset 10m)
-)
-and
-(
-  rate(prahari_rule_matches_total{mode="shadow"}[10m])
-    / scalar(sum(rate(prahari_decisions_total[10m]))) > 0.01
-)
-```
-
-A brand-new rule has no 6-hour history, so this alert stays quiet for it. New rules are checked by a person after publish instead.
-
-**BlockReviewRateSpike:** the share of `BLOCK` + `REVIEW` decisions in the last 5 minutes is more than double the share over the previous 6 hours, and above 2%. This is the "someone published a bad live rule" alarm:
-
-```promql
-(
-  sum(rate(prahari_decisions_total{action=~"BLOCK|REVIEW"}[5m]))
-    / sum(rate(prahari_decisions_total[5m]))
-)
-> 2 * (
-  sum(rate(prahari_decisions_total{action=~"BLOCK|REVIEW"}[6h] offset 5m))
-    / sum(rate(prahari_decisions_total[6h] offset 5m))
-)
-and
-(
-  sum(rate(prahari_decisions_total{action=~"BLOCK|REVIEW"}[5m]))
-    / sum(rate(prahari_decisions_total[5m]))
-) > 0.02
-```
+- The first plan compared the *rate* of a shadow rule with `rate(...[6h])`. That divides by 6 hours even if the server has only run for 2, so the "usual" rate was three times too low and every healthy shadow rule fired. The tests found it. Now a recording rule stores the share, and `avg_over_time` takes the hours that there are. A new rule therefore needs no exception.
+- A live rule with a partial rollout counts as shadow for the payers outside of it (FR-36). Going from 100% to 10% would look like a spike of its shadow matches, so `ShadowRuleMatchSpike` leaves live rules out.
+- If the share was high for hours, it becomes the usual one, and the alert ends by itself. It says "something changed", not "all is well again".
 
 ---
 
@@ -495,7 +478,7 @@ The admin API's `GET /api/v1/health` endpoint (port 8080, no API key; [05 API sp
 |---|---|
 | `STARTING` | Startup recovery is running. The decision port (9090) is not open yet ([design §13](03-design-doc.md#13-crash-recovery)). |
 | `UP` | Recovery finished, rule set and profiles loaded, decision port open, journal writer keeping up. |
-| `DEGRADED` | Decisions are still served, but the journal writer is more than 1 s behind or Postgres is unreachable. If the writer stops, its queue fills and requests become `overload` fallbacks. |
+| `DEGRADED` | Decisions are still served, but the journal writer is more than 1 s behind, a shard hangs, or Postgres is unreachable. If the writer stops, its queue fills and requests become `overload` fallbacks. |
 | `DOWN` | Decisions can't be served. |
 
 Only the `prometheus` actuator endpoint is exposed. All others are turned off (see [12 Security](12-security-and-privacy.md)).
@@ -532,7 +515,9 @@ Only the `prometheus` actuator endpoint is exposed. All others are turned off (s
 
 ### 8.2 Many fallbacks
 
-**Symptoms:** `FallbackRateHigh` fires. Possibly `ShardQueueNearFull` too.
+**Symptoms:** `FallbackRateHigh` or `ShardHangs` fires. Possibly `ShardQueueNearFull` too.
+
+**What else fires with it, and is not a problem of its own:** `BlockReviewRateSpike`, because the fallback answer for payments above ₹2,000 is `REVIEW`. `OutcomeFeedSilent`, because an outcome waits for its shard. `LatencyP99NearDeadline`, but only for the first seconds: once the queue is full, fallbacks are answered at once and p99 looks *better* than usual.
 
 **Check:**
 
@@ -541,12 +526,14 @@ Only the `prometheus` actuator endpoint is exposed. All others are turned off (s
    - `timeout` → shards answer, but too late: slow shards, GC pauses or CPU starvation (go through §8.1).
 2. **Which shard?** Queue depth and messages per second per shard. All shards high → overall overload. One shard high → hot key.
 3. **Traffic jump?** Compare decisions per second with normal. Also check `prahari_idempotency_hits_total`: callers retrying timed-out requests can double the load (a "retry storm").
-4. **Time limit:** was it lowered in the last rule-set publish (FR-10)? A time limit set too low turns normal requests into timeouts.
+4. **Does a shard hang?** `prahari_shard_heartbeat_age_seconds` is above 0.5 for one shard, its queue only grows, and health says `DEGRADED`. Take a thread dump (`jcmd <pid> Thread.print`) and look at `prahari-shard-<n>`: it says where the thread is stuck.
+5. **Time limit:** was it lowered in the last rule-set publish (FR-10)? A time limit set too low turns normal requests into timeouts.
 
 **Fix:**
 
 - Time limit too low after a publish: roll back the rule set, or publish with the correct time limit.
 - Retry storm: ask the caller to back off. Prahari's idempotency makes retries safe, but not free.
+- A shard hangs: keep the thread dump, then restart. Nothing else gets the thread going again, and nearly every payment touches that shard sooner or later. The counters come back from the journal.
 - Real overload: reduce traffic, or restart with more shards.
 - Temporary relief: raising the time limit through a publish reduces `timeout` fallbacks, but it makes every slow payment slower. Use only briefly and write down why.
 
@@ -578,10 +565,11 @@ Only the `prometheus` actuator endpoint is exposed. All others are turned off (s
 
 ### 8.4 A bad rule was published
 
-**Symptoms:** `BlockReviewRateSpike` fires, or analysts or callers report many honest payments blocked or challenged. The Overview "Action mix" panel jumps at a publish annotation.
+**Symptoms:** `BlockReviewRateSpike` or `ShadowRuleMatchSpike` fires, or analysts or callers report many honest payments blocked or challenged. The Overview "Action mix" panel jumps at a publish annotation.
 
 **Check:**
 
+0. **Does `FallbackRateHigh` fire too?** Then it is no rule. Go to §8.2 first.
 1. **What changed?** `prahari_ruleset_version` changed at the same time. Find the publish in the audit log (`event":"audit"`, action `publish`): who published, which version, what was the previous version.
 2. **Which rule?** "Top live rules" panel. One `rule_id` usually dominates.
 3. **Is it a cold counter?** Check `prahari_ruleset_cold_counters`. A rule like `count(user, 24h) == 0` ("first payment today") matches *everyone* right after publish, because a brand-new counter starts empty ([design §10](03-design-doc.md#10-rules-lifecycle-and-hot-swap)). Somebody sent `skipBackfill`, or edited a rule that was `LIVE` already. A backfill (`POST /api/v1/backfills`) repairs it.
@@ -593,6 +581,8 @@ Only the `prometheus` actuator endpoint is exposed. All others are turned off (s
 3. Back-test the rule over the affected time window (FR-42) to see how many decisions it changed and how many were honest (simulator labels).
 4. Find the affected decisions in the journal: decisions with that rule-set version whose reason codes include the bad rule ID.
 5. Write a short post-incident note: what happened, how long, how many payments affected, and what would have caught it earlier.
+
+**If it is `ShadowRuleMatchSpike`:** nothing is blocked, so there is no hurry and nothing to roll back. Either the traffic changed, which is what the alert is for, or the rule is new and its counter is still filling. A rule like `count(device, 1h) >= 5` matches nobody in its first minutes and more and more in its first hour. A backfill ends that.
 
 **Prevention:** every new rule should spend time in `SHADOW` (24 hours if it uses a new counter), and its back-test result should be reviewed before going `LIVE`.
 
@@ -661,6 +651,88 @@ Only the `prometheus` actuator endpoint is exposed. All others are turned off (s
 **Fix:** cancel the job. Run long back-tests when traffic is low. If it keeps happening, record it in the benchmark plan and consider limiting the worker's replay speed.
 
 **Confirm:** latency unchanged while a back-test runs.
+
+### 8.9 Snapshots fail
+
+**Symptoms:** `SnapshotsFailing` fires. Decisions are not affected: the only damage is that the next start has to replay more of the journal, a whole day in the worst case (§8.5).
+
+**Check:** the log line `snapshot_failed` has the reason. Usually it is the folder `snapshots` in the data directory: the disk is full (§8.3), or the folder may not be written.
+
+**Fix:** remove the reason. The next try comes within 5 minutes and needs no restart. **Don't restart before a snapshot worked,** unless you must.
+
+**Confirm:** `prahari_snapshots_total{result="written"}` rises again, and `prahari_snapshot_age_seconds` drops below 5 minutes for every shard that gets events.
+
+### 8.10 Postgres doesn't answer
+
+**Symptoms:** `PostgresUnreachable` fires. Health says `DEGRADED`. Admin calls answer `503`.
+
+**Background:** decisions go on, with the rules and profiles in memory ([07](07-failure-modes.md) FM-PG-2). Two things don't: rules can't be changed, *not even rolled back*, and confirmed frauds wait in Kafka, because the blocklist is saved in Postgres first.
+
+**Check:** does Postgres run (`docker compose ps`)? Does it accept connections (`pg_isready`)? Is its disk full?
+
+**Fix:** start Postgres. **Don't restart Prahari meanwhile:** it can't start without Postgres, and then nobody decides.
+
+**Confirm:** `prahari_postgres_up` is 1 within seconds. Prahari reconnects by itself.
+
+### 8.11 No outcomes any more
+
+**Symptoms:** `OutcomeFeedSilent` fires. "Outcomes per second" on the Overview is 0 while payments go on.
+
+**Why it matters:** rules with `chargeback_count` or `payee.blocklisted` still run, but they don't learn anything new. Nothing else shows that.
+
+**Check:**
+
+1. **"Outcomes waiting" grows:** Prahari doesn't read. Is Postgres away (§8.10)? Then a confirmed fraud holds up the feed on purpose, and the log has `blocklist_not_saved`.
+2. **It stands still, also at 0:** Prahari can only see new messages if Kafka answers. So either Kafka is away (the log has `outcome_feed_waits` after some 10 seconds without a message), or nobody sends. Look at the topic `payment-outcomes`.
+3. **A shard hangs** (§8.2): the feed waits for it.
+4. **"Refused outcomes" rises:** messages come, but can't be used. The log says why, and they are in `payment-outcomes.dlq`.
+
+**Fix:** bring back what is missing. Prahari goes on where it stopped, and late outcomes count in the window in which they happened (FR-55). No restart.
+
+**Confirm:** outcomes per second above 0, "Outcomes waiting" back near 0.
+
+---
+
+## 9. Game day
+
+A **game day** is a rehearsal: break the system on purpose and see whether the alerts and the runbook do what they promise. This one was on 2026-12-30, in three rounds, on the reference laptop, with the real server, 1,000 simulated payments per second and their outcomes through Kafka.
+
+**One thing was not real: the time.** Many alerts wait for minutes and compare with hours. For the rehearsal, all durations in `alerts.yml` were divided by 5, and Prometheus read the metrics every 5 seconds as usual. So the seconds below are not what an operator would see. That the real durations are right is what the tests with made-up metrics are for (§6).
+
+![The alerts of the second round. Each bar is one alert, from when it fires until it ends.](images/game-day-alerts.png)
+
+| Problem | How it was caused | What fired | Fired after | Ended after the fix |
+|---|---|---|---|---|
+| A bad rule | Published `txn.amount > 5000` as `BLOCK` | `BlockReviewRateSpike`: 28% of the payments blocked | 69 s | 41 s after the rollback |
+| Bots | 400 payments per second from 1,000 users | `ShadowRuleMatchSpike` for the rule that watches them | 145 s | about 80 s |
+| A shard hangs | A debugger froze the thread of shard 0 | `ShardHangs`, then `ShardQueueNearFull`, `FallbackRateHigh` (47% of the decisions) and for a moment `LatencyP99NearDeadline` | 5 s, 64 s for all | 54 s |
+| A shard is slow | The debugger froze it 10 times per second for a moment | `LatencyP99NearDeadline`, `LatencyP99High` | 69 s | 53 s |
+| The journal stands still | The debugger froze its thread | `JournalBacklog`; health `DEGRADED` | 36 s | 3 s |
+| The journal can't be written | Another program locked the file | `JournalWriteErrors`; the journal went on in a new file | 5 s | 56 s |
+| A slow disk | Four programs wrote as fast as they could | `JournalFsyncSlow` (100 ms), once also `JournalBacklog` | 70 s | 60 s |
+| The disk fills up | A program wrote 8 MB per second | `JournalDiskFillingUp` | 580 s | 169 s |
+| Snapshots fail | A file in place of their folder | `SnapshotsFailing` | 86 s | 175 s |
+| Postgres is away | Stopped it | `PostgresUnreachable`; publishing answers `503`; 1,000 decisions per second go on | 21 s | 9 s |
+| No outcomes | Killed Kafka | `OutcomeFeedSilent`; afterwards all outcomes were counted | 179 s | 19 s |
+| Prahari is dead | Killed the process | `PrahariDown` | 18 s | with the restart |
+| Damaged journal, slow start | Overwrote 64 bytes in the middle of the last file, and a debugger held the recovery for a minute | `JournalCorruption` and `RecoveryTooSlow` | with the first scrape | — |
+
+So every alert has fired for a real reason, and what the runbook says about it was compared with what happened. Not rehearsed: §8.6 (memory growth) and §8.8 (back-test), which have no alert. Experiment 10 in the [benchmark plan](09-benchmark-plan.md) covers the back-test.
+
+### What was wrong
+
+This is why one does it. All of it had tests, and none of the tests had asked these questions.
+
+| Found | Why | Now |
+|---|---|---|
+| **A frozen shard was invisible.** Half of all decisions were fallbacks, `ShardHangs` was silent, the heartbeat was 0 and health said `UP`. | The "heartbeat" was the time spent on the *current message*. The test froze the thread inside a message. The debugger froze it between two, and then it had no current message. | The thread gives a sign of life in every round, also when it has nothing to do. Its age is the heartbeat. Health looks at it, too. |
+| **Nobody said that Kafka was gone.** The runbook said to look for `outcome_feed_waits` in the log. It wasn't there. | A Kafka client that has been connected hides a lost connection: asking for messages returns none, as if nobody had paid. The line was only written if Kafka was away at the *start*. | After 5 seconds without a message, Prahari asks Kafka a question that needs an answer. |
+| **`JournalDiskFillingUp` didn't stop** after the disk had been cleared. | The forecast looks at 6 hours and remembers the loss, for up to 80 minutes in a calculation with real durations. | The last hour must agree. |
+| **The panel "Alerts" was empty.** The bars were there, but white. | A colour setting that worked for numbers and not for bars. No test looks at a dashboard. | Fixed, and seen in the picture above. |
+| **One problem fires five alerts.** With a frozen shard, `BlockReviewRateSpike` sends people to look for a bad rule. | Fallbacks answer `REVIEW` for big payments. | §8.2 lists what else fires. §8.4 begins with the question whether fallbacks fire too. |
+| **A healthy new shadow rule fired `ShadowRuleMatchSpike`.** | Its counter was one minute old and still filling. | §8.4 explains it. The alert stays: it can't know the reason, and a backfill ends it. |
+
+`JournalDiskFillingUp` also fired twice when nobody had touched the disk. With durations divided by 5 it judges a few minutes of a laptop that writes other things as well.
 
 ---
 

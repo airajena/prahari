@@ -216,6 +216,88 @@
       "id": 2
     },
     {
+      "type": "state-timeline",
+      "title": "Alerts",
+      "description": "What fires, and since when. The rules are in deploy/prometheus/alerts.yml, and docs/11-observability.md §8 says what to do.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "lineWidth": 0,
+            "fillOpacity": 80
+          },
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#fbb315"
+          },
+          "noValue": "No alerts",
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "1": {
+                  "text": "warning",
+                  "color": "#fbb315",
+                  "index": 0
+                },
+                "2": {
+                  "text": "critical",
+                  "color": "#dc3c3d",
+                  "index": 1
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "showValue": "auto",
+        "rowHeight": 0.8,
+        "mergeValues": true,
+        "alignValue": "left",
+        "legend": {
+          "showLegend": false,
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "single",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "2 * max by (alertname) (ALERTS{alertstate=\"firing\", severity=\"critical\"})",
+          "legendFormat": "{{alertname}}"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "max by (alertname) (ALERTS{alertstate=\"firing\", severity=\"warning\"})",
+          "legendFormat": "{{alertname}}"
+        }
+      ],
+      "gridPos": {
+        "x": 0,
+        "y": 4,
+        "w": 24,
+        "h": 5
+      },
+      "id": 3
+    },
+    {
       "type": "timeseries",
       "title": "Decisions per second",
       "description": "All decisions by action, fallbacks included. A sudden jump of BLOCK or REVIEW usually means a bad rule.",
@@ -368,11 +450,11 @@
       ],
       "gridPos": {
         "x": 0,
-        "y": 4,
+        "y": 9,
         "w": 12,
         "h": 8
       },
-      "id": 3
+      "id": 4
     },
     {
       "type": "timeseries",
@@ -528,11 +610,11 @@
       ],
       "gridPos": {
         "x": 12,
-        "y": 4,
+        "y": 9,
         "w": 12,
         "h": 8
       },
-      "id": 4
+      "id": 5
     },
     {
       "type": "timeseries",
@@ -676,11 +758,11 @@
       ],
       "gridPos": {
         "x": 0,
-        "y": 12,
+        "y": 17,
         "w": 12,
         "h": 8
       },
-      "id": 5
+      "id": 6
     },
     {
       "type": "timeseries",
@@ -811,11 +893,11 @@
       ],
       "gridPos": {
         "x": 12,
-        "y": 12,
+        "y": 17,
         "w": 12,
         "h": 8
       },
-      "id": 6
+      "id": 7
     },
     {
       "type": "timeseries",
@@ -921,11 +1003,11 @@
       ],
       "gridPos": {
         "x": 0,
-        "y": 20,
+        "y": 25,
         "w": 12,
         "h": 8
       },
-      "id": 7
+      "id": 8
     },
     {
       "type": "timeseries",
@@ -1057,11 +1139,11 @@
       ],
       "gridPos": {
         "x": 12,
-        "y": 20,
+        "y": 25,
         "w": 12,
         "h": 8
       },
-      "id": 8
+      "id": 9
     },
     {
       "type": "bargauge",
@@ -1123,11 +1205,11 @@
       ],
       "gridPos": {
         "x": 0,
-        "y": 28,
+        "y": 33,
         "w": 12,
         "h": 8
       },
-      "id": 9
+      "id": 10
     },
     {
       "type": "bargauge",
@@ -1189,11 +1271,485 @@
       ],
       "gridPos": {
         "x": 12,
-        "y": 28,
+        "y": 33,
         "w": 12,
         "h": 8
       },
-      "id": 10
+      "id": 11
+    },
+    {
+      "type": "bargauge",
+      "title": "Rules in rollout",
+      "description": "For how many percent of the payers each rule is live. Rules that are live for everybody are not shown.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "min": 0,
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#9c9c9c"
+          },
+          "noValue": "No partial rollouts"
+        },
+        "overrides": []
+      },
+      "options": {
+        "displayMode": "basic",
+        "orientation": "horizontal",
+        "showUnfilled": false,
+        "valueMode": "text",
+        "namePlacement": "left",
+        "sizing": "auto",
+        "text": {
+          "titleSize": 12,
+          "valueSize": 16
+        },
+        "minVizHeight": 14,
+        "maxVizHeight": 22,
+        "legend": {
+          "showLegend": false
+        },
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "transformations": [],
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sort_desc(prahari_rule_rollout_percent < 100)",
+          "legendFormat": "{{rule_id}}",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "gridPos": {
+        "x": 0,
+        "y": 41,
+        "w": 12,
+        "h": 8
+      },
+      "id": 12
+    },
+    {
+      "type": "bargauge",
+      "title": "Matches inside and outside of the rollout",
+      "description": "For the same rules. Outside, a match changes no decision: it shows what the rule will do when it is live for everybody.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "min": 0,
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#9c9c9c"
+          },
+          "noValue": "No partial rollouts"
+        },
+        "overrides": []
+      },
+      "options": {
+        "displayMode": "basic",
+        "orientation": "horizontal",
+        "showUnfilled": false,
+        "valueMode": "text",
+        "namePlacement": "left",
+        "sizing": "auto",
+        "text": {
+          "titleSize": 12,
+          "valueSize": 16
+        },
+        "minVizHeight": 14,
+        "maxVizHeight": 22,
+        "legend": {
+          "showLegend": false
+        },
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "transformations": [],
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum by (rule_id) (rate(prahari_rule_matches_total{mode=\"live\"}[5m])) and on (rule_id) prahari_rule_rollout_percent < 100",
+          "legendFormat": "{{rule_id}} inside",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum by (rule_id) (rate(prahari_rule_matches_total{mode=\"shadow\"}[5m])) and on (rule_id) prahari_rule_rollout_percent < 100",
+          "legendFormat": "{{rule_id}} outside",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "gridPos": {
+        "x": 12,
+        "y": 41,
+        "w": 12,
+        "h": 8
+      },
+      "id": 13
+    },
+    {
+      "type": "timeseries",
+      "title": "Outcomes per second",
+      "description": "What became of payments, from the Kafka topic.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "showPoints": "never",
+            "spanNulls": false,
+            "axisSoftMin": 0,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "axisSoftMax": 1
+          },
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#9c9c9c"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "transparent",
+                "value": null
+              }
+            ]
+          },
+          "min": 0
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "SUCCESS"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#338ced"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "FAILED"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#e76624"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "CHARGEBACK"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#00a888"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "FRAUD_CONFIRMED"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#d28e05"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "rate(prahari_outcome_events_total{type=\"SUCCESS\"}[$__rate_interval])",
+          "legendFormat": "SUCCESS"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "rate(prahari_outcome_events_total{type=\"FAILED\"}[$__rate_interval])",
+          "legendFormat": "FAILED"
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "rate(prahari_outcome_events_total{type=\"CHARGEBACK\"}[$__rate_interval])",
+          "legendFormat": "CHARGEBACK"
+        },
+        {
+          "refId": "D",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "rate(prahari_outcome_events_total{type=\"FRAUD_CONFIRMED\"}[$__rate_interval])",
+          "legendFormat": "FRAUD_CONFIRMED"
+        }
+      ],
+      "gridPos": {
+        "x": 0,
+        "y": 49,
+        "w": 8,
+        "h": 8
+      },
+      "id": 14
+    },
+    {
+      "type": "timeseries",
+      "title": "Outcomes waiting",
+      "description": "Messages of the topic that Prahari has not read yet. Keeps its last value while Kafka is away.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "showPoints": "never",
+            "spanNulls": false,
+            "axisSoftMin": 0,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "axisSoftMax": 1
+          },
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "#9c9c9c"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "transparent",
+                "value": null
+              }
+            ]
+          },
+          "min": 0
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "waiting"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "#338ced"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "prahari_outcome_consumer_lag_records",
+          "legendFormat": "waiting"
+        }
+      ],
+      "gridPos": {
+        "x": 8,
+        "y": 49,
+        "w": 8,
+        "h": 8
+      },
+      "id": 15
+    },
+    {
+      "type": "stat",
+      "title": "Blocklist and refused outcomes",
+      "description": "Devices and payees of confirmed frauds. Refused outcomes are in the topic payment-outcomes.dlq.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "textMode": "value_and_name",
+        "orientation": "vertical",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "prahari_blocklist_entries{kind=\"device\"}",
+          "legendFormat": "Devices",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "prahari_blocklist_entries{kind=\"payee\"}",
+          "legendFormat": "Payees",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "prahari_outcomes_dlq_total",
+          "legendFormat": "Refused outcomes",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "gridPos": {
+        "x": 16,
+        "y": 49,
+        "w": 8,
+        "h": 8
+      },
+      "id": 16
     },
     {
       "type": "timeseries",
@@ -1283,11 +1839,11 @@
       ],
       "gridPos": {
         "x": 0,
-        "y": 36,
+        "y": 57,
         "w": 8,
         "h": 8
       },
-      "id": 11
+      "id": 17
     },
     {
       "type": "timeseries",
@@ -1371,11 +1927,11 @@
       ],
       "gridPos": {
         "x": 8,
-        "y": 36,
+        "y": 57,
         "w": 8,
         "h": 8
       },
-      "id": 12
+      "id": 18
     },
     {
       "type": "timeseries",
@@ -1483,11 +2039,11 @@
       ],
       "gridPos": {
         "x": 16,
-        "y": 36,
+        "y": 57,
         "w": 8,
         "h": 8
       },
-      "id": 13
+      "id": 19
     }
   ]
 }

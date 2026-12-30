@@ -1,0 +1,398 @@
+# Checks that every alert of alerts.yml fires when it should, and stays quiet otherwise:
+#   docker run --rm -v "$PWD/deploy/prometheus:/rules:ro" --entrypoint promtool prom/prometheus:v3.17.0 \
+#     test rules /rules/alerts-test.yml
+# In Git Bash on Windows, put MSYS_NO_PATHCONV=1 in front.
+#
+# "0+60x10" is a counter that starts at 0 and grows by 60 ten times, once per interval.
+
+rule_files:
+  - alerts.yml
+
+evaluation_interval: 15s
+
+tests:
+  - name: Prahari is down for longer than a minute
+    interval: 15s
+    input_series:
+      - series: 'up{job="prahari", instance="p"}'
+        values: '1x8 0x20'
+    promql_expr_test:
+      - expr: count(ALERTS{alertstate="firing"}) or vector(0)
+        eval_time: 2m
+        exp_samples: [{ labels: '{}', value: 0 }]
+    alert_rule_test:
+      - alertname: PrahariDown
+        eval_time: 3m # down for 45 seconds
+        exp_alerts: []
+      - alertname: PrahariDown
+        eval_time: 4m
+        exp_alerts:
+          - exp_labels: { severity: critical, job: prahari, instance: p }
+            exp_annotations:
+              summary: "Prahari does not answer. Callers use their own fallback."
+              runbook: "docs/11-observability.md §8.5"
+
+  - name: Decisions of 8 ms are slow, but not near the time limit
+    interval: 1m
+    input_series:
+      - series: 'prahari_decision_latency_seconds_bucket{le="0.005"}'
+        values: '0+900x20'
+      - series: 'prahari_decision_latency_seconds_bucket{le="0.01"}'
+        values: '0+1000x20'
+      - series: 'prahari_decision_latency_seconds_bucket{le="0.02"}'
+        values: '0+1000x20'
+      - series: 'prahari_decision_latency_seconds_bucket{le="+Inf"}'
+        values: '0+1000x20'
+    alert_rule_test:
+      - alertname: LatencyP99High
+        eval_time: 4m
+        exp_alerts: []
+      - alertname: LatencyP99High
+        eval_time: 10m
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              summary: "1 of 100 decisions takes longer than 9.5ms. The target is 5 ms."
+              runbook: "docs/11-observability.md §8.1"
+      - alertname: LatencyP99NearDeadline
+        eval_time: 20m
+        exp_alerts: []
+
+  - name: Decisions of nearly 20 ms are both
+    interval: 1m
+    input_series:
+      - series: 'prahari_decision_latency_seconds_bucket{le="0.01"}'
+        values: '0+900x20'
+      - series: 'prahari_decision_latency_seconds_bucket{le="0.02"}'
+        values: '0+1000x20'
+      - series: 'prahari_decision_latency_seconds_bucket{le="+Inf"}'
+        values: '0+1000x20'
+    alert_rule_test:
+      - alertname: LatencyP99High
+        eval_time: 10m
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              summary: "1 of 100 decisions takes longer than 19ms. The target is 5 ms."
+              runbook: "docs/11-observability.md §8.1"
+      - alertname: LatencyP99NearDeadline
+        eval_time: 10m
+        exp_alerts:
+          - exp_labels: { severity: critical }
+            exp_annotations:
+              summary: "1 of 100 decisions takes longer than 19ms. At 20 ms they become fallbacks."
+              runbook: "docs/11-observability.md §8.1"
+
+  - name: Fast decisions are fine, and so is no traffic at all
+    interval: 1m
+    input_series:
+      - series: 'prahari_decision_latency_seconds_bucket{le="0.005"}'
+        values: '0+1000x20 20000x20'
+      - series: 'prahari_decision_latency_seconds_bucket{le="+Inf"}'
+        values: '0+1001x20 20020x20'
+      - series: 'prahari_decisions_total{action="ALLOW"}'
+        values: '0+1000x20 20000x20'
+      - series: 'prahari_fallbacks_total{reason="timeout"}'
+        values: '0+5x20 100x20'
+    promql_expr_test:
+      - expr: count(ALERTS) or vector(0)
+        eval_time: 20m
+        exp_samples: [{ labels: '{}', value: 0 }]
+      - expr: count(ALERTS) or vector(0)
+        eval_time: 40m
+        exp_samples: [{ labels: '{}', value: 0 }]
+
+  - name: Too many fallbacks
+    interval: 1m
+    input_series:
+      - series: 'prahari_decisions_total{action="ALLOW"}'
+        values: '0+1000x20'
+      - series: 'prahari_fallbacks_total{reason="timeout"}'
+        values: '0+10x20'
+      - series: 'prahari_fallbacks_total{reason="overload"}'
+        values: '0+10x20'
+    alert_rule_test:
+      - alertname: FallbackRateHigh
+        eval_time: 10m
+        exp_alerts:
+          - exp_labels: { severity: critical }
+            exp_annotations:
+              summary: "2% of the decisions are made without rules."
+              runbook: "docs/11-observability.md §8.2"
+
+  - name: One shard's queue is nearly full
+    interval: 15s
+    input_series:
+      - series: 'prahari_shard_queue_depth{shard="0", instance="p"}'
+        values: '10x20'
+      - series: 'prahari_shard_queue_depth{shard="1", instance="p"}'
+        values: '900x20'
+      - series: 'prahari_shard_queue_capacity{shard="0", instance="p"}'
+        values: '1000x20'
+      - series: 'prahari_shard_queue_capacity{shard="1", instance="p"}'
+        values: '1000x20'
+    alert_rule_test:
+      - alertname: ShardQueueNearFull
+        eval_time: 2m
+        exp_alerts:
+          - exp_labels: { severity: warning, shard: "1" }
+            exp_annotations:
+              summary: "The queue of shard 1 is 90% full."
+              runbook: "docs/11-observability.md §8.2"
+
+  - name: One shard hangs
+    interval: 15s
+    input_series:
+      - series: 'prahari_shard_heartbeat_age_seconds{shard="0", instance="p"}'
+        values: '0.00001x20'
+      - series: 'prahari_shard_heartbeat_age_seconds{shard="1", instance="p"}'
+        values: '0 0.001 0 4 19 34'
+    alert_rule_test:
+      - alertname: ShardHangs
+        eval_time: 30s
+        exp_alerts: []
+      - alertname: ShardHangs
+        eval_time: 1m
+        exp_alerts:
+          - exp_labels: { severity: critical, shard: "1" }
+            exp_annotations:
+              summary: "The thread of shard 1 has not moved for 19s."
+              runbook: "docs/11-observability.md §8.2"
+
+  - name: A bad rule blocks 10% of the payments
+    interval: 1m
+    input_series:
+      - series: 'prahari_decisions_total{action="ALLOW"}'
+        values: '0+990x120 118800+900x30'
+      - series: 'prahari_decisions_total{action="BLOCK"}'
+        values: '0+10x120 1200+100x30'
+    alert_rule_test:
+      - alertname: BlockReviewRateSpike
+        eval_time: 119m
+        exp_alerts: []
+      - alertname: BlockReviewRateSpike
+        eval_time: 131m
+        exp_alerts:
+          - exp_labels: { severity: critical }
+            exp_annotations:
+              summary: "10% of the payments are blocked or held back, more than twice as many as usual."
+              runbook: "docs/11-observability.md §8.4"
+
+  - name: A shadow rule matches much more than before
+    interval: 1m
+    input_series:
+      - series: 'prahari_decisions_total{action="ALLOW", instance="p"}'
+        values: '0+1000x200'
+      - series: 'prahari_rule_matches_total{rule_id="MULE", mode="shadow", instance="p"}'
+        values: '0+5x120 600+50x80'
+      - series: 'prahari_rule_matches_total{rule_id="CALM", mode="shadow", instance="p"}'
+        values: '0+50x200'
+      # Went from 100% to 10% of the payers, so nearly all of its matches count as shadow now.
+      - series: 'prahari_rule_matches_total{rule_id="PARTLY_LIVE", mode="shadow", instance="p"}'
+        values: '0x120 0+90x80'
+      - series: 'prahari_rule_rollout_percent{rule_id="PARTLY_LIVE", instance="p"}'
+        values: '100x120 10x80'
+    alert_rule_test:
+      - alertname: ShadowRuleMatchSpike
+        eval_time: 119m
+        exp_alerts: []
+      - alertname: ShadowRuleMatchSpike
+        eval_time: 145m
+        exp_alerts:
+          - exp_labels: { severity: warning, rule_id: MULE, mode: shadow, instance: p }
+            exp_annotations:
+              summary: "Shadow rule MULE matches 5% of the payments, more than 3 times as many as usual."
+              runbook: "docs/11-observability.md §8.4"
+
+  - name: A new shadow rule is no spike
+    interval: 1m
+    input_series:
+      - series: 'prahari_decisions_total{action="ALLOW", instance="p"}'
+        values: '0+1000x400'
+      - series: 'prahari_rule_matches_total{rule_id="NEW", mode="shadow", instance="p"}'
+        values: '_x200 0+50x200'
+    promql_expr_test:
+      - expr: count_over_time(ALERTS{alertname="ShadowRuleMatchSpike", alertstate="firing"}[3h])
+        eval_time: 380m
+        exp_samples: []
+
+  - name: Saving takes long, and the journal's queue grows
+    interval: 1m
+    input_series:
+      - series: 'prahari_journal_fsync_seconds_bucket{le="0.02"}'
+        values: '0+900x20'
+      - series: 'prahari_journal_fsync_seconds_bucket{le="0.05"}'
+        values: '0+1000x20'
+      - series: 'prahari_journal_fsync_seconds_bucket{le="+Inf"}'
+        values: '0+1000x20'
+      - series: 'prahari_journal_queue_depth{instance="p"}'
+        values: '0x5 600x15'
+      - series: 'prahari_journal_queue_capacity{instance="p"}'
+        values: '1000x20'
+    alert_rule_test:
+      - alertname: JournalFsyncSlow
+        eval_time: 10m
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              summary: "The disk needs 47ms to save. A crash would lose that much more."
+              runbook: "docs/11-observability.md §8.3"
+      - alertname: JournalBacklog
+        eval_time: 5m
+        exp_alerts: []
+      - alertname: JournalBacklog
+        eval_time: 8m
+        exp_alerts:
+          - exp_labels: { severity: critical, instance: p }
+            exp_annotations:
+              summary: "The journal's queue is 60% full. When it is full, payments are decided without rules."
+              runbook: "docs/11-observability.md §8.3"
+
+  - name: The journal cannot be written
+    interval: 15s
+    input_series:
+      - series: 'prahari_journal_write_errors_total{instance="p"}'
+        values: '0x8 1x60'
+    alert_rule_test:
+      - alertname: JournalWriteErrors
+        eval_time: 2m
+        exp_alerts: []
+      - alertname: JournalWriteErrors
+        eval_time: 3m
+        exp_alerts:
+          - exp_labels: { severity: critical, instance: p }
+            exp_annotations:
+              summary: "The journal cannot be written. Decisions are not saved."
+              runbook: "docs/11-observability.md §8.3"
+      - alertname: JournalWriteErrors
+        eval_time: 12m # no new error for a while
+        exp_alerts: []
+
+  - name: The disk loses 10 GB of 100 GB per hour, until somebody makes room after five hours
+    interval: 5m
+    input_series:
+      - series: 'prahari_journal_disk_free_bytes{instance="p"}'
+        values: '100e9x24 100e9-833e6x36 100e9x12'
+    alert_rule_test:
+      - alertname: JournalDiskFillingUp
+        eval_time: 2h
+        exp_alerts: []
+      - alertname: JournalDiskFillingUp
+        eval_time: 5h
+        exp_alerts:
+          - exp_labels: { severity: warning, instance: p }
+            exp_annotations:
+              summary: "The disk of the journal will be full in less than a day."
+              runbook: "docs/11-observability.md §8.3"
+      - alertname: JournalDiskFillingUp
+        eval_time: 5h20m
+        exp_alerts: []
+
+  - name: Damage in the middle of the journal, found by the start. A half-written end is normal
+    interval: 1m
+    input_series:
+      - series: 'prahari_journal_corrupt_records_total{kind="mid_file", instance="p"}'
+        values: '_x5 2x100'
+      - series: 'prahari_journal_corrupt_records_total{kind="torn_tail", instance="p"}'
+        values: '_x5 1x100'
+      - series: 'process_uptime_seconds{instance="p"}'
+        values: '_x5 20+60x100'
+    alert_rule_test:
+      - alertname: JournalCorruption
+        eval_time: 8m
+        exp_alerts:
+          - exp_labels: { severity: critical, kind: mid_file, instance: p }
+            exp_annotations:
+              summary: "2 damaged places in the middle of the journal."
+              runbook: "docs/11-observability.md §8.7"
+      - alertname: JournalCorruption
+        eval_time: 90m
+        exp_alerts: []
+
+  - name: A start of 75 seconds
+    interval: 1m
+    input_series:
+      - series: 'prahari_recovery_duration_seconds{phase="total", instance="p"}'
+        values: '75x30'
+      - series: 'prahari_recovery_duration_seconds{phase="replay", instance="p"}'
+        values: '70x30'
+      - series: 'process_uptime_seconds{instance="p"}'
+        values: '80+60x30'
+    alert_rule_test:
+      - alertname: RecoveryTooSlow
+        eval_time: 1m
+        exp_alerts:
+          - exp_labels: { severity: warning, phase: total, instance: p }
+            exp_annotations:
+              summary: "The last start took 1m 15s. The target is 60 seconds."
+              runbook: "docs/11-observability.md §8.5"
+      - alertname: RecoveryTooSlow
+        eval_time: 15m
+        exp_alerts: []
+
+  - name: Snapshots fail
+    interval: 1m
+    input_series:
+      - series: 'prahari_snapshots_total{result="failed", instance="p"}'
+        values: '0x10 1x4 2x4 3x4'
+      - series: 'prahari_snapshots_total{result="written", instance="p"}'
+        values: '0+1x22'
+    alert_rule_test:
+      - alertname: SnapshotsFailing
+        eval_time: 10m
+        exp_alerts: []
+      - alertname: SnapshotsFailing
+        eval_time: 20m
+        exp_alerts:
+          - exp_labels: { severity: warning, result: failed, instance: p }
+            exp_annotations:
+              summary: "Snapshots of the counters cannot be saved. The next start will be slow."
+              runbook: "docs/11-observability.md §8.9"
+
+  - name: Postgres is away
+    interval: 15s
+    input_series:
+      - series: 'prahari_postgres_up{instance="p"}'
+        values: '1x4 0x20'
+    alert_rule_test:
+      - alertname: PostgresUnreachable
+        eval_time: 1m
+        exp_alerts: []
+      - alertname: PostgresUnreachable
+        eval_time: 3m
+        exp_alerts:
+          - exp_labels: { severity: warning, instance: p }
+            exp_annotations:
+              summary: "Postgres does not answer. Decisions go on, but rules cannot be changed."
+              runbook: "docs/11-observability.md §8.10"
+
+  - name: Payments go on, but no outcomes come any more
+    interval: 1m
+    input_series:
+      - series: 'prahari_outcome_events_total{type="SUCCESS"}'
+        values: '0+500x60 30000x60'
+      - series: 'prahari_decisions_total{action="ALLOW"}'
+        values: '0+1000x120'
+    alert_rule_test:
+      - alertname: OutcomeFeedSilent
+        eval_time: 60m
+        exp_alerts: []
+      - alertname: OutcomeFeedSilent
+        eval_time: 80m
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              summary: "No outcomes for 10 minutes. Confirmed frauds are not blocklisted."
+              runbook: "docs/11-observability.md §8.11"
+
+  - name: Without a feed there is nothing to miss
+    interval: 1m
+    input_series:
+      - series: 'prahari_outcome_events_total{type="SUCCESS"}'
+        values: '0x120'
+      - series: 'prahari_decisions_total{action="ALLOW"}'
+        values: '0+1000x120'
+    alert_rule_test:
+      - alertname: OutcomeFeedSilent
+        eval_time: 100m
+        exp_alerts: []

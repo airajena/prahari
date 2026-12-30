@@ -76,6 +76,16 @@ jobs:
           done
           exit $missing
 
+  # Each alert fires when it should, and only then (docs/11 §6).
+  alerts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Test the alert rules
+        run: >
+          docker run --rm -v "$PWD/deploy/prometheus:/rules:ro" --entrypoint promtool
+          prom/prometheus:v3.17.0 test rules /rules/alerts-test.yml
+
   secret-scan:
     runs-on: ubuntu-latest
     steps:

@@ -1,0 +1,189 @@
+# When Prahari needs somebody. docs/11-observability.md §6 explains every threshold, and §8 says what to do.
+# alerts-test.yml checks that each alert fires when it should, and only then.
+
+groups:
+  - name: decisions
+    rules:
+      - alert: PrahariDown
+        expr: up{job="prahari"} == 0
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: "Prahari does not answer. Callers use their own fallback."
+          runbook: "docs/11-observability.md §8.5"
+
+      - alert: LatencyP99High
+        expr: >-
+          histogram_quantile(0.99, sum by (le) (rate(prahari_decision_latency_seconds_bucket[5m]))) > 0.005
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "1 of 100 decisions takes longer than {{ $value | humanizeDuration }}. The target is 5 ms."
+          runbook: "docs/11-observability.md §8.1"
+
+      - alert: LatencyP99NearDeadline
+        expr: >-
+          histogram_quantile(0.99, sum by (le) (rate(prahari_decision_latency_seconds_bucket[5m]))) > 0.015
+        for: 2m
+        labels: { severity: critical }
+        annotations:
+          summary: "1 of 100 decisions takes longer than {{ $value | humanizeDuration }}. At 20 ms they become fallbacks."
+          runbook: "docs/11-observability.md §8.1"
+
+      - alert: FallbackRateHigh
+        expr: >-
+          sum(rate(prahari_fallbacks_total[5m])) / sum(rate(prahari_decisions_total[5m])) > 0.01
+        for: 5m
+        labels: { severity: critical }
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of the decisions are made without rules."
+          runbook: "docs/11-observability.md §8.2"
+
+      - alert: ShardQueueNearFull
+        expr: >-
+          max by (shard) (prahari_shard_queue_depth / prahari_shard_queue_capacity) > 0.8
+        for: 1m
+        labels: { severity: warning }
+        annotations:
+          summary: "The queue of shard {{ $labels.shard }} is {{ $value | humanizePercentage }} full."
+          runbook: "docs/11-observability.md §8.2"
+
+      - alert: ShardHangs
+        expr: max by (shard) (prahari_shard_heartbeat_age_seconds) > 0.5
+        labels: { severity: critical }
+        annotations:
+          summary: "The thread of shard {{ $labels.shard }} has not moved for {{ $value | humanizeDuration }}."
+          runbook: "docs/11-observability.md §8.2"
+
+  - name: rules
+    rules:
+      - alert: BlockReviewRateSpike
+        expr: >-
+          (
+            sum(rate(prahari_decisions_total{action=~"BLOCK|REVIEW"}[5m]))
+              / sum(rate(prahari_decisions_total[5m]))
+          )
+          > 2 * (
+            sum(rate(prahari_decisions_total{action=~"BLOCK|REVIEW"}[6h] offset 5m))
+              / sum(rate(prahari_decisions_total[6h] offset 5m))
+          )
+          and
+          (
+            sum(rate(prahari_decisions_total{action=~"BLOCK|REVIEW"}[5m]))
+              / sum(rate(prahari_decisions_total[5m]))
+          ) > 0.02
+        for: 5m
+        labels: { severity: critical }
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of the payments are blocked or held back, more than twice as many as usual."
+          runbook: "docs/11-observability.md §8.4"
+
+      # The part of all decisions that a shadow rule matches. Without traffic there is no part (and no NaN).
+      - record: rule:prahari_shadow_match_share:rate10m
+        expr: >-
+          rate(prahari_rule_matches_total{mode="shadow"}[10m])
+            / scalar(sum(rate(prahari_decisions_total[10m]))) >= 0
+
+      # avg_over_time() takes the time that there is, so a new rule or a new server has no low "usual" share.
+      # Not for live rules: outside of its rollout a live rule counts as shadow, and changing the rollout is no spike.
+      - alert: ShadowRuleMatchSpike
+        expr: >-
+          rule:prahari_shadow_match_share:rate10m > 0.01
+          and
+          rule:prahari_shadow_match_share:rate10m
+            > 3 * avg_over_time(rule:prahari_shadow_match_share:rate10m[6h] offset 10m)
+          unless on (instance, rule_id) prahari_rule_rollout_percent
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "Shadow rule {{ $labels.rule_id }} matches {{ $value | humanizePercentage }} of the payments, more than 3 times as many as usual."
+          runbook: "docs/11-observability.md §8.4"
+
+  - name: journal
+    rules:
+      - alert: JournalFsyncSlow
+        expr: >-
+          histogram_quantile(0.99, sum by (le) (rate(prahari_journal_fsync_seconds_bucket[5m]))) > 0.02
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "The disk needs {{ $value | humanizeDuration }} to save. A crash would lose that much more."
+          runbook: "docs/11-observability.md §8.3"
+
+      - alert: JournalBacklog
+        expr: prahari_journal_queue_depth / prahari_journal_queue_capacity > 0.5
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: "The journal's queue is {{ $value | humanizePercentage }} full. When it is full, payments are decided without rules."
+          runbook: "docs/11-observability.md §8.3"
+
+      - alert: JournalWriteErrors
+        expr: increase(prahari_journal_write_errors_total[5m]) > 0
+        labels: { severity: critical }
+        annotations:
+          summary: "The journal cannot be written. Decisions are not saved."
+          runbook: "docs/11-observability.md §8.3"
+
+      # Six hours, so that a short burst is no alarm. One hour as well, because six hours remember the loss for an hour
+      # or more after somebody has made room.
+      - alert: JournalDiskFillingUp
+        expr: >-
+          predict_linear(prahari_journal_disk_free_bytes[6h], 24 * 3600) < 0
+          and predict_linear(prahari_journal_disk_free_bytes[1h], 24 * 3600) < 0
+        for: 30m
+        labels: { severity: warning }
+        annotations:
+          summary: "The disk of the journal will be full in less than a day."
+          runbook: "docs/11-observability.md §8.3"
+
+      # Only the start reads the journal, so the counter has its value from the first scrape on. increase() would
+      # not see that.
+      - alert: JournalCorruption
+        expr: >-
+          prahari_journal_corrupt_records_total{kind="mid_file"} > 0
+          and on (instance) process_uptime_seconds < 3600
+        labels: { severity: critical }
+        annotations:
+          summary: "{{ $value }} damaged places in the middle of the journal."
+          runbook: "docs/11-observability.md §8.7"
+
+  - name: recovery
+    rules:
+      - alert: RecoveryTooSlow
+        expr: >-
+          prahari_recovery_duration_seconds{phase="total"} > 60 and on (instance) process_uptime_seconds < 600
+        labels: { severity: warning }
+        annotations:
+          summary: "The last start took {{ $value | humanizeDuration }}. The target is 60 seconds."
+          runbook: "docs/11-observability.md §8.5"
+
+      - alert: SnapshotsFailing
+        expr: increase(prahari_snapshots_total{result="failed"}[15m]) > 0
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "Snapshots of the counters cannot be saved. The next start will be slow."
+          runbook: "docs/11-observability.md §8.9"
+
+  - name: dependencies
+    rules:
+      - alert: PostgresUnreachable
+        expr: prahari_postgres_up == 0
+        for: 1m
+        labels: { severity: warning }
+        annotations:
+          summary: "Postgres does not answer. Decisions go on, but rules cannot be changed."
+          runbook: "docs/11-observability.md §8.10"
+
+      # Outcomes that came before, and now none, while payments go on.
+      - alert: OutcomeFeedSilent
+        expr: >-
+          sum(rate(prahari_outcome_events_total[10m])) == 0
+          and sum(rate(prahari_outcome_events_total[6h] offset 10m)) > 0
+          and sum(rate(prahari_decisions_total[10m])) > 0
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "No outcomes for 10 minutes. Confirmed frauds are not blocklisted."
+          runbook: "docs/11-observability.md §8.11"
