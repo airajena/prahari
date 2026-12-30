@@ -15,6 +15,9 @@ import io.github.airajena.prahari.core.replay.Recovery;
 import io.github.airajena.prahari.core.replay.RuleSetHistory;
 import io.github.airajena.prahari.core.rule.RuleSet;
 import io.github.airajena.prahari.core.shard.ShardGroup;
+import io.github.airajena.prahari.core.snapshot.SnapshotHeader;
+import io.github.airajena.prahari.core.snapshot.SnapshotListener;
+import io.github.airajena.prahari.core.snapshot.SnapshotWriter;
 import io.github.airajena.prahari.sim.StandardRules;
 import io.github.airajena.prahari.sim.loadgen.Answer;
 import io.github.airajena.prahari.sim.traffic.Population;
@@ -22,6 +25,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.Comparator;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.locks.LockSupport;
@@ -36,6 +40,8 @@ final class EngineTarget implements Target {
     private final JournalWriter journal;
     private final JournalWatch journalWatch = new JournalWatch();
     private final Path journalDir;
+    private final SnapshotWatch snapshotWatch = new SnapshotWatch();
+    private final SnapshotWriter snapshots;
     private final JvmWatch jvm;
     private final Thread publisher;
     private volatile boolean closing;
@@ -74,8 +80,20 @@ final class EngineTarget implements Target {
                 engine.nowMicros(),
                 journalWatch);
         jvm = new JvmWatch(Boolean.parseBoolean(options.text("sample-allocations", "false")));
+        int snapshotEvery = options.number("snapshot-every-millis", 0);
+        snapshots = snapshotEvery == 0
+                ? null
+                : new SnapshotWriter(
+                        engine.shards(),
+                        journalDir.resolve("snapshots"),
+                        Duration.ofMillis(snapshotEvery),
+                        engine.nowMicros(),
+                        snapshotWatch);
         engine.start();
         journal.start();
+        if (snapshots != null) {
+            snapshots.start();
+        }
         int publishEvery = options.number("publish-every-millis", 0);
         publisher =
                 publishEvery == 0 ? null : Thread.ofPlatform().name("publisher").start(() -> publish(publishEvery));
@@ -107,6 +125,7 @@ final class EngineTarget implements Target {
     public void startMeasuring() {
         inside = new ConcurrentHistogram(3);
         journalWatch.startMeasuring();
+        snapshotWatch.measuring = true;
         jvm.startMeasuring();
     }
 
@@ -124,6 +143,9 @@ final class EngineTarget implements Target {
         }
         notes.put("keys", Long.toString(keys));
         notes.putAll(journalWatch.notes());
+        if (snapshots != null) {
+            notes.putAll(snapshotWatch.notes());
+        }
         if (publisher != null) {
             closing = true;
             publisher.join();
@@ -136,15 +158,56 @@ final class EngineTarget implements Target {
     @Override
     public void close() throws IOException {
         closing = true;
+        if (snapshots != null) {
+            snapshots.close();
+        }
         engine.close();
         journal.close();
         jvm.close();
-        try (Stream<Path> files = Files.list(journalDir)) {
-            for (Path file : files.toList()) {
+        deleteAll(journalDir);
+    }
+
+    static void deleteAll(Path dir) throws IOException {
+        try (Stream<Path> files = Files.walk(dir)) {
+            for (Path file : files.sorted(Comparator.reverseOrder()).toList()) {
                 Files.delete(file);
             }
         }
-        Files.delete(journalDir);
+    }
+
+    /** Counts what the snapshot thread reports. */
+    private static final class SnapshotWatch implements SnapshotListener {
+
+        private final Histogram pause = new ConcurrentHistogram(3);
+        private final Histogram copy = new ConcurrentHistogram(3);
+        private final Histogram whole = new ConcurrentHistogram(3);
+        private final Histogram size = new ConcurrentHistogram(3);
+        private volatile boolean measuring;
+
+        @Override
+        public void taken(SnapshotHeader header, long bytes, long copyNanos, long longestHoldNanos, long tookNanos) {
+            if (measuring) {
+                pause.recordValue(longestHoldNanos);
+                copy.recordValue(copyNanos);
+                whole.recordValue(tookNanos);
+                size.recordValue(bytes);
+            }
+        }
+
+        @Override
+        public void failed(int shardId, Exception error) {
+            throw new IllegalStateException("no snapshot of shard " + shardId, error);
+        }
+
+        Map<String, String> notes() {
+            return Map.of(
+                    "snapshots", Long.toString(whole.getTotalCount()),
+                    "snapshotPauseP50Micros", Long.toString(pause.getValueAtPercentile(50) / 1_000),
+                    "snapshotPauseMaxMicros", Long.toString(pause.getMaxValue() / 1_000),
+                    "snapshotCopyP50Micros", Long.toString(copy.getValueAtPercentile(50) / 1_000),
+                    "snapshotWholeP50Micros", Long.toString(whole.getValueAtPercentile(50) / 1_000),
+                    "snapshotKiloBytes", Long.toString(size.getValueAtPercentile(50) >> 10));
+        }
     }
 
     /** Counts what the journal thread reports. */

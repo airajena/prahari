@@ -3,7 +3,7 @@
 #
 #   prahari-bench/scripts/run.sh <experiment> [result folder]
 #
-# Experiments: engine grpc redis locks queues gc shards publish commit pairs recovery backtest
+# Experiments: engine grpc redis locks queues gc shards publish commit pairs recovery snapshots backtest
 # Every run is a new JVM. Configurations take turns, so that a laptop getting warm hits all of them alike.
 #
 # JAVA_HOME must be a JDK 25. redis, grpc and backtest need Docker for throwaway containers, about 1 GB of memory for it.
@@ -41,7 +41,7 @@ bash prahari-bench/scripts/capture-env.sh "$java" "${flags[*]} ${usual[*]} (unle
 # One day of history, so that runs start with the counters of 200,000 users instead of empty ones.
 day() {
   day=${DAY_JOURNAL:-$temp/day}
-  [ -d "$day" ] || "$java" -Xmx1300m io.github.airajena.prahari.bench.RecoveryBenchmark 0 "$day"
+  [ -d "$day" ] || "$java" -Xmx1300m io.github.airajena.prahari.bench.RecoveryBenchmark --rate 0 --dir "$day"
 }
 
 # quiet <command>: waits until no other program is busy, and repeats a run that another program disturbed.
@@ -247,12 +247,30 @@ case "$experiment" in
     done
     ;;
   recovery)
+    recovery() { "$java" -Xmx3g "${usual[@]}" io.github.airajena.prahari.bench.RecoveryBenchmark "$@"; }
+    for hours in 6 12 24; do recovery --hours "$hours" --dir "$temp/journal-$hours"; done
     for run in $(seq "${RUNS:-5}"); do
-      quiet "$java" -Xmx3g "${usual[@]}" io.github.airajena.prahari.bench.RecoveryBenchmark 58 \
-        "$temp/five-million" > "$temp/recovery.txt"
-      # only what came after the last disturbed try
-      awk '/once more$/ { kept = ""; next } { kept = kept $0 "\n" } END { printf "%s", kept }' "$temp/recovery.txt" \
-        | tee -a "$out/recovery.txt"
+      for hours in 6 12 24; do
+        for use in full snapshots; do
+          rm -f "$temp/recovery.csv"
+          again=nothing_kept
+          nothing_kept() { rm -f "$temp/recovery.csv"; }
+          quiet "$java" -Xmx3g "${usual[@]}" io.github.airajena.prahari.bench.RecoveryBenchmark \
+            --hours "$hours" --dir "$temp/journal-$hours" --use "$use" --out "$temp/recovery.csv"
+          [ -f "$out/recovery.csv" ] || head -1 "$temp/recovery.csv" > "$out/recovery.csv"
+          tail -n +2 "$temp/recovery.csv" >> "$out/recovery.csv"
+        done
+      done
+    done
+    recovery --chart "$out/recovery.csv"
+    ;;
+  snapshots)
+    day
+    for run in $(seq "${RUNS:-3}"); do
+      for rate in ${RATES:-5000 20000}; do
+        engine "$run" "no snapshots" "$rate"
+        engine "$run" "all shards every 3 s" "$rate" --snapshot-every-millis 3000
+      done
     done
     ;;
   backtest)

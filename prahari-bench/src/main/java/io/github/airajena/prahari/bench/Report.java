@@ -349,7 +349,9 @@ public final class Report {
                 ? String.format(Locale.ROOT, "%.0f µs", value)
                 : value < 100_000
                         ? String.format(Locale.ROOT, "%.1f ms", value / 1e3)
-                        : String.format(Locale.ROOT, "%.0f ms", value / 1e3);
+                        : value < 1e6
+                                ? String.format(Locale.ROOT, "%.0f ms", value / 1e3)
+                                : String.format(Locale.ROOT, "%.1f s", value / 1e6);
     }
 
     private static String count(double value) {
