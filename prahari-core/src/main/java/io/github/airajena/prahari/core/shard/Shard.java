@@ -3,6 +3,9 @@ package io.github.airajena.prahari.core.shard;
 import io.github.airajena.prahari.core.FaultHooks;
 import io.github.airajena.prahari.core.queue.ConsumerParker;
 import io.github.airajena.prahari.core.queue.MessageQueue;
+import io.github.airajena.prahari.core.snapshot.SnapshotHeader;
+import io.github.airajena.prahari.core.snapshot.SnapshotInput;
+import io.github.airajena.prahari.core.snapshot.SnapshotOutput;
 import java.util.Objects;
 import java.util.concurrent.TimeUnit;
 
@@ -40,6 +43,7 @@ public final class Shard implements AutoCloseable {
     private volatile boolean closed;
     private volatile Throwable failure;
     private volatile RuntimeException lastError;
+    private volatile SnapshotOutput wantedSnapshot;
     private ShardRequest current;
     private volatile Thread thread;
 
@@ -72,21 +76,23 @@ public final class Shard implements AutoCloseable {
 
     /**
      * Runs one step of the shard loop: apply and answer one message, or, if the queue is empty, run
-     * one eviction sweep step.
+     * one eviction sweep step and copy a page for the snapshot, if one is wanted.
      *
      * <p>An exception before any counter changed fails only this message. One in the middle of an
      * update leaves the counters in an unknown state, so it is thrown on and stops the shard.
      *
      * <p>Only the owner thread may call this (or a test, when no thread runs).
      *
-     * @return {@code true} if a message was processed
+     * @return {@code true} if a message was processed or the snapshot is not finished
      */
     public boolean processOne() {
         ShardRequest request = queue.poll();
         if (request == null) {
             state.sweepStep();
+            boolean more = snapshotStep();
             stats.copyFrom(state, messages, errors);
-            return false;
+            state.stepDone();
+            return more;
         }
         long from = System.nanoTime();
         stats.started(from);
@@ -105,10 +111,35 @@ public final class Shard implements AutoCloseable {
         current = null;
         messages++;
         if (state.afterMessage()) {
+            snapshotStep();
             stats.copyFrom(state, messages, errors);
         }
+        state.stepDone();
         stats.finished(System.nanoTime() - from);
         return true;
+    }
+
+    /**
+     * Asks for a snapshot of the counters. The owner thread begins it between two messages and copies one page at
+     * a time, so no message waits long. Any thread may call this, but only after the snapshot before is over.
+     */
+    public void snapshot(SnapshotOutput out) {
+        wantedSnapshot = out;
+        parker.wake(); // if the shard is just falling asleep it may miss this, but it never sleeps long
+    }
+
+    private boolean snapshotStep() {
+        SnapshotOutput wanted = wantedSnapshot;
+        if (wanted != null) {
+            wantedSnapshot = null;
+            state.startSnapshot(wanted);
+        }
+        return state.snapshotStep();
+    }
+
+    /** Continues from a snapshot. Only before {@link #start}. */
+    public void restore(SnapshotHeader header, SnapshotInput body) {
+        adopt(ShardState.load(header, body, DEFAULT_INITIAL_KEYS));
     }
 
     /**
@@ -166,7 +197,7 @@ public final class Shard implements AutoCloseable {
      * (FM-SHD-1). Its counters are then never touched again. It only tells everyone still waiting, so
      * callers fall back at once and their records get finished.
      *
-     * @return {@code true} if a message was answered
+     * @return {@code true} if a message was answered or the snapshot is not finished
      */
     public boolean step() {
         if (failure != null) {
@@ -214,6 +245,11 @@ public final class Shard implements AutoCloseable {
     public boolean isAlive() {
         Thread t = thread;
         return t != null && t.isAlive() && failure == null;
+    }
+
+    /** {@code true} if this shard will not answer any more, because it died or was closed. */
+    public boolean isStopped() {
+        return failure != null || closed;
     }
 
     /** What killed the owner thread, or {@code null}. */

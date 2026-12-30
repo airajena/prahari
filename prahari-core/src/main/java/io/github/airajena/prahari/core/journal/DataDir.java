@@ -44,6 +44,10 @@ public final class DataDir implements AutoCloseable {
         return path.resolve("journal");
     }
 
+    public Path snapshots() {
+        return path.resolve("snapshots");
+    }
+
     @Override
     public void close() throws IOException {
         lockFile.close();

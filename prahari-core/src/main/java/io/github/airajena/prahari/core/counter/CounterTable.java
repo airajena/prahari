@@ -1,6 +1,9 @@
 package io.github.airajena.prahari.core.counter;
 
 import io.github.airajena.prahari.core.Checkpoint;
+import io.github.airajena.prahari.core.snapshot.SnapshotInput;
+import io.github.airajena.prahari.core.snapshot.SnapshotOutput;
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -18,6 +21,9 @@ import org.agrona.collections.Long2LongHashMap;
  * <p>The central operation is {@link #readAndAdd}: return every counter's value <em>before</em>
  * the event, then add the event. Time comes only from the event's timestamp, never from the wall
  * clock, so replaying the same events in the same order gives exactly the same values.
+ *
+ * <p>A snapshot shows the table as it was when it began, although events go on: whoever wants to change a page
+ * that is not copied yet copies it first ({@link #startSnapshot}).
  *
  * <p>Not thread-safe. Exactly one thread (the shard owner) may use a table. In steady state (keys
  * already present, payer sets warm) {@code readAndAdd} allocates nothing.
@@ -58,6 +64,8 @@ public final class CounterTable {
         private long[][] rings = {};
         /** Per column, or {@code null} for a count or sum. */
         private DistinctColumn[] distinct = {};
+        /** The last snapshot that has this page. */
+        private long savedIn;
 
         Page() {
             Arrays.fill(lastEventMicros, FREE);
@@ -122,6 +130,13 @@ public final class CounterTable {
     private long distinctSkips;
     private int sweepCursor;
 
+    private SnapshotOutput snapshot;
+    private long snapshotNumber;
+    /** Pages from here on are newer than the snapshot, so they are not in it. 0 without a snapshot. */
+    private int snapshotPages;
+
+    private int nextToSave;
+
     public CounterTable(EntityType entity, List<CounterSpec> specs, int initialCapacity) {
         this(entity, specs, initialCapacity, DEFAULT_DISTINCT_CAP);
     }
@@ -176,6 +191,7 @@ public final class CounterTable {
             outOfWindowDrops = from.outOfWindowDrops;
             distinctSkips = from.distinctSkips;
             sweepCursor = from.sweepCursor;
+            snapshotNumber = from.snapshotNumber;
         }
     }
 
@@ -389,6 +405,7 @@ public final class CounterTable {
     }
 
     private void evict(Page page, int slot) {
+        saveBeforeChange(slot);
         int s = slot % PAGE_SLOTS;
         for (int i = 0; i < columns.length; i++) {
             if (page.distinct[i] != null) {
@@ -405,6 +422,108 @@ public final class CounterTable {
             freeSlots = Arrays.copyOf(freeSlots, freeTop * 2);
         }
         freeSlots[freeTop++] = slot;
+    }
+
+    /**
+     * Begins a snapshot of the table as it is now. Then call {@link #snapshotStep} until it returns
+     * {@code false}, with any events in between. Do not call {@link #withSpecs} meanwhile.
+     */
+    public void startSnapshot(SnapshotOutput out) {
+        snapshot = out;
+        snapshotNumber++;
+        snapshotPages = pageCount;
+        nextToSave = 0;
+    }
+
+    /** Copies the next page that no event has touched yet. Returns {@code false} if none is left. */
+    public boolean snapshotStep() {
+        while (nextToSave < snapshotPages) {
+            int page = nextToSave++;
+            if (pages[page].savedIn != snapshotNumber) {
+                save(page);
+                return true;
+            }
+        }
+        stopSnapshot();
+        return false;
+    }
+
+    public void stopSnapshot() {
+        snapshotPages = 0;
+        snapshot = null;
+    }
+
+    private void saveBeforeChange(int slot) {
+        int page = slot >> PAGE_SHIFT;
+        if (page < snapshotPages && pages[page].savedIn != snapshotNumber) {
+            save(page);
+        }
+    }
+
+    /** Writes the entity, the number of keys, and per key its hash, its last event and its counters. */
+    private void save(int number) {
+        long from = System.nanoTime();
+        Page page = pageOf(number << PAGE_SHIFT);
+        page.savedIn = snapshotNumber;
+        int keys = 0;
+        for (long last : page.lastEventMicros) {
+            keys += last == FREE ? 0 : 1;
+        }
+        if (keys > 0) {
+            snapshot.room(3).put(entity.code()).putShort((short) keys);
+        }
+        for (int s = 0; s < PAGE_SLOTS && keys > 0; s++) {
+            long last = page.lastEventMicros[s];
+            if (last == FREE) {
+                continue;
+            }
+            snapshot.room(2 * Long.BYTES).putLong(page.keyHashes[s]).putLong(last);
+            for (int i = 0; i < columns.length; i++) {
+                if (page.distinct[i] != null) {
+                    page.distinct[i].save(s, windows[windowOfColumn[i]].bucketOf(last), snapshot);
+                } else {
+                    saveRing(page.rings[i], s * Window.BUCKETS);
+                }
+            }
+        }
+        snapshot.held(System.nanoTime() - from);
+    }
+
+    /** Most buckets are empty, so it writes one bit for each of them, and then only the others. */
+    private void saveRing(long[] ring, int base) {
+        ByteBuffer out = snapshot.room(Short.BYTES + Window.BUCKETS * Long.BYTES);
+        int start = out.position();
+        out.putShort((short) 0);
+        int filled = 0;
+        for (int p = 0; p < Window.BUCKETS; p++) {
+            long value = ring[base + p];
+            if (value != 0) {
+                filled |= 1 << p;
+                out.putLong(value);
+            }
+        }
+        out.putShort(start, (short) filled);
+    }
+
+    /** Adds the keys of one page that {@link #save} wrote, after its entity. The table must keep the same counters. */
+    public void loadPage(SnapshotInput in) {
+        for (int keys = in.getShort(); keys > 0; keys--) {
+            int slot = slotFor(in.getLong(), in.getLong());
+            Page page = pageOf(slot);
+            int s = slot % PAGE_SLOTS;
+            for (int i = 0; i < columns.length; i++) {
+                if (page.distinct[i] != null) {
+                    page.distinct[i].load(s, in, pool);
+                    continue;
+                }
+                int filled = in.getShort();
+                for (int p = 0; p < Window.BUCKETS; p++) {
+                    if ((filled & 1 << p) != 0) {
+                        page.rings[i][s * Window.BUCKETS + p] = in.getLong();
+                    }
+                }
+            }
+        }
     }
 
     public EntityType entity() {
@@ -463,6 +582,7 @@ public final class CounterTable {
         Long2LongHashMap index = indexPart(keyHash);
         long existing = index.get(keyHash);
         if (existing != -1L) {
+            saveBeforeChange((int) existing);
             return (int) existing;
         }
         int slot;
@@ -474,6 +594,7 @@ public final class CounterTable {
                 addPage();
             }
         }
+        saveBeforeChange(slot);
         index.put(keyHash, slot);
         keyCount++;
         Page page = pages[slot >> PAGE_SHIFT];

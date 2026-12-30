@@ -4,6 +4,11 @@ import io.github.airajena.prahari.core.counter.CounterSpec;
 import io.github.airajena.prahari.core.counter.CounterTable;
 import io.github.airajena.prahari.core.counter.EntityType;
 import io.github.airajena.prahari.core.counter.KeyHashing;
+import io.github.airajena.prahari.core.snapshot.SnapshotHeader;
+import io.github.airajena.prahari.core.snapshot.SnapshotInput;
+import io.github.airajena.prahari.core.snapshot.SnapshotOutput;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 
 /**
@@ -25,6 +30,9 @@ final class ShardState {
      */
     static final int BUSY_SWEEP_EVERY = 16;
 
+    /** Stands where the next page's entity would. */
+    private static final byte NO_MORE_PAGES = 0;
+
     private final CounterTable[] tables = new CounterTable[EntityType.values().length];
     private final int initialKeysPerTable;
     private CounterLayout layout;
@@ -35,20 +43,40 @@ final class ShardState {
     private int sinceSweep;
     private long evictions;
 
+    private SnapshotOutput snapshot;
+    private int snapshotTable;
+
     // What tables that are gone had counted, so that these numbers never go down.
     private long pastDistinctSkips;
     private long pastOutOfWindowDrops;
     private long pastPoolMisses;
 
     ShardState(CounterLayout layout, int initialKeysPerTable) {
+        this(layout, initialKeysPerTable, Collections.nCopies(EntityType.values().length, initialKeysPerTable));
+    }
+
+    private ShardState(CounterLayout layout, int initialKeysPerTable, List<Integer> keys) {
         for (EntityType entity : EntityType.values()) {
             List<CounterSpec> specs = layout.specsFor(entity);
             if (!specs.isEmpty()) {
-                tables[entity.ordinal()] = new CounterTable(entity, specs, initialKeysPerTable);
+                tables[entity.ordinal()] =
+                        new CounterTable(entity, specs, Math.max(initialKeysPerTable, keys.get(entity.ordinal())));
             }
         }
         this.layout = layout;
         this.initialKeysPerTable = initialKeysPerTable;
+    }
+
+    /** The state that a snapshot shows. */
+    static ShardState load(SnapshotHeader header, SnapshotInput body, int initialKeysPerTable) {
+        ShardState state = new ShardState(header.layout(), initialKeysPerTable, header.keys());
+        state.layoutVersion = header.layoutVersion();
+        state.shardSeq = header.shardSeq();
+        state.newestEventMicros = header.newestEventMicros();
+        for (byte entity = body.getByte(); entity != NO_MORE_PAGES; entity = body.getByte()) {
+            state.tables[EntityType.ofCode(entity).ordinal()].loadPage(body);
+        }
+        return state;
     }
 
     /**
@@ -105,6 +133,7 @@ final class ShardState {
             return;
         }
         if (!next.equals(layout)) {
+            abortSnapshot(); // it shows columns that are about to go
             for (EntityType entity : EntityType.values()) {
                 List<CounterSpec> specs = next.specsFor(entity);
                 CounterTable table = tables[entity.ordinal()];
@@ -169,6 +198,71 @@ final class ShardState {
         }
         evictions += evicted;
         return evicted;
+    }
+
+    /**
+     * Begins a snapshot of the counters as they are now. {@link #snapshotStep} copies them bit by bit, and
+     * events may go on in between.
+     */
+    void startSnapshot(SnapshotOutput out) {
+        List<Integer> keys = Arrays.stream(tables)
+                .map(table -> table == null ? 0 : table.keyCount())
+                .toList();
+        if (!out.begin(shardSeq, newestEventMicros, layoutVersion, layout, keys)) {
+            return;
+        }
+        snapshot = out;
+        snapshotTable = 0;
+        for (CounterTable table : tables) {
+            if (table != null) {
+                table.startSnapshot(out);
+            }
+        }
+    }
+
+    /**
+     * Copies a little more for the snapshot, if there is one.
+     *
+     * @return whether there may be more to copy
+     */
+    boolean snapshotStep() {
+        if (snapshot == null) {
+            return false;
+        }
+        if (snapshot.isCancelled()) {
+            abortSnapshot();
+            return false;
+        }
+        while (snapshotTable < tables.length) {
+            CounterTable table = tables[snapshotTable];
+            if (table != null && table.snapshotStep()) {
+                return true;
+            }
+            snapshotTable++;
+        }
+        snapshot.room(1).put(NO_MORE_PAGES);
+        snapshot.finish();
+        snapshot = null;
+        return false;
+    }
+
+    /** The shard is ready for its next message. */
+    void stepDone() {
+        if (snapshot != null) {
+            snapshot.stepDone();
+        }
+    }
+
+    private void abortSnapshot() {
+        if (snapshot != null) {
+            for (CounterTable table : tables) {
+                if (table != null) {
+                    table.stopSnapshot();
+                }
+            }
+            snapshot.abort();
+            snapshot = null;
+        }
     }
 
     /** Makes the next event number {@code last + 1}. */

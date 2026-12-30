@@ -22,4 +22,14 @@ public enum EntityType {
     public byte code() {
         return code;
     }
+
+    /** @throws IllegalArgumentException if there is none with this code */
+    public static EntityType ofCode(byte code) {
+        for (EntityType entity : values()) {
+            if (entity.code == code) {
+                return entity;
+            }
+        }
+        throw new IllegalArgumentException("no entity type " + code);
+    }
 }

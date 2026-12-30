@@ -17,4 +17,14 @@ public enum Checkpoint {
     public byte code() {
         return code;
     }
+
+    /** @throws IllegalArgumentException if there is none with this code */
+    public static Checkpoint ofCode(byte code) {
+        for (Checkpoint checkpoint : values()) {
+            if (checkpoint.code == code) {
+                return checkpoint;
+            }
+        }
+        throw new IllegalArgumentException("no checkpoint " + code);
+    }
 }

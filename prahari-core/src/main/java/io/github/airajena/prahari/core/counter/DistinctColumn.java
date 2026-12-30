@@ -1,5 +1,8 @@
 package io.github.airajena.prahari.core.counter;
 
+import io.github.airajena.prahari.core.snapshot.SnapshotInput;
+import io.github.airajena.prahari.core.snapshot.SnapshotOutput;
+import java.nio.ByteBuffer;
 import java.util.Arrays;
 
 /**
@@ -146,6 +149,51 @@ final class DistinctColumn {
         live[slot] = from.live[fromSlot];
         System.arraycopy(from.perBucket, fromSlot * Window.BUCKETS, perBucket, slot * Window.BUCKETS, Window.BUCKETS);
         saturatedUntil[slot] = from.saturatedUntil[fromSlot];
+    }
+
+    /**
+     * Writes the values that count: how many, then each value and its bucket. The top bit of the number says
+     * that the end of a saturation comes first.
+     */
+    void save(int slot, long head, SnapshotOutput out) {
+        boolean saturated = isSaturated(slot, head);
+        ByteBuffer start = out.room(Integer.BYTES + Long.BYTES);
+        start.putInt(live[slot] | (saturated ? Integer.MIN_VALUE : 0));
+        if (saturated) {
+            start.putLong(saturatedUntil[slot]);
+        }
+        if (live[slot] == 0) {
+            return;
+        }
+        long[] mine = cells[slot];
+        for (int i = 0; i < mine.length; i += 2) {
+            if (mine[i] != 0 && isLive(mine[i + 1], head)) {
+                out.room(2 * Long.BYTES).putLong(mine[i]).putLong(mine[i + 1]);
+            }
+        }
+    }
+
+    /** Reads what {@link #save} wrote into an empty slot. */
+    void load(int slot, SnapshotInput in, PayerCells pool) {
+        int start = in.getInt();
+        if (start < 0) {
+            saturatedUntil[slot] = in.getLong();
+        }
+        int values = start & Integer.MAX_VALUE;
+        if (values == 0) {
+            return;
+        }
+        long[] mine = pool.take(PayerCells.cellsFor(values));
+        for (int i = 0; i < values; i++) {
+            long value = in.getLong();
+            int at = -1 - PayerCells.find(mine, value);
+            mine[at] = value;
+            mine[at + 1] = in.getLong();
+            perBucket[indexOf(slot, mine[at + 1])]++;
+        }
+        cells[slot] = mine;
+        used[slot] = values;
+        live[slot] = values;
     }
 
     /** Gives every array back. This column must not be used again. */
