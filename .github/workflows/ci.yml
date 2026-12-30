@@ -61,6 +61,21 @@ jobs:
           path: "**/build/reports/"
           if-no-files-found: ignore
 
+  # NFR-12: every published benchmark result says how it was made.
+  benchmark-results:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Every result folder has its environment and command
+        run: |
+          missing=0
+          for folder in prahari-bench/results/*/; do
+            for file in env.txt reproduce.sh; do
+              [ -f "$folder$file" ] || { echo "$folder has no $file"; missing=1; }
+            done
+          done
+          exit $missing
+
   secret-scan:
     runs-on: ubuntu-latest
     steps:

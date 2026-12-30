@@ -27,8 +27,21 @@ val verifyFrameworkFree = tasks.register("verifyFrameworkFree") {
     }
 }
 
+// NFR-13: at least 80% of the lines of the engine run in its tests.
+val verifyCoverage = tasks.named<JacocoCoverageVerification>("jacocoTestCoverageVerification") {
+    dependsOn("test")
+    violationRules {
+        rule {
+            limit {
+                counter = "LINE"
+                minimum = "0.80".toBigDecimal()
+            }
+        }
+    }
+}
+
 tasks.named("check") {
-    dependsOn(verifyFrameworkFree)
+    dependsOn(verifyFrameworkFree, verifyCoverage)
 }
 
 // Stress tests run a CI-sized load by default. Pass -Dprahari.stress.messagesPerProducer=10000000
