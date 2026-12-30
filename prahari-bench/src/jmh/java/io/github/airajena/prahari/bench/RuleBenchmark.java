@@ -2,6 +2,7 @@ package io.github.airajena.prahari.bench;
 
 import io.github.airajena.prahari.core.Checkpoint;
 import io.github.airajena.prahari.core.decision.ActiveRules;
+import io.github.airajena.prahari.core.decision.DecisionRequest;
 import io.github.airajena.prahari.core.decision.Verdict;
 import io.github.airajena.prahari.core.rule.Facts;
 import io.github.airajena.prahari.core.rule.RuleDefinition;
@@ -41,6 +42,7 @@ public class RuleBenchmark {
     private static final int REQUESTS = 1_024;
 
     private ActiveRules active;
+    private final DecisionRequest[] requests = new DecisionRequest[REQUESTS];
     private final Facts[] facts = new Facts[REQUESTS];
     private List<RuleDefinition> twoHundred;
     private int next;
@@ -63,6 +65,7 @@ public class RuleBenchmark {
                     values.setLong(read.valueSlot(), made % 7);
                 }
             }
+            requests[made] = planned.request();
             facts[made++] = values;
         }
         twoHundred = new ArrayList<>();
@@ -76,7 +79,7 @@ public class RuleBenchmark {
     @Benchmark
     public Verdict evaluateTenRules() {
         next = (next + 1) % REQUESTS;
-        return active.evaluate(Checkpoint.PAYMENT, facts[next]);
+        return active.evaluate(requests[next], facts[next]);
     }
 
     @Benchmark

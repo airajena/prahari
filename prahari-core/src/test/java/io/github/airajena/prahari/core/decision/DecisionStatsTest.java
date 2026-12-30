@@ -11,6 +11,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import io.github.airajena.prahari.core.Checkpoint;
 import io.github.airajena.prahari.core.FaultHooks;
+import io.github.airajena.prahari.core.rule.Rollout;
 import io.github.airajena.prahari.core.rule.RuleAction;
 import io.github.airajena.prahari.core.rule.RuleMode;
 import io.github.airajena.prahari.core.rule.RuleSet;
@@ -89,6 +90,24 @@ class DecisionStatsTest {
             engine.decide(payment("r2", "U1", "P1", 60_000));
             assertThat(engine.stats().shadowMatches()).isEqualTo(Map.of("MAYBE", 1L));
             assertThat(engine.stats().liveMatches()).isEqualTo(Map.of("BIG", 0L, "HUGE", 0L, "MAYBE", 1L));
+        }
+    }
+
+    @Test
+    void aRuleThatIsLiveForSomeIsKnownInBothFromTheStart() {
+        RuleSet some = rules(
+                1, PATIENT, live("SOME", "txn.amount > 500", RuleAction.REVIEW).with(new Rollout(10, null)));
+        try (DecisionEngine engine = engine(some, clock)) {
+            engine.start();
+            assertThat(engine.stats().liveMatches()).isEqualTo(Map.of("SOME", 0L));
+            assertThat(engine.stats().shadowMatches()).isEqualTo(Map.of("SOME", 0L));
+
+            for (int i = 0; i < 100; i++) {
+                engine.decide(payment("r" + i, "U" + i, "P1", 60_000));
+            }
+            long live = engine.stats().liveMatches().get("SOME");
+            assertThat(live).isBetween(1L, 30L);
+            assertThat(engine.stats().shadowMatches()).isEqualTo(Map.of("SOME", 100 - live));
         }
     }
 

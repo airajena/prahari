@@ -54,8 +54,13 @@ public final class DecisionStats {
     void rulesChanged(RuleSet rules) {
         for (Checkpoint checkpoint : Checkpoint.values()) {
             for (CompiledRule rule : rules.rules(checkpoint)) {
-                boolean shadow = rule.definition().mode() == RuleMode.SHADOW;
-                (shadow ? shadowMatches : liveMatches).putIfAbsent(rule.id(), new LongAdder());
+                boolean live = rule.definition().mode() == RuleMode.LIVE;
+                if (live) {
+                    liveMatches.putIfAbsent(rule.id(), new LongAdder());
+                }
+                if (!live || rule.definition().rollout().percent() < 100) {
+                    shadowMatches.putIfAbsent(rule.id(), new LongAdder());
+                }
                 ruleErrors.putIfAbsent(rule.id(), new LongAdder());
             }
         }
@@ -119,7 +124,10 @@ public final class DecisionStats {
         return sums(liveMatches);
     }
 
-    /** Matches by rule ID, for every rule that was in shadow mode since the start. */
+    /**
+     * Matches by rule ID that changed nothing, for every rule that was in shadow mode or live for only a part
+     * of the payers since the start.
+     */
     public Map<String, Long> shadowMatches() {
         return sums(shadowMatches);
     }

@@ -116,18 +116,19 @@ public final class ActiveRules {
                 .toList();
     }
 
-    /** Runs every rule of a checkpoint on these facts. */
-    public Verdict evaluate(Checkpoint checkpoint, Facts facts) {
+    /** Runs every rule of the request's checkpoint on these facts. */
+    public Verdict evaluate(DecisionRequest request, Facts facts) {
         DecisionAction action = DecisionAction.ALLOW;
         List<String> reasons = new ArrayList<>();
         List<String> shadowMatches = new ArrayList<>(0);
         List<String> ruleErrors = new ArrayList<>(0);
-        for (CompiledRule rule : plan(checkpoint).rules()) {
+        for (CompiledRule rule : plan(request.checkpoint()).rules()) {
             switch (rule.evaluate(facts)) {
                 case NO_MATCH -> {}
                 case ERROR -> ruleErrors.add(rule.id());
                 case MATCH -> {
-                    if (rule.definition().mode() == RuleMode.SHADOW) {
+                    if (rule.definition().mode() == RuleMode.SHADOW
+                            || !rule.definition().rollout().isLiveFor(rule.id(), request.userId())) {
                         shadowMatches.add(rule.id());
                     } else {
                         if (reasons.isEmpty()) {

@@ -33,6 +33,7 @@ import io.github.airajena.prahari.core.profile.ProfileSet;
 import io.github.airajena.prahari.core.profile.UserProfile;
 import io.github.airajena.prahari.core.queue.QueueType;
 import io.github.airajena.prahari.core.replay.RuleSetHistory;
+import io.github.airajena.prahari.core.rule.Rollout;
 import io.github.airajena.prahari.core.rule.RuleAction;
 import io.github.airajena.prahari.core.rule.RuleDefinition;
 import io.github.airajena.prahari.core.rule.RuleMode;
@@ -148,6 +149,19 @@ class BacktestTest {
         assertThat(result.rules().get(0).counters()).allMatch(BacktestResult.CounterSource::live);
         assertThat(result.together().matched()).as("each request once").isEqualTo(3);
         assertThat(result.warnings()).isEmpty();
+    }
+
+    @Test
+    void aCandidateKeepsItsSegmentButIsTestedForEveryone() throws Exception {
+        for (int i = 0; i < 5; i++) {
+            pay("r" + i, "U" + i, "P1", 10 * (i + 1));
+        }
+        BacktestResult result = test(
+                start,
+                now(),
+                candidate("txn.amount > 15").with(new Rollout(0, null)),
+                candidate("txn.amount > 15").with(new Rollout(0, "txn.amount < 45")));
+        assertThat(result.rules()).extracting(Outcome::matched).containsExactly(4L, 3L);
     }
 
     @Test

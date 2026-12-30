@@ -125,7 +125,8 @@ public final class Backtest {
 
     /**
      * Compiles rules so that they can be tested together. The same rule may be in the list several times,
-     * for example in two versions, so their IDs are replaced by their positions.
+     * for example in two versions, so their IDs are replaced by their positions. A rule keeps its segment.
+     * Its rollout percentage plays no part: the question is what it does once it is live for everyone.
      *
      * @throws RuleSetException if one does not compile, or together they need too many counters
      */
@@ -141,7 +142,8 @@ public final class Backtest {
                     rule.condition(),
                     rule.action(),
                     RuleMode.LIVE,
-                    "A candidate of a back-test."));
+                    "A candidate of a back-test.",
+                    rule.rollout()));
         }
         return RuleSet.compile(0, RuleSetConfig.DEFAULTS, renamed);
     }

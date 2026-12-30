@@ -8,6 +8,7 @@ import io.github.airajena.prahari.core.counter.CounterSpec;
 import io.github.airajena.prahari.core.profile.PayeeProfile;
 import io.github.airajena.prahari.core.profile.ProfileSet;
 import io.github.airajena.prahari.core.profile.UserProfile;
+import io.github.airajena.prahari.core.rule.Rollout;
 import io.github.airajena.prahari.core.rule.RuleAction;
 import io.github.airajena.prahari.core.rule.RuleDefinition;
 import io.github.airajena.prahari.core.rule.RuleGenerator;
@@ -36,12 +37,14 @@ final class SimRules {
 
     private static final List<RuleDefinition> FRAUD = List.of(
             live(MIXED_PROFILES, "profile.user.account_age_days != profile.payee.account_age_days", RuleAction.BLOCK),
-            live("BIG_NEW_DEVICE", "device.is_new && txn.amount > 10000", RuleAction.CHALLENGE),
+            live("BIG_NEW_DEVICE", "device.is_new && txn.amount > 10000", RuleAction.CHALLENGE)
+                    .with(new Rollout(50, null)),
             live(
                     "MANY_PAYERS",
                     "distinct_payers(payee, 1h) >= 5 && !saturated(payee, 1h) && pair_count(user, payee, 1h) == 0",
                     RuleAction.REVIEW),
-            live("TINY_BURST", "txn.amount <= 10 && count(user, 1m) >= 3", RuleAction.BLOCK),
+            live("TINY_BURST", "txn.amount <= 10 && count(user, 1m) >= 3", RuleAction.BLOCK)
+                    .with(new Rollout(100, "!device.is_new")),
             live(
                     "DEVICE_SPRAY",
                     "count(device, 1h) >= 10 && sum(device, 1h) / count(device, 1h) < 5000",
@@ -77,11 +80,12 @@ final class SimRules {
         List<RuleDefinition> pool = new ArrayList<>();
         for (int i = 0; i < 5; i++) {
             pool.add(rule(
-                    "RANDOM_" + i,
-                    Checkpoint.PAYMENT,
-                    new RuleGenerator(random).bool(3),
-                    RuleAction.values()[random.nextInt(RuleAction.values().length)],
-                    random.nextInt(3) == 0 ? RuleMode.SHADOW : RuleMode.LIVE));
+                            "RANDOM_" + i,
+                            Checkpoint.PAYMENT,
+                            new RuleGenerator(random).bool(3),
+                            RuleAction.values()[random.nextInt(RuleAction.values().length)],
+                            random.nextInt(3) == 0 ? RuleMode.SHADOW : RuleMode.LIVE)
+                    .with(new Rollout(25 * i, null)));
         }
         List<RuleSet> versions = new ArrayList<>();
         while (versions.size() < VERSIONS) {

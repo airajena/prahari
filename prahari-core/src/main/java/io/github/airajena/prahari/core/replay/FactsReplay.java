@@ -48,7 +48,7 @@ public final class FactsReplay {
                 facts.setBool(counter.saturatedSlot(), fact.saturated());
             }
         }
-        return rules.evaluate(decision.request().checkpoint(), facts);
+        return rules.evaluate(decision.request(), facts);
     }
 
     /** Returns what differs between the record and a replay of it, or {@code null} if nothing does. */

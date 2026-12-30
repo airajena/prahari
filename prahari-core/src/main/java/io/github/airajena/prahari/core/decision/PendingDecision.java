@@ -205,7 +205,7 @@ public final class PendingDecision {
             verdict = active.fallback(request, fallback);
         } else {
             facts = gatherFacts();
-            verdict = active.evaluate(request.checkpoint(), facts);
+            verdict = active.evaluate(request, facts);
         }
         decision = new Decision(
                 sequence,

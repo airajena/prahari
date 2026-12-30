@@ -1,7 +1,9 @@
 package io.github.airajena.prahari.core.rule;
 
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
@@ -18,6 +20,7 @@ public final class RuleCompiler {
     public static final int MAX_COUNTERS_PER_RULE = 16;
     public static final int MAX_DESCRIPTION_LENGTH = 500;
 
+    private static final String SEGMENT = "segment";
     private static final Pattern ID = Pattern.compile("[A-Z][A-Z0-9_]{2,63}");
     private static final Facts NO_FACTS = new Facts(0, 0);
 
@@ -30,23 +33,61 @@ public final class RuleCompiler {
     CompileResult compile(RuleDefinition rule, FactSlots slots) {
         List<Diagnostic> diagnostics = new ArrayList<>(checkFields(rule));
         CompiledRule compiled = null;
-        String condition = rule.condition();
-        if (condition == null) {
+        if (rule.condition() == null) {
             diagnostics.add(Diagnostic.field("condition", "is required"));
-        } else if (condition.length() > MAX_CONDITION_LENGTH) {
-            diagnostics.add(Diagnostic.limit("condition is too long: " + condition.length()
-                    + " characters (the limit is " + MAX_CONDITION_LENGTH + ")"));
         } else {
-            compiled = compileCondition(rule, condition, slots, diagnostics);
+            compiled = compileTexts(rule, slots, diagnostics);
         }
         boolean failed = diagnostics.stream().anyMatch(Diagnostic::isError);
         return new CompileResult(rule, failed ? null : compiled, diagnostics);
     }
 
-    private static CompiledRule compileCondition(
-            RuleDefinition rule, String condition, FactSlots slots, List<Diagnostic> diagnostics) {
+    /** A condition or segment that passed every check. */
+    private record Compiled(Node tree, Expr checked, CodeGen.BoolNode node, Set<Fact> facts) {}
+
+    private static CompiledRule compileTexts(RuleDefinition rule, FactSlots slots, List<Diagnostic> diagnostics) {
+        List<Diagnostic> found = new ArrayList<>();
+        Compiled condition = compileText(rule.condition(), new TypeChecker(rule.checkpoint(), slots), found);
+        Compiled segment = null;
+        if (rule.rollout().segment() != null) {
+            List<Diagnostic> inSegment = new ArrayList<>();
+            segment =
+                    compileText(rule.rollout().segment(), TypeChecker.forSegment(rule.checkpoint(), slots), inSegment);
+            inSegment.forEach(d -> found.add(d.in(SEGMENT)));
+        }
+        diagnostics.addAll(found);
+        if (found.stream().anyMatch(Diagnostic::isError)) {
+            return null;
+        }
+
+        Set<Fact> facts = new LinkedHashSet<>(condition.facts());
+        CodeGen.BoolNode node = condition.node();
+        if (segment != null) {
+            facts.addAll(segment.facts());
+            CodeGen.BoolNode inSegment = segment.node();
+            CodeGen.BoolNode matches = condition.node();
+            node = f -> inSegment.eval(f) && matches.eval(f);
+        }
+        FeaturePlan plan = FeaturePlan.of(facts);
+        if (plan.counters().size() > MAX_COUNTERS_PER_RULE) {
+            diagnostics.add(Diagnostic.limit("rule uses " + plan.counters().size()
+                    + " different counters (the limit is " + MAX_COUNTERS_PER_RULE + "). Split it into several rules"));
+            return null;
+        }
+        // Only warnings are left.
+        return new CompiledRule(rule, condition.tree(), condition.checked(), node, plan, slots, found);
+    }
+
+    /** Compiles one text. Returns {@code null} if it has errors, which are then in {@code diagnostics}. */
+    private static Compiled compileText(String text, TypeChecker checker, List<Diagnostic> diagnostics) {
+        String what = checker.what();
+        if (text.length() > MAX_CONDITION_LENGTH) {
+            diagnostics.add(Diagnostic.limit(what + " is too long: " + text.length() + " characters (the limit is "
+                    + MAX_CONDITION_LENGTH + ")"));
+            return null;
+        }
         Node tree;
-        Parser parser = new Parser(condition);
+        Parser parser = new Parser(text);
         try {
             tree = parser.parse();
         } catch (CompileException e) {
@@ -54,41 +95,30 @@ public final class RuleCompiler {
             return null;
         }
         if (parser.nodeCount() > MAX_NODES) {
-            diagnostics.add(Diagnostic.limit("condition is too complex: " + parser.nodeCount() + " nodes (the limit is "
+            diagnostics.add(Diagnostic.limit(what + " is too complex: " + parser.nodeCount() + " nodes (the limit is "
                     + MAX_NODES + "). Split it into several rules"));
             return null;
         }
 
-        TypeChecker checker = new TypeChecker(rule.checkpoint(), slots);
         Expr checked = checker.checkCondition(tree);
         diagnostics.addAll(checker.diagnostics());
         if (checked == null) {
             return null;
         }
-
-        FeaturePlan plan = FeaturePlan.of(checker.facts());
-        if (plan.counters().size() > MAX_COUNTERS_PER_RULE) {
-            diagnostics.add(Diagnostic.limit("rule uses " + plan.counters().size()
-                    + " different counters (the limit is " + MAX_COUNTERS_PER_RULE + "). Split it into several rules"));
-            return null;
-        }
-
         CodeGen.BoolNode node = CodeGen.bool(checked);
-        List<Diagnostic> warnings = new ArrayList<>();
         if (checker.facts().isEmpty()) {
             // Reads no fact at all, so the answer never changes. Work it out now and say so (spec W1).
             try {
-                warnings.add(Diagnostic.warning(
+                diagnostics.add(Diagnostic.warning(
                         tree.span(),
-                        "condition is always " + node.eval(NO_FACTS) + ". Did you mean to compare a field?"));
+                        what + " is always " + node.eval(NO_FACTS) + ". Did you mean to compare a field?"));
             } catch (EvalError e) {
                 diagnostics.add(Diagnostic.error(
-                        tree.span(), "this condition can never be computed: it overflows or" + " divides by zero"));
+                        tree.span(), "this " + what + " can never be computed: it overflows or divides by zero"));
                 return null;
             }
         }
-        diagnostics.addAll(warnings);
-        return new CompiledRule(rule, tree, checked, node, plan, slots, warnings);
+        return new Compiled(tree, checked, node, checker.facts());
     }
 
     private static List<Diagnostic> checkFields(RuleDefinition rule) {

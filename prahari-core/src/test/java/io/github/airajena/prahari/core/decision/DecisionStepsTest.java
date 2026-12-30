@@ -27,6 +27,7 @@ import io.github.airajena.prahari.core.profile.PayeeProfile;
 import io.github.airajena.prahari.core.profile.ProfileSet;
 import io.github.airajena.prahari.core.profile.UserProfile;
 import io.github.airajena.prahari.core.rule.Fact;
+import io.github.airajena.prahari.core.rule.Rollout;
 import io.github.airajena.prahari.core.rule.RuleMode;
 import io.github.airajena.prahari.core.rule.RuleSet;
 import io.github.airajena.prahari.core.rule.RuleSetConfig;
@@ -98,6 +99,54 @@ class DecisionStepsTest {
         assertThat(large.action()).isEqualTo(DecisionAction.CHALLENGE);
         assertThat(large.reasons()).containsExactly("LIVE_CHALLENGE");
         assertThat(drain(engine)).allSatisfy(r -> assertThat(r.shadowMatches()).containsExactly("SHADOW_BLOCK"));
+    }
+
+    @Test
+    void aRuleIsLiveInsideItsRolloutAndWatchedOutside() {
+        Rollout half = new Rollout(50, null);
+        DecisionEngine engine =
+                engine(rules(1, PATIENT, live("HALF", "txn.amount > 0", BLOCK).with(half)), clock);
+        int blocked = 0;
+        for (int i = 0; i < 40; i++) {
+            String user = "U" + i;
+            Decision decision = step(engine, payment("r" + i, user, "P1", 100));
+            DecisionRecord written = drain(engine).getFirst();
+            if (half.isLiveFor("HALF", user)) {
+                blocked++;
+                assertThat(decision.action()).isEqualTo(DecisionAction.BLOCK);
+                assertThat(decision.reasons()).containsExactly("HALF");
+                assertThat(written.shadowMatches()).isEmpty();
+            } else {
+                assertThat(decision.action()).isEqualTo(DecisionAction.ALLOW);
+                assertThat(decision.reasons()).isEmpty();
+                assertThat(written.shadowMatches()).containsExactly("HALF");
+            }
+        }
+        assertThat(blocked).as("payers on both sides").isBetween(1, 39);
+    }
+
+    @Test
+    void outsideItsSegmentARuleIsNotEvenWatched() {
+        DecisionEngine engine = engine(
+                rules(
+                        1,
+                        PATIENT,
+                        // No condition reads the category, so the segment itself must ask for it.
+                        live("LIVE_ONE", "txn.amount > 0", BLOCK)
+                                .with(new Rollout(100, "txn.merchant_category == \"games\"")),
+                        rule("SHADOW_ONE", Checkpoint.PAYMENT, "txn.amount > 0", REVIEW, RuleMode.SHADOW)
+                                .with(new Rollout(0, "txn.merchant_category == \"games\""))),
+                clock);
+        DecisionRequest games =
+                new DecisionRequest("r1", Checkpoint.PAYMENT, "U1", "D1", "P1", 100, "games", false, false);
+        DecisionRequest food =
+                new DecisionRequest("r2", Checkpoint.PAYMENT, "U1", "D1", "P1", 100, "food", false, false);
+
+        assertThat(step(engine, games).reasons()).containsExactly("LIVE_ONE");
+        assertThat(step(engine, food).action()).isEqualTo(DecisionAction.ALLOW);
+        assertThat(drain(engine))
+                .extracting(DecisionRecord::shadowMatches)
+                .containsExactly(List.of("SHADOW_ONE"), List.of());
     }
 
     @Test

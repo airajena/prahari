@@ -35,6 +35,7 @@ final class TypeChecker {
 
     private final Checkpoint checkpoint;
     private final FactSlots slots;
+    private final boolean segment;
     private final List<Diagnostic> diagnostics = new ArrayList<>();
     private final Set<Fact> facts = new LinkedHashSet<>();
     private int errorCount;
@@ -58,19 +59,34 @@ final class TypeChecker {
     private record Bad(Span span) implements Typed {}
 
     TypeChecker(Checkpoint checkpoint, FactSlots slots) {
+        this(checkpoint, slots, false);
+    }
+
+    private TypeChecker(Checkpoint checkpoint, FactSlots slots, boolean segment) {
         this.checkpoint = checkpoint;
         this.slots = slots;
+        this.segment = segment;
+    }
+
+    /** Checks a segment, which may only read what the request itself says (spec §12.5). */
+    static TypeChecker forSegment(Checkpoint checkpoint, FactSlots slots) {
+        return new TypeChecker(checkpoint, slots, true);
+    }
+
+    /** What the checked text is called in messages. */
+    String what() {
+        return segment ? "segment" : "condition";
     }
 
     /** Checks a whole condition. Returns {@code null} if there were errors (see {@link #diagnostics()}). */
     Expr checkCondition(Node root) {
         Typed t = check(root);
         if (t instanceof Lit) {
-            error(root.span(), "the condition must be true or false (Boolean), but this expression is a number");
+            error(root.span(), "the " + what() + " must be true or false (Boolean), but this expression is a number");
         } else if (t instanceof Ok ok && ok.type() != RuleType.BOOLEAN) {
             error(
                     root.span(),
-                    "the condition must be true or false (Boolean), but this expression is "
+                    "the " + what() + " must be true or false (Boolean), but this expression is "
                             + ok.type().label());
         }
         return errorCount == 0 && t instanceof Ok ok ? ok.expr() : null;
@@ -117,6 +133,9 @@ final class TypeChecker {
                     "field '" + ref.name() + "' is not available at checkpoint " + checkpoint
                             + " (it exists only for PAYMENT)");
         }
+        if (segment && field.source() != FeatureField.Source.REQUEST) {
+            return error(ref.span(), "a segment can only use fields of the request, not '" + ref.name() + "'");
+        }
         return new Ok(read(new Fact.Field(field)), ref.span());
     }
 
@@ -128,6 +147,9 @@ final class TypeChecker {
                     "unknown function '" + call.name() + "'" + suggest(call.name(), CounterFunction.names()));
         }
         String name = fn.fnName + "()";
+        if (segment) {
+            return error(call.nameSpan(), "a segment can only use fields of the request, not " + name);
+        }
         List<Node.Arg> args = call.args();
         int min = fn.minArgs();
         int max = fn.maxArgs();
