@@ -219,12 +219,7 @@ public final class JournalWriter implements AutoCloseable {
     private boolean open(long hour) {
         try {
             JournalRetention.sweep(
-                    config.dir(),
-                    hour,
-                    config.retention(),
-                    heldFromMicros,
-                    JournalRetention.Disk.of(config.dir()),
-                    listener);
+                    config.dir(), hour, config.retention(), heldFromMicros, files.space(config.dir()), listener);
         } catch (IOException e) {
             listener.writeFailed(e); // keeping old files does no harm
         }

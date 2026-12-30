@@ -26,6 +26,11 @@ interface JournalFile extends Closeable {
     @FunctionalInterface
     interface Factory {
         JournalFile create(Path path) throws IOException;
+
+        /** How full the disk is. Old files go early when it is nearly full. */
+        default JournalRetention.Disk space(Path dir) throws IOException {
+            return JournalRetention.Disk.of(dir);
+        }
     }
 
     /** A real file on disk. */

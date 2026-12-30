@@ -19,6 +19,12 @@ final class FakeDisk implements JournalFile.Factory {
     private final Map<Path, Long> synced = new HashMap<>();
     private final List<JournalFile> open = new ArrayList<>();
 
+    /** Always roomy, so that no test depends on how full the disk of this computer is. */
+    @Override
+    public JournalRetention.Disk space(Path dir) {
+        return new JournalRetention.Disk(1L << 40, 1L << 40);
+    }
+
     @Override
     public synchronized JournalFile create(Path path) throws IOException {
         checkPower();

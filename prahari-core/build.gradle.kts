@@ -2,6 +2,10 @@
 // It must stay framework-free (NFR-13), so it can be tested and benchmarked
 // without Spring or any web stack on the classpath.
 
+plugins {
+    `java-test-fixtures`
+}
+
 dependencies {
     implementation(libs.agrona)
     implementation(libs.hash4j)

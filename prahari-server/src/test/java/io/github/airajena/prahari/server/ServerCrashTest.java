@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import io.github.airajena.prahari.core.Checkpoint;
 import io.github.airajena.prahari.core.decision.DecisionRequest;
+import io.github.airajena.prahari.core.journal.DiskProbe;
 import io.github.airajena.prahari.core.journal.JournalReader;
 import io.github.airajena.prahari.core.journal.JournaledDecision;
 import io.github.airajena.prahari.core.replay.CounterReplay;
@@ -35,10 +36,10 @@ import org.junit.jupiter.api.io.TempDir;
 class ServerCrashTest {
 
     /**
-     * Loss allowed here. The target is 10 ms, and on a computer of one's own this test prints less than that. But a
-     * loss is as long as one flush of the disk, and the shared disk of a CI machine once took 460 ms for it.
+     * Loss allowed here, plus the slowest flush of the disk during the run. The target is 10 ms, and on a computer of
+     * one's own this test prints less than that. But shared CI machines also pause.
      */
-    private static final long ALLOWED_LOSS_NANOS = 1_000_000_000;
+    private static final long ALLOWED_LOSS_NANOS = 500_000_000;
 
     private static final int PER_SECOND = 2_000;
 
@@ -101,6 +102,7 @@ class ServerCrashTest {
                 Map<String, Long> answeredAt = new ConcurrentHashMap<>();
                 Map<String, Answer> answers = new ConcurrentHashMap<>();
                 OpenLoopSender sender = new OpenLoopSender(prahari);
+                DiskProbe disk = new DiskProbe(temp.resolve("probe"));
                 int count = PER_SECOND * (1_500 + random.nextInt(1_000)) / 1_000;
                 for (int i = 0; i < count; i++) {
                     String id = run + "-" + i;
@@ -113,6 +115,7 @@ class ServerCrashTest {
                 long killedAt = System.nanoTime();
                 server.kill(); // some requests are still under way
                 sender.close();
+                long slowestFlush = disk.stopAndGetSlowestNanos();
 
                 Map<String, JournaledDecision> written = journal();
                 long worst = 0;
@@ -122,7 +125,9 @@ class ServerCrashTest {
                         worst = Math.max(worst, killedAt - answeredAt.get(answer.getKey()));
                     }
                 }
-                assertThat(worst).as("oldest lost answer, ns before the kill").isLessThan(ALLOWED_LOSS_NANOS);
+                assertThat(worst)
+                        .as("oldest lost answer, ns before the kill; the slowest flush took %d ns", slowestFlush)
+                        .isLessThan(ALLOWED_LOSS_NANOS + slowestFlush);
                 losses.add(worst);
                 answered += answers.size();
                 lastRun = answers;

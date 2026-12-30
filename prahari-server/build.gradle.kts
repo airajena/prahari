@@ -21,6 +21,7 @@ dependencies {
     runtimeOnly(libs.postgresql)
 
     testImplementation(project(":prahari-sim"))
+    testImplementation(testFixtures(project(":prahari-core")))
     testImplementation(libs.spring.boot.test)
     testImplementation(libs.testcontainers.postgresql)
     testImplementation(libs.testcontainers.kafka)
