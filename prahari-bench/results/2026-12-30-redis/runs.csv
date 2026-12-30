@@ -1,0 +1,28 @@
+experiment,level,config,rate,run,requests,p50Micros,p99Micros,p999Micros,maxMicros,insideP50Micros,insideP99Micros,insideP999Micros,insideMaxMicros,lagP999Micros,valid,fallbacks,unanswered,errors,perSecond,notes
+redis,counters,Prahari,1000,1,12000,141.2,328.2,1738.8,10469.4,,,,,1368.1,false,0,0,0,1000,cores=1.18;gcLongestMicros=15;gcPauses=5;machineCores=1.65;shardBytes=13877904;shardsPerRequest=1.82
+redis,counters,Redis,1000,1,12000,270.8,647.2,1572.9,2506.8,,,,,30.6,true,0,0,0,1000,cores=1.20;gcLongestMicros=15;gcPauses=16;machineCores=1.18;shardBytes=0
+redis,counters,Prahari,2500,1,30000,113.6,249.1,3700.7,9601.0,,,,,33.7,true,0,0,0,2500,cores=1.32;gcLongestMicros=13;gcPauses=13;machineCores=1.15;shardBytes=33680296;shardsPerRequest=1.82
+redis,counters,Redis,2500,1,30000,219.4,1297.4,10305.5,17825.8,,,,,53.1,true,0,0,0,2500,cores=1.45;gcLongestMicros=15;gcPauses=17;machineCores=1.37;shardBytes=0
+redis,counters,Prahari,5000,1,60000,84.5,4198.4,13393.9,19529.7,,,,,8216.6,false,0,0,0,5000,cores=1.72;gcLongestMicros=46;gcPauses=31;machineCores=1.47;shardBytes=56142768;shardsPerRequest=1.82
+redis,counters,Redis,5000,1,60000,232.4,5427.2,16826.4,24330.2,,,,,926.2,true,0,0,0,5000,cores=1.76;gcLongestMicros=30;gcPauses=37;machineCores=2.30;shardBytes=0
+redis,counters,Redis, 1 threads,0,1,54350,,,,,,,,,,true,0,0,0,4529,cores=0.63;gcLongestMicros=26;gcPauses=33;machineCores=1.24;shardBytes=0
+redis,counters,Redis, 8 threads,0,1,215535,,,,,,,,,,true,0,0,0,17961,cores=1.13;gcLongestMicros=332;gcPauses=162;machineCores=2.14;shardBytes=0
+redis,counters,Redis, 32 threads,0,1,241748,,,,,,,,,,true,0,0,0,20145,cores=1.07;gcLongestMicros=35;gcPauses=198;machineCores=2.09;shardBytes=0
+redis,counters,Prahari,1000,2,12000,142.3,293.4,3377.2,10485.8,,,,,1426.4,false,0,0,0,1000,cores=1.18;gcLongestMicros=19;gcPauses=5;machineCores=1.11;shardBytes=13870392;shardsPerRequest=1.82
+redis,counters,Redis,1000,2,12000,325.4,664.1,1613.8,3201.0,,,,,51.6,true,0,0,0,1000,cores=1.21;gcLongestMicros=17;gcPauses=3;machineCores=1.84;shardBytes=0
+redis,counters,Prahari,2500,2,30000,119.0,535.0,6168.6,10231.8,,,,,1981.4,false,0,0,0,2500,cores=1.37;gcLongestMicros=35;gcPauses=9;machineCores=1.20;shardBytes=33377984;shardsPerRequest=1.82
+redis,counters,Redis,2500,2,30000,221.6,1075.2,7266.3,11083.8,,,,,30.1,true,0,0,0,2500,cores=1.42;gcLongestMicros=24;gcPauses=17;machineCores=1.85;shardBytes=0
+redis,counters,Prahari,5000,2,60000,64.2,3178.5,13238.3,21135.4,,,,,5759.0,false,0,0,0,5000,cores=1.52;gcLongestMicros=43;gcPauses=28;machineCores=1.62;shardBytes=55503520;shardsPerRequest=1.82
+redis,counters,Redis,5000,2,60000,221.6,1750.0,25706.5,37257.2,,,,,273.7,true,0,0,0,5000,cores=1.75;gcLongestMicros=22;gcPauses=32;machineCores=2.35;shardBytes=0
+redis,counters,Redis, 1 threads,0,2,55132,,,,,,,,,,true,0,0,0,4594,cores=0.63;gcLongestMicros=29;gcPauses=36;machineCores=1.21;shardBytes=0
+redis,counters,Redis, 8 threads,0,2,204168,,,,,,,,,,true,0,0,0,17014,cores=1.11;gcLongestMicros=63;gcPauses=157;machineCores=2.11;shardBytes=0
+redis,counters,Redis, 32 threads,0,2,260875,,,,,,,,,,true,0,0,0,21739,cores=1.00;gcLongestMicros=46;gcPauses=207;machineCores=2.03;shardBytes=0
+redis,counters,Prahari,1000,3,12000,137.2,322.6,1226.8,6729.7,,,,,209.0,true,0,0,0,1000,cores=1.19;gcLongestMicros=15;gcPauses=5;machineCores=1.11;shardBytes=14072064;shardsPerRequest=1.82
+redis,counters,Redis,1000,3,12000,272.1,635.9,1544.2,3698.7,,,,,52.6,true,0,0,0,1000,cores=1.18;gcLongestMicros=19;gcPauses=8;machineCores=1.74;shardBytes=0
+redis,counters,Prahari,2500,3,30000,118.3,280.6,6610.9,19038.2,,,,,67.3,true,0,0,0,2500,cores=1.35;gcLongestMicros=22;gcPauses=11;machineCores=1.50;shardBytes=33531280;shardsPerRequest=1.82
+redis,counters,Redis,2500,3,30000,238.8,1159.2,9109.5,13631.5,,,,,219.5,true,0,0,0,2500,cores=1.47;gcLongestMicros=23;gcPauses=17;machineCores=2.01;shardBytes=0
+redis,counters,Prahari,5000,3,60000,69.6,2379.8,9912.3,18432.0,,,,,3231.7,false,0,0,0,5000,cores=1.60;gcLongestMicros=24;gcPauses=28;machineCores=1.34;shardBytes=56200840;shardsPerRequest=1.82
+redis,counters,Redis,5000,3,60000,224.3,39288.8,63537.2,70582.3,,,,,8233.0,false,0,0,0,5000,cores=1.80;gcLongestMicros=96;gcPauses=35;machineCores=2.27;shardBytes=0
+redis,counters,Redis, 1 threads,0,3,59322,,,,,,,,,,true,0,0,0,4943,cores=0.63;gcLongestMicros=26;gcPauses=33;machineCores=1.23;shardBytes=0
+redis,counters,Redis, 8 threads,0,3,235408,,,,,,,,,,true,0,0,0,19617,cores=1.08;gcLongestMicros=428;gcPauses=177;machineCores=2.08;shardBytes=0
+redis,counters,Redis, 32 threads,0,3,266441,,,,,,,,,,true,0,0,0,22203,cores=1.05;gcLongestMicros=51;gcPauses=201;machineCores=2.02;shardBytes=0

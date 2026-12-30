@@ -269,7 +269,7 @@ case "$experiment" in
       server_with_history
       grpc "$run" "alone" "${RATES:-5000}"
       server_with_history
-      (while sleep 0.2; do
+      (while sleep 2; do # often enough that one is always running
         curl -s -o /dev/null -H "X-Api-Key: $PRAHARI_API_KEY" -H "Content-Type: application/json" \
           http://127.0.0.1:18080/api/v1/backtests -d '{"from": "'"$now"'", "to": "'"$(date -u +%FT%TZ)"'",
           "rules": [{"inline": {"id": "TRY", "checkpoint": "PAYMENT", "action": "REVIEW", "condition": "distinct_payers(payee, 1h) >= 10"}}]}'

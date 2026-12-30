@@ -1,0 +1,26 @@
+experiment,level,config,rate,run,requests,p50Micros,p99Micros,p999Micros,maxMicros,insideP50Micros,insideP99Micros,insideP999Micros,insideMaxMicros,lagP999Micros,valid,fallbacks,unanswered,errors,perSecond,notes
+grpc,grpc,whole server,1000,1,12000,281.9,726.5,1238.0,8224.8,46.0,115.0,195.1,1816.6,63.4,true,0,0,0,1000,machineCores=1.67
+grpc,grpc,whole server,5000,1,60000,221.8,388.4,1049.6,11419.6,27.0,75.0,123.0,3442.7,51.5,true,0,0,0,5000,machineCores=3.38
+grpc,grpc,whole server,10000,1,0,,,,,,,,,,false,0,0,0,0,overloadedAtSecond=5
+grpc,grpc,whole server,15000,1,0,,,,,,,,,,false,0,0,0,0,overloadedAtSecond=5
+grpc,grpc,whole server,20000,1,240000,239.5,1170.4,10936.3,28344.3,31.0,145.0,628.2,11460.6,4317.2,false,0,0,0,20000,machineCores=9.91
+grpc,grpc,whole server,1000,2,12000,247.4,452.9,891.9,6381.6,28.0,71.0,111.0,1451.0,10.0,true,0,0,0,1000,machineCores=1.72
+grpc,grpc,whole server,5000,2,60000,193.0,523.5,5636.1,12599.3,24.0,73.0,261.1,4321.3,33.4,true,0,0,0,5000,machineCores=4.13
+grpc,grpc,whole server,10000,2,120000,193.5,343.0,1793.0,11927.6,25.0,55.0,124.0,6303.7,73.9,true,0,0,0,10000,machineCores=5.30
+grpc,grpc,whole server,15000,2,0,,,,,,,,,,false,0,0,0,0,overloadedAtSecond=6
+grpc,grpc,whole server,20000,2,0,,,,,,,,,,false,0,0,0,0,overloadedAtSecond=6
+grpc,grpc,whole server,1000,3,12000,274.2,1833.0,7118.8,17727.5,34.0,141.1,834.0,1755.1,22.0,true,0,0,0,1000,machineCores=2.71
+grpc,grpc,whole server,5000,3,60000,182.0,1135.6,5750.8,11354.1,23.0,121.0,546.3,9560.1,44.3,true,0,0,0,5000,machineCores=3.80
+grpc,grpc,whole server,10000,3,120000,235.3,2627.6,10928.1,25182.2,31.0,263.2,912.4,4751.4,2054.1,false,0,0,0,10000,machineCores=7.35
+grpc,grpc,whole server,15000,3,180000,213.5,507.1,4599.8,14073.9,28.0,71.0,283.1,8306.7,81.9,true,0,0,0,15000,machineCores=7.23
+grpc,grpc,whole server,20000,3,0,,,,,,,,,,false,0,0,0,0,overloadedAtSecond=5
+grpc,grpc,whole server,1000,4,12000,246.9,432.9,899.1,5779.5,32.0,66.0,103.0,1945.6,9.8,true,0,0,0,1000,machineCores=1.54
+grpc,grpc,whole server,5000,4,60000,174.2,360.2,2568.2,9232.4,22.0,51.0,183.0,3262.5,35.1,true,0,0,0,5000,machineCores=3.25
+grpc,grpc,whole server,10000,4,120000,197.1,321.0,1997.8,9576.4,26.0,54.0,159.1,4931.6,96.1,true,0,0,0,10000,machineCores=5.39
+grpc,grpc,whole server,15000,4,180000,214.5,529.4,4698.1,54263.8,28.0,70.0,492.0,8855.6,285.4,true,0,0,0,15000,machineCores=7.19
+grpc,grpc,whole server,20000,4,240000,233.9,619.0,7249.9,18890.8,31.0,100.0,327.2,7663.6,1916.9,false,0,0,0,20000,machineCores=9.24
+grpc,grpc,whole server,1000,5,12000,283.6,2101.2,8101.9,16580.6,35.0,173.1,1012.2,2818.0,134.7,true,0,0,0,1000,machineCores=3.50
+grpc,grpc,whole server,5000,5,60000,186.6,777.2,5816.3,13934.6,23.0,96.1,462.1,3110.9,121.9,true,0,0,0,5000,machineCores=4.02
+grpc,grpc,whole server,10000,5,120000,197.5,342.0,2189.3,10813.4,25.0,55.0,137.1,4317.2,240.5,true,0,0,0,10000,machineCores=5.07
+grpc,grpc,whole server,15000,5,180000,195035.1,1984954.4,2910847.0,3707764.7,54.0,8724.5,23806.0,45285.4,112197.6,false,47,114869,0,15000,machineCores=11.58
+grpc,grpc,whole server,20000,5,0,,,,,,,,,,false,0,0,0,0,overloadedAtSecond=5

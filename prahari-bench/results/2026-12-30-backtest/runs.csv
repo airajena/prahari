@@ -1,0 +1,13 @@
+experiment,level,config,rate,run,requests,p50Micros,p99Micros,p999Micros,maxMicros,insideP50Micros,insideP99Micros,insideP999Micros,insideMaxMicros,lagP999Micros,valid,fallbacks,unanswered,errors,perSecond,notes
+backtest,grpc,history,5000,0,60000,391.7,1711.1,13615.1,30523.4,51.0,349.2,1188.9,5492.7,5759.0,false,0,0,0,5000,machineCores=11.99
+backtest,grpc,alone,5000,1,60000,225.9,616.4,5210.1,14704.6,28.0,115.0,354.0,847.4,580.6,true,0,0,0,5000,machineCores=6.22
+backtest,grpc,history,5000,0,60000,192.4,490.0,3778.6,8790.0,24.0,73.0,237.1,3942.4,37.7,true,0,0,0,5000,machineCores=4.26
+backtest,grpc,with a back-test,5000,1,60000,211.5,735.2,7303.2,36175.9,27.0,139.0,787.5,18612.2,361.5,true,1,0,0,5000,machineCores=5.72
+backtest,grpc,history,5000,0,60000,239.6,593.9,3426.3,9969.7,30.0,97.0,263.2,3530.8,42.8,true,0,0,0,5000,machineCores=6.18
+backtest,grpc,alone,5000,2,60000,225.0,671.7,13975.6,25935.9,28.0,119.0,408.1,1414.1,56.7,true,0,0,0,5000,machineCores=5.96
+backtest,grpc,history,5000,0,60000,325.9,807.4,7008.3,20545.5,39.0,294.1,654.3,3723.3,1069.1,false,0,0,0,5000,machineCores=9.82
+backtest,grpc,with a back-test,5000,2,60000,217.1,428.0,1163.3,8822.8,28.0,74.0,181.1,1195.0,57.1,true,0,0,0,5000,machineCores=5.40
+backtest,grpc,history,5000,0,60000,219.5,509.4,1675.3,9674.8,28.0,92.0,343.0,3471.4,88.1,true,0,0,0,5000,machineCores=5.92
+backtest,grpc,alone,5000,3,60000,230.7,580.6,3428.4,10960.9,29.0,105.0,296.2,2164.7,43.7,true,0,0,0,5000,machineCores=6.47
+backtest,grpc,history,5000,0,60000,218.4,606.2,1921.0,8585.2,27.0,122.0,367.1,2986.0,56.2,true,0,0,0,5000,machineCores=6.13
+backtest,grpc,with a back-test,5000,3,60000,246.0,691.2,4882.4,15523.8,31.0,115.0,343.0,9224.2,641.0,true,0,0,0,5000,machineCores=7.13
