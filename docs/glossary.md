@@ -54,6 +54,7 @@
 | **Journal** | An append-only file where every decision and its facts are written down, like a diary. |
 | **Replay** | Reading the journal and running decisions again. |
 | **Back-testing** | Replaying past traffic against a *new* rule to see what it would have caught. |
+| **Backfill** | Filling a new counter with what it missed before it existed, from the journal, so its rule works from the first minute. |
 | **Recompute** | Rebuilding all counters from scratch by replaying the journal. Used for back-testing and crash recovery. |
 | **Snapshot** | A saved copy of all counters at one moment, so crash recovery doesn't have to replay a whole day. |
 | **Outcome** | What became of a payment after Prahari's answer: it succeeded, it failed, the money was taken back, or it was confirmed as fraud. |

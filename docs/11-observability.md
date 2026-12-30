@@ -227,6 +227,7 @@ Columns: **type** (counter / gauge / histogram), **labels**, and **why it matter
 | `prahari_backtest_jobs` | Gauge | `state` (`queued` / `running`) | Back-test jobs waiting or running. |
 | `prahari_backtest_records_replayed_total` | Counter | none | Back-test replay speed. Compare with live latency to check FR-43 (back-tests don't slow live traffic). |
 | `prahari_backtest_throttled_seconds_total` | Counter | none | Time that back-tests rested to leave the computer to live decisions. About three quarters of their duration is normal. |
+| `prahari_backfill_duration_seconds` | Histogram | `result` (`success` / `failed`) | How long backfill jobs take (FR-37). At least 15 seconds if the publish was just before. |
 | `prahari_postgres_up` | Gauge | none | 1 if Postgres answered at the last check, every 2 seconds. With 0, decisions go on, but admin actions fail ([07](07-failure-modes.md) FM-PG-2). |
 
 ### 3.5 Admin API, outcome feed and blocklist
@@ -259,7 +260,6 @@ Names that are reserved for them, so that the documents agree.
 
 | Metric | Type | Labels | Why it matters |
 |---|---|---|---|
-| `prahari_backfill_duration_seconds` | Histogram | `result` | Backfill jobs (FR-37). |
 | `prahari_assist_requests_total` | Counter | `result` (`compiled` / `compile_failed` / `provider_error`) | LLM rule assistant outcomes (FR-58, FR-59). |
 | `prahari_assist_latency_seconds` | Histogram | none | Time the LLM call takes. |
 
@@ -314,6 +314,9 @@ Specific rules:
 | Back-test job start / end | INFO | `backtest_started`, `backtest_finished` (outcome, seconds, records read, records per second) |
 | Back-test stopped by a restart | WARN | `backtest_interrupted` |
 | Back-test failed for a reason nobody planned for | ERROR | `backtest_failed` |
+| Backfill start / end | INFO | `backfill_started`, `backfill_finished` (result, seconds, records read, keys filled) |
+| Backfill stopped by a restart, and begun again | INFO | `backfill_interrupted`, `backfill_repeated` |
+| Backfill failed for a reason nobody planned for | ERROR | `backfill_failed` |
 | Every admin action (the audit log) | INFO, logger `prahari.audit` | `audit` (see [12 Security §6](12-security-and-privacy.md)) |
 | Admin auth failure | WARN, rate-limited | `admin_auth_failed` (source IP, never the key) |
 | Torn record skipped at end of journal | WARN | `journal_torn_tail_skipped` |
@@ -581,7 +584,7 @@ Only the `prometheus` actuator endpoint is exposed. All others are turned off (s
 
 1. **What changed?** `prahari_ruleset_version` changed at the same time. Find the publish in the audit log (`event":"audit"`, action `publish`): who published, which version, what was the previous version.
 2. **Which rule?** "Top live rules" panel. One `rule_id` usually dominates.
-3. **Is it a cold counter?** Check `prahari_ruleset_cold_counters`. A rule like `count(user, 24h) == 0` ("first payment today") matches *everyone* right after publish, because a brand-new counter starts empty ([design §10](03-design-doc.md#10-rules-lifecycle-and-hot-swap)).
+3. **Is it a cold counter?** Check `prahari_ruleset_cold_counters`. A rule like `count(user, 24h) == 0` ("first payment today") matches *everyone* right after publish, because a brand-new counter starts empty ([design §10](03-design-doc.md#10-rules-lifecycle-and-hot-swap)). Somebody sent `skipBackfill`, or edited a rule that was `LIVE` already. A backfill (`POST /api/v1/backfills`) repairs it.
 
 **Fix (in this order):**
 

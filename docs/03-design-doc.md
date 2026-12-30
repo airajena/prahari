@@ -275,7 +275,7 @@ Full language details are in [04 Rule language spec](04-rule-language-spec.md).
 - **Compiling:** the rule text is parsed by a hand-written parser into a syntax tree, type-checked, then turned into a tree of small Java lambda objects. It is *not* interpreted from text on each request, and *not* turned into raw bytecode. The compiler also lists every counter and profile field each rule needs (FR-29). See [ADR-004](adr/ADR-004-own-rule-language.md).
 - **Publishing:** the server compiles *all* `SHADOW` and `LIVE` rules into a new **rule set**, an immutable object with a version number, the compiled rules per checkpoint, the feature plan, and the configuration (time limit, fallback threshold). If any rule fails to compile, nothing changes (FR-33). On success, the rule set is saved in Postgres and swapped in with one `AtomicReference.set()`.
 - **Why the swap is safe:** each request reads the reference *once*, at step 4, and uses that object until it finishes. Old requests finish on the old rule set and new requests get the new one. No request can see half of each (FR-5). The concurrency test hammers publishes during load and checks every decision's rule-set version against its matched rules.
-- **New counters after publish:** if the new rule set needs a counter that wasn't being kept, it starts empty at publish time ("cold start"). The publish response warns about this. Good practice is to keep such rules in `SHADOW` for 24 hours. V2 adds **backfill**, which fills the counter from journal history before activation (FR-37).
+- **New counters after publish:** if the new rule set needs a counter that wasn't being kept, it starts empty at publish time ("cold start"). The publish response warns about this. Good practice is to keep such rules in `SHADOW` for 24 hours. V2 adds **backfill**, which fills the counter from the journal before the rule goes `LIVE` (FR-37, §14.4).
 - **Rollback:** re-publishing an old rule-set version is just another swap (FR-35).
 - **Order of a publish:** one lock covers everything from reading the rules until the swap: compile, save in one transaction, swap. A database lock would end with the commit, so two publishes could swap in the wrong order.
 - **Startup:** every published rule set is loaded from Postgres and compiled, because the journal may refer to older ones. The latest becomes active. The very first start publishes an empty rule set.
@@ -381,7 +381,34 @@ Prahari takes all partitions itself instead of joining a consumer group: only on
 **One limit.** If a shard dies of a bug while it counts an outcome, that shard's part of the outcome is lost, as it is for payments ([07](07-failure-modes.md) FM-SHD-1).
 
 ### 14.4 Backfill (FR-37)
-When a published rule needs a counter that isn't kept, the admin API can run a backfill job. It recomputes that counter for the last 24 hours from the journal, on the back-test worker. It then sends the finished bucket values to the live shards as a merge message, and the shards add them to the live buckets. A `BACKFILL_MARKER` journal record notes when this happened. The rule can't go `LIVE` until its backfill is complete (or the analyst explicitly skips it).
+A new counter starts at 0 when its rule is published. For a rule like "more than 20 payers in 24 hours" that means a day of missed frauds. But the journal has every payment of that day, so Prahari can count them afterwards.
+
+**The steps for an analyst:** publish the rule as `SHADOW` (from now on the shards keep its counters), start a backfill, wait until it has succeeded, move the rule to `LIVE`, publish. Moving it to `LIVE` with a counter that is still cold is refused with `409 BACKFILL_REQUIRED`. `skipBackfill: true` does it anyway.
+
+**The hard part: count every event exactly once, while new events arrive.** The shards count the new events; the job must count the ones before, and nothing twice. The obvious plan is to note for every shard at which event it began to count, and to fill in everything before that. It breaks easily: each shard begins at another moment, a counter can be dropped and come back, and a job that stopped half-way has filled some keys and not others.
+
+So the job does not look for a starting point. It reads the journal once and builds the counters **twice**:
+
+```
+                       ┌──► counters as if they had always been kept ───┐
+journal, last window ──┤                                                ├──► difference = what is missing
+                       └──► counters as the shards really counted ──────┘
+```
+
+The journal says which rule set each event was decided with, and so which counters the shards kept at that moment. The difference is exactly what is missing, for every key and bucket.
+
+- **Sending it.** A message has the missing values of one counter of one key: the 12 buckets of a count or sum, or up to 500 payers. (A payee with more payers gets several messages.) It goes through the queue of its shard like a payment does, and the shard adds it to its buckets. The shard stops for no longer than for a few payments.
+- **Replay stays exact.** The message is journaled as a `BACKFILL` record ([06](06-data-and-storage.md) §3.7) that holds the values themselves. Recovery and back-tests repeat it at the same place, and never have to compute it again from older files that may be gone by then.
+- **Running it twice changes nothing.** The second run sees the `BACKFILL` records of the first, so only what is still missing is sent. A job that a restart interrupted simply begins again.
+- **Waiting 15 seconds.** A payment that was decided with the old rule set may reach the journal a little after the publish. The job starts reading 15 seconds after the publish; no record is later than that.
+- **Split payees** (§14.2): every part gets the counts and sums of the whole payee, as the merges would have given it. Its payers stay uncounted.
+- **It runs on the back-test worker,** with the same low priority and the same pauses, and one job at a time.
+
+**Limits.**
+
+- A payee with more different payers in a window than the cap: the shard may have kept other payers than a counter that was always there. Both show the cap and `saturated`, which is what rules look at. While the payers leave the window, the numbers can differ.
+- A shard that died of a bug has not counted some events, and the job does not know where they belong. They stay missing, as they are for old counters ([07](07-failure-modes.md) FM-SHD-1).
+- The gate is at the change to `LIVE`. If a rule that is `LIVE` already is edited and gets a new counter, the publish only warns (`COLD_COUNTER`). The safe way is to fill it first with a `SHADOW` rule that uses the same counter.
 
 ### 14.5 LLM rule assistant (FR-58 to FR-60)
 - `POST /api/v1/rules/assist` with a plain-English description.

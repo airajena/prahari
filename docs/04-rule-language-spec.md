@@ -464,7 +464,7 @@ The language has **no null**. Every fact always has a value:
 | Request Boolean (`device.is_new`, …) | Caller didn't send it | `false` (the protobuf default) |
 | Profile field | No profile for this user or payee | The defaults in §7.2 (FR-25) |
 | Counter | Key never seen, or evicted after 24 h of no activity (FR-20) | `0` (and `saturated` is `false`) |
-| Counter that just became needed | New rule set needs a counter that wasn't kept before | Starts at `0` at publish time ("cold start"; design doc §10). The publish response warns. |
+| Counter that just became needed | New rule set needs a counter that wasn't kept before | Starts at `0` at publish time ("cold start"; design doc §10). The publish response warns. A backfill can fill it from the journal (design doc §14.4). |
 
 If the deadline passes before counters arrive, rules don't run at all: the fallback decision is used instead (FR-7, FR-8). So rules never see half-gathered facts.
 

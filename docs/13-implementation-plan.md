@@ -79,7 +79,7 @@ On top of each milestone's own list:
 | M14 | Snapshots and fast recovery | V2 | M | ☑ |
 | M15 | Hot keys | V2 | M | ☑ |
 | M16 | Kafka outcome feed, blocklists, late events | V2 | L | ☑ |
-| M17 | Backfill | V2 | M | ☐ |
+| M17 | Backfill | V2 | M | ☑ |
 | M18 | LLM rule assistant and eval set | later | M | later |
 | M19 | Polished dashboards and alerts | V2 | S | ☐ |
 | M20 | Final write-up | V2 | M | ☐ |
@@ -743,21 +743,21 @@ Each V2 milestone adds one advanced feature on top of a finished, measured V1.
 **Goal:** a new counter can be filled from journal history before the rule using it goes live, so it doesn't start cold.
 
 **Tasks:**
-- [ ] Backfill job on the back-test worker: recompute the counter for the last 24 hours.
-- [ ] Merge message that adds finished bucket values into the live shards.
-- [ ] `BACKFILL_MARKER` journal record.
-- [ ] Block promotion to `LIVE` until backfill finishes, unless the analyst explicitly skips it.
+- [x] Backfill job on the back-test worker: read the journal and find what a new counter has missed.
+- [x] Message that adds the missing values to the live shards, key by key.
+- [x] `BACKFILL` journal record. *It holds the values themselves; the planned `BACKFILL_MARKER` would have made every replay compute them again.*
+- [x] Block promotion to `LIVE` until backfill finishes, unless the analyst explicitly skips it.
 
 **Done when:**
-- [ ] After backfill, the counter equals what it would have been had it been live all along (compared with recompute) (FR-37): integration test.
-- [ ] A rule needing an un-backfilled counter can't go `LIVE` without an explicit skip: API test.
-- [ ] Determinism tests still pass across a backfill.
+- [x] After backfill, the counter equals what it would have been had it been live all along (compared with recompute) (FR-37): integration test.
+- [x] A rule needing an un-backfilled counter can't go `LIVE` without an explicit skip: API test.
+- [x] Determinism tests still pass across a backfill.
 
 **Demo:** publish a rule with a new counter, backfill, and show it matching correctly from the first minute instead of after 24 hours.
 
 **Size:** M
 
-**Interview story this unlocks:** "The cold-start problem for new features, and how backfill merges history into live state without stopping traffic."
+**Interview story this unlocks:** "A new counter must get its history while traffic goes on, and count nothing twice. I don't look for the moment where live counting began. I build the counter twice from the journal, as it should be and as it is, and send the difference. That makes the job safe to repeat after a crash."
 
 ### M18 · LLM rule assistant and eval set (later)
 

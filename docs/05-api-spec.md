@@ -563,7 +563,7 @@ A rule must pass through `SHADOW` before `LIVE`. `DRAFT → LIVE` and `DISABLED 
 Extra checks:
 
 - **V2, FR-59:** if the rule was drafted by the assistant, moving it to `SHADOW` needs a back-test of its **current version** with status `SUCCEEDED`. Otherwise `409 BACKTEST_REQUIRED`.
-- **V2, FR-37:** moving to `LIVE` is refused with `409 BACKFILL_REQUIRED` if the rule uses a counter that has been kept for less than its window length and hasn't been backfilled. Send `"skipBackfill": true` to accept the cold counter on purpose. (In V1 this situation is only a warning at publish, S1.)
+- **V2, FR-37:** moving to `LIVE` is refused with `409 BACKFILL_REQUIRED` if the rule uses a counter that has been kept for less than its window length, or not at all, and hasn't been backfilled (V2-3). Add `"skipBackfill": true` to the request to accept the cold counter on purpose. (In V1 this situation is only a warning at publish, S1.)
 
 Response `200 OK`: the rule JSON with the new `mode` and `modeChangedAt`, plus `"effectiveAfterPublish": true`.
 
@@ -1203,7 +1203,9 @@ Errors: `400 VALIDATION_FAILED` (percent missing or outside 0–100), `404 NOT_F
 
 `POST /api/v1/backfills` — covers FR-37 (design doc §14.4).
 
-Fills the cold counters a rule needs from the last 24 hours of journal. The job runs on the back-test worker, then merges the results into the live shards. The rule must already be in the active rule set (usually as `SHADOW`), because only then are its counters being kept live.
+Fills the cold counters of a rule from the journal. The job runs on the back-test worker and sends the missing values to the live shards. The rule must already be in the active rule set (usually as `SHADOW`), because only then are its counters being kept live. If the active rule set has an older version of the rule than the newest one, the counters of the older version are filled.
+
+A job that is interrupted by a restart begins again by itself. Running a backfill twice does no harm: only what is missing is added.
 
 Request:
 
@@ -1216,14 +1218,22 @@ Response `202 Accepted`:
 ```json
 {
   "jobId": "bf_000007",
+  "ruleId": "MULE_MANY_PAYERS_P2P",
   "status": "QUEUED",
   "counters": [
     { "function": "distinct_payers", "entity": "payee", "window": "1h", "checkpoint": "PAYMENT" }
-  ]
+  ],
+  "eventsProcessed": 0,
+  "keysFilled": 0,
+  "startedAt": null,
+  "finishedAt": null,
+  "failureMessage": null
 }
 ```
 
-If none of the rule's counters are cold, the response is `200 OK` with `"status": "SUCCEEDED"` and an empty `counters` list.
+For a counter of outcomes, `checkpoint` is `null`.
+
+If none of the rule's counters are cold, there is nothing to do and no job: the response is `200 OK` with `"jobId": null`, `"status": "SUCCEEDED"` and an empty `counters` list.
 
 Errors: `404 NOT_FOUND`, `409 RULE_NOT_PUBLISHED`, `429 JOB_QUEUE_FULL`.
 
@@ -1241,11 +1251,17 @@ Response `200 OK`:
   "counters": [
     { "function": "distinct_payers", "entity": "payee", "window": "1h", "checkpoint": "PAYMENT" }
   ],
+  "eventsProcessed": 184220,
+  "keysFilled": 5310,
   "startedAt": "2026-12-24T13:00:00Z",
   "finishedAt": "2026-12-24T13:00:42Z",
   "failureMessage": null
 }
 ```
+
+- `status` is `QUEUED`, `RUNNING`, `SUCCEEDED` or `FAILED`. The numbers are filled in at the end.
+- `keysFilled` counts each counter of each key: one payee with two new counters is two.
+- A job fails if another publish takes a counter away, or makes it start again, while the job runs. `failureMessage` says what to do.
 
 Errors: `404 NOT_FOUND`.
 
@@ -1347,8 +1363,8 @@ These are gaps the earlier docs left open. Each is the smallest sensible choice.
 25. **Requests with unknown fields are refused**, while clients must ignore unknown fields in answers. A typo in a publish would otherwise be ignored without a word.
 26. **"Active" means what the engine runs**, not the newest row in Postgres. The two differ only after a publish whose commit worked but whose answer got lost.
 27. **V2 assistant rules** need a `SUCCEEDED` back-test of their current version before `SHADOW`. The default back-test range is the last 24 hours.
-26. **V2 backfill gate:** moving to `LIVE` is refused while a needed counter is younger than its window and not backfilled, unless `skipBackfill: true` is sent. Backfill is only for rules already in the active rule set.
-27. **Pagination is cursor-based:** `limit` 1–200, default 50, newest first.
-28. **Reason codes are never shown to end users.** Rule IDs are descriptive (04's format), so callers keep reason codes internal (§2.7).
-29. **`FALLBACK_OVERLOAD` covers both a full shard queue and a full journal queue** (design doc §11).
-30. **Only confirmed frauds put somebody on the blocklist.** Adding by hand is left out: whoever confirms a fraud reports it through the feed, so every entry names the payment behind it. Removing by hand exists, because a wrong entry blocks an innocent payee.
+28. **V2 backfill gate:** moving to `LIVE` is refused while a needed counter is younger than its window and not backfilled, unless `skipBackfill: true` is sent. Backfill is only for rules already in the active rule set.
+29. **Pagination is cursor-based:** `limit` 1–200, default 50, newest first.
+30. **Reason codes are never shown to end users.** Rule IDs are descriptive (04's format), so callers keep reason codes internal (§2.7).
+31. **`FALLBACK_OVERLOAD` covers both a full shard queue and a full journal queue** (design doc §11).
+32. **Only confirmed frauds put somebody on the blocklist.** Adding by hand is left out: whoever confirms a fraud reports it through the feed, so every entry names the payment behind it. Removing by hand exists, because a wrong entry blocks an innocent payee.

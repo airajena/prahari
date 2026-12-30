@@ -410,27 +410,38 @@ ALTER TABLE rule_versions
     ADD COLUMN segment TEXT;  -- a condition over request fields, or NULL for all requests
 ```
 
-**Designed, but not built:** backfill and the rule assistant ([plan](13-implementation-plan.md) §2).
+`V5__backfill.sql` adds the backfill jobs (FR-37, [03](03-design-doc.md) §14.4):
+
+```sql
+CREATE TABLE backfill_jobs (
+    job_id        BIGINT      GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    rule_id       TEXT        NOT NULL REFERENCES rules (rule_id),
+    counters      JSONB       NOT NULL CHECK (jsonb_array_length(counters) > 0),
+    status        TEXT        NOT NULL DEFAULT 'QUEUED'
+                  CHECK (status IN ('QUEUED', 'RUNNING', 'SUCCEEDED', 'FAILED')),
+    records_read  BIGINT      NOT NULL DEFAULT 0,
+    keys_filled   BIGINT      NOT NULL DEFAULT 0,   -- one key can have several counters, and each is one here
+    error_message TEXT,
+    requested_by  TEXT        NOT NULL,
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    started_at    TIMESTAMPTZ,
+    finished_at   TIMESTAMPTZ
+);
+
+CREATE INDEX backfill_jobs_pending ON backfill_jobs (job_id) WHERE status IN ('QUEUED', 'RUNNING');
+```
+
+- **The table is the queue,** as for back-tests. At most 10 jobs wait; the next request gets `429 JOB_QUEUE_FULL`.
+- **`counters`** is a copy of what the job fills, for example `[{"entity":"PAYEE","kind":"DISTINCT","window":"ONE_HOUR","event":"PAYMENT"}]`. The rule may change later.
+- **"Is this counter filled?"** means: is there a job that `SUCCEEDED` with this counter (`counters @> …`) after the shards began to keep it? So finished jobs are never deleted.
+- **A `RUNNING` job goes back to `QUEUED` at the next start.** Doing part of it again changes nothing.
+
+**Designed, but not built:** the rule assistant ([plan](13-implementation-plan.md) §2).
 
 ```sql
 -- Who wrote a rule (FR-59): the API's "source" field
 ALTER TABLE rule_versions
     ADD COLUMN origin TEXT NOT NULL DEFAULT 'HUMAN' CHECK (origin IN ('HUMAN', 'ASSISTANT'));
-
--- Backfill jobs (FR-37)
-CREATE TABLE backfill_jobs (
-    job_id           BIGINT      GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    rule_set_version BIGINT      NOT NULL REFERENCES rule_sets (rule_set_version),
-    counter_spec     TEXT        NOT NULL,   -- e.g. 'count(device,1h,PAYMENT)'
-    status           TEXT        NOT NULL
-                     CHECK (status IN ('QUEUED', 'RUNNING', 'MERGED', 'FAILED', 'SKIPPED')),
-    source_from      TIMESTAMPTZ NOT NULL,
-    source_to        TIMESTAMPTZ NOT NULL,
-    requested_by     TEXT        NOT NULL,
-    created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
-    finished_at      TIMESTAMPTZ,
-    error_message    TEXT
-);
 
 -- LLM rule assistant log (FR-58 to FR-60): every prompt and answer, for debugging and evals.
 CREATE TABLE rule_assist_requests (
@@ -531,7 +542,7 @@ After the header, the file is a sequence of records. Every record, of every type
 | Field | Meaning |
 |---|---|
 | `length` | Number of bytes in `type` + `payload`. Does not count itself or the CRC. Must be between 1 and 65,536. |
-| `type` | `1` = `DECISION` (V1). V2 adds `2` = `OUTCOME` and `6` = `PAYEE_MERGE` (§3.7). `3` to `5` were planned for the blocklist, backfills and snapshots and are not used. **`0` is never valid**, so a run of zero bytes is always detected as "not a record". |
+| `type` | `1` = `DECISION` (V1). V2 adds `2` = `OUTCOME`, `4` = `BACKFILL` and `6` = `PAYEE_MERGE` (§3.7). `3` and `5` were planned for the blocklist and snapshots and are not used. **`0` is never valid**, so a run of zero bytes is always detected as "not a record". |
 | `payload` | The record's content, described below. |
 | `crc` | CRC32C over `length` + `type` + `payload`. Java has it built in (`java.util.zip.CRC32C`), and modern CPUs compute it in hardware. Covering `length` too means a damaged length is caught. |
 
@@ -617,8 +628,8 @@ All use the same frame (§3.4). Every type begins like a `DECISION`: `payloadVer
 | Type | When it is written | Payload fields after `receiveTimeMicros` |
 |---|---|---|
 | `2` **OUTCOME** | An outcome of the feed was counted (FR-52, FR-53, FR-55). | `ruleSetVersion i64`, `eventTimeMicros i64` (when it happened), `outcomeType u8` (`3` `SUCCESS`, `4` `FAILED`, `5` `CHARGEBACK`, `6` `FRAUD_CONFIRMED`), `amountPaise i64`, `kafkaPartition u16`, `kafkaOffset i64`, `requestId str16`, `userId str16`, `payeeId str16`, `deviceId str16` (empty if unknown), then `shardTouches` as in `DECISION`. |
+| `4` **BACKFILL** | One key was given the values that a new counter had missed (FR-37, [03](03-design-doc.md) §14.4). | `ruleSetVersion i64`; the counter: `entityType u8`, `kind u8` (`0` count, `1` sum, `2` distinct payers), `window u8` (`0` for `1m`, `1` for `1h`, `2` for `24h`), `eventType u8` (as in `PAYEE_MERGE`); `keyHash i64`, `newestMicros i64` (the newest event of the key), `cellCount u16` (at most 500), per cell `bucket i64` and `value i64` (the number, the sum, or the hash of one payer), then `shardTouches` with exactly one shard and one key. |
 | `6` **PAYEE_MERGE** | One part of a split payee was told what the other parts have counted (FR-57, [03](03-design-doc.md) §14.2). | `ruleSetVersion i64`, `eventTimeMicros i64` (of the newest of these payments), `eventType u8` (`1` and `2` as in `checkpoint`, `3` to `5` as in `outcomeType`), `count i64`, `amountPaise i64`, then `shardTouches` with exactly one shard and one key. |
-| `4` **BACKFILL_MARKER** (not built) | A backfilled counter was merged into the live shards (FR-37). | `globalSeq i64`, `receiveTimeMicros i64`, `ruleSetVersion i64`, `counterSpec str16`, `sourceFromMicros i64`, `sourceToMicros i64`, then `u16` count and per shard: `shardId u16`, `liveStartShardSeq i64` (first shard event where the counter was kept live), `mergeShardSeq i64` (the shard event number of the merge message). |
 
 **Example.** The payload of a chargeback of ₹50.00 from `U1` to `P9`, heard one second and one microsecond after it happened, at place 2^40 of partition 3:
 
@@ -652,7 +663,7 @@ Notes:
 - **Too old is visible, not marked.** An outcome that no window could take has a shard touch without keys. It is in the journal because its place in the feed must be.
 - **The place in the feed comes from the journal.** After a restart, Prahari goes on behind the highest `kafkaOffset` of each partition, not where Kafka thinks it was. Counting an outcome and noting its place are one record, so a crash loses both or neither. Snapshots hold the places too (§6.2).
 - **No record for the blocklist.** The first plan had `3` = `BLOCKLIST_CHANGE`, with a flag on the key inside its shard. But a decision writes down which facts it used, `payee.blocklisted` among them, like it does for profiles. That is all a replay needs, so the list can live in Postgres and in a simple map. The number 3 stays unused.
-- **Backfill and recompute.** A backfill fills a counter with exactly the events before `liveStartShardSeq`, and the live shard counted every event from it onwards. Together that is the full event history. So recompute builds a backfilled counter from full history and still matches live.
+- **Backfill and recompute.** A `BACKFILL` record holds the values, not a hint how to compute them. So a recompute repeats it like any other event, even if the journal files that the values came from are deleted by then.
 
 ### 3.8 Retention
 

@@ -180,7 +180,7 @@ Every admin action that changes something writes one audit event. Read-only call
 |---|---|
 | `ts` | `2026-12-24T10:15:02.114Z` |
 | `actor` | `analyst-aira` (the key's name, never the key) |
-| `action` | `rule.create`, `rule.edit`, `rule.rollout_change`, `rule.mode_change`, `ruleset.publish`, `ruleset.rollback`, `profiles.reload`, `backtest.start`, `backtest.cancel`, `blocklist.remove` |
+| `action` | `rule.create`, `rule.edit`, `rule.rollout_change`, `rule.mode_change`, `ruleset.publish`, `ruleset.rollback`, `profiles.reload`, `backtest.start`, `backtest.cancel`, `backfill.start`, `blocklist.remove` |
 | `target` | `rule MULE_FAN_IN v3`, `ruleset 42` |
 | `details` | `previousVersion: 41`, `fromMode: SHADOW, toMode: LIVE` |
 | `result` | `success`, `rejected` (with the error code as `reason`) or `failed` (for example Postgres is down) |
