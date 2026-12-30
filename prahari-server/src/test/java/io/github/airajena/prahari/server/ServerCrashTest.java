@@ -34,8 +34,11 @@ import org.junit.jupiter.api.io.TempDir;
 @Timeout(900)
 class ServerCrashTest {
 
-    /** Loss allowed here. The target is 10 ms; shared CI machines pause for longer than that. */
-    private static final long ALLOWED_LOSS_NANOS = 250_000_000;
+    /**
+     * Loss allowed here. The target is 10 ms, and on a computer of one's own this test prints less than that. But a
+     * loss is as long as one flush of the disk, and the shared disk of a CI machine once took 460 ms for it.
+     */
+    private static final long ALLOWED_LOSS_NANOS = 1_000_000_000;
 
     private static final int PER_SECOND = 2_000;
 
@@ -76,7 +79,7 @@ class ServerCrashTest {
                             data,
                             temp.resolve("server.log").toFile(),
                             "--prahari.warm-up-requests=2000",
-                            "--prahari.snapshot-interval=50ms");
+                            "--prahari.snapshot-interval=200ms");
                     PrahariClient prahari = new PrahariClient(server.target())) {
                 if (run == 0) {
                     assertThat(RuleImport.publish(server.admin(), TestServer.KEY))
@@ -98,7 +101,7 @@ class ServerCrashTest {
                 Map<String, Long> answeredAt = new ConcurrentHashMap<>();
                 Map<String, Answer> answers = new ConcurrentHashMap<>();
                 OpenLoopSender sender = new OpenLoopSender(prahari);
-                int count = PER_SECOND * (500 + random.nextInt(1_000)) / 1_000;
+                int count = PER_SECOND * (1_500 + random.nextInt(1_000)) / 1_000;
                 for (int i = 0; i < count; i++) {
                     String id = run + "-" + i;
                     var _ = sender.send(i * 1_000_000L / PER_SECOND, payment(id, i))
