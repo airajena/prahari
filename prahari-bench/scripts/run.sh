@@ -276,10 +276,10 @@ case "$experiment" in
   hotkeys)
     day
     hot=(--hot-percent 60)
-    # The second half is a model: every message takes 40 µs longer, so that one shard is not enough for the payee.
+    # The second half is a model: every message takes 80 µs longer, so that one shard is not enough for the payee.
     for run in $(seq "${RUNS:-3}"); do
       for rate in ${RATES:-20000}; do
-        for micros in 0 40; do
+        for micros in 0 80; do
           name=$([ "$micros" = 0 ] && echo "real shards" || echo "shards slowed by $micros µs")
           engine "$run" "$name, usual traffic" "$rate" --shard-micros "$micros"
           engine "$run" "$name, 60% to one payee" "$rate" --shard-micros "$micros" "${hot[@]}"

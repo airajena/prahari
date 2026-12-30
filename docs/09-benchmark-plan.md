@@ -260,7 +260,9 @@ Unless stated otherwise: engine-only level, 5,000 req/s, standard rule set, 5 ru
 | **Setup** | Journals of 6, 12 and 24 hours at the NFR-8 pace (5 million decisions per 24 hours, about 58 req/s), generated in fast-forward mode ([simulator spec](10-simulator-spec.md#3-run-modes)). Measure from process start to "decision port open". Also one 24-hour journal at 1,000 req/s (about 86 million decisions) to show why snapshots are needed at high rates. V2: same journals with snapshots every 5 minutes. Also measure the snapshot pause: p99 during a live run while snapshots are taken. |
 | **Metric** | Recovery time (seconds); replay rate (events/s); live p99 with and without snapshot pauses. |
 | **Chart** | Recovery time vs journal hours, one line per method. |
-| **Result, V1 part** ([data](../prahari-bench/results/2026-12-30-recovery/recovery.txt)) | 5,011,200 decisions of 200,000 users over 24 hours, 1,824 MB: **21.0 to 22.2 s** in five runs, about 233,000 decisions per second (NFR-8: under 60 s). Afterwards 3.0 million counter keys need **about 710 MB of heap** (NFR-6: under 2 GB). The journal was in the file cache. Shorter journals and 1,000/s over a day were not measured. |
+| **Result, V1 part** ([data](../prahari-bench/results/2026-12-30-recovery/recovery.txt)) | 5,011,200 decisions of 200,000 users over 24 hours, 1,824 MB: **21.0 to 22.2 s** in five runs, about 233,000 decisions per second (NFR-8: under 60 s). Afterwards 3.0 million counter keys need **about 710 MB of heap** (NFR-6: under 2 GB). The journal was in the file cache. 1,000/s over a day was not measured. |
+| **Result, V2 part** ([data](../prahari-bench/results/2026-12-30-recovery-snapshots/summary.md)) | **Confirmed.** Full replay of 6, 12 and 24 hours takes 7.6, 14.2 and 24.3 s, so it grows with the journal. From snapshots it takes **0.87, 0.93 and 0.95 s**: about **25 times faster** for a whole day, and nearly the same for every length. Only 53,000 of 5 million decisions are replayed: 5 minutes for the counters and 10 for the remembered answers. |
+| **Result, the pause** ([data](../prahari-bench/results/2026-12-30-snapshots/summary.md)) | A snapshot every 3 seconds, 100 times as often as in normal use, does not show in p99: 85 µs without and 77 µs with them at 5,000/s, 71 and 71 µs at 20,000/s. It holds up a single message for 0.1 ms (median), at most 0.31 ms. Copying a shard of 7.5 MB takes 10 ms in small steps, writing it 22 ms on another thread. |
 
 ### Experiment 10: back-test impact on live latency
 
@@ -272,6 +274,18 @@ Unless stated otherwise: engine-only level, 5,000 req/s, standard rule set, 5 ru
 | **Chart** | Latency over time with the back-test start and end marked. |
 | **Pass rule** | FR-43 says "not noticeably". We define that as: live p99 rises by no more than 10% (D-4). |
 | **Result** ([data](../prahari-bench/results/2026-12-30-backtest/summary.md)) | **No clear difference.** Over gRPC p99 is 0.62 ms alone (0.58 to 0.67) and 0.69 ms while back-tests run one after another (0.43 to 0.74). Inside Prahari it is 115 µs in both cases. The median of the end-to-end numbers is 12% higher, just over the limit, but the ranges overlap, so three runs on this laptop can neither confirm nor rule out the 10%. Entry 20 is the more exact measurement of the engine: +4%. |
+
+### Experiment 11: one giant payee, whole or split (V2)
+
+| | |
+|---|---|
+| **Hypothesis** | If most payments go to one payee, its shard gets much more work than the others and becomes the bottleneck. Splitting the payee ([ADR-013](adr/ADR-013-split-payees-exchange-sums.md)) gives every shard the same share again. |
+| **Setup** | Engine-only, 20,000 req/s, 6 shards, 3 runs. Three kinds of traffic: the usual one; 60% of payments to one payee; the same with that payee split. All of it twice: with the real shards, and with shards that need 80 µs longer for every message. The second half is a **model**, not a measurement of Prahari: it stands for a machine or a rule set that brings one shard to its limit. |
+| **Metric** | p50 and p99; fallbacks; how busy the busiest shard is, its share of all messages, its longest queue. |
+| **Chart** | Latency by percentile, one line per configuration. |
+| **Result, real shards** ([data](../prahari-bench/results/2026-12-30-hotkeys/summary.md)) | **A hot payee is no problem at this rate.** Its shard gets 25.8% of all messages instead of 16.8%, but is busy for only 1.9% of the time. p99 is 66 µs with the usual traffic, 58 µs with the hot payee and 56 µs with the split one, with overlapping ranges. Splitting brings the share back to 16.8%. |
+| **Result, slowed shards** (same data) | **Confirmed, in the model.** The usual traffic keeps the busiest shard 80.6% busy, p99 is 2.3 ms. With the hot payee that shard is at 98.9%, its queue is full (4,099 messages) and **77% of all requests end in a fallback**. With the split payee there are **no fallbacks**, p99 is 2.1 ms and the shard is 80.5% busy, as with the usual traffic. |
+| **What it means** | Splitting works, but at these rates a laptop does not need it. The first try slowed the shards by 40 µs: the hot shard was 62% busy instead of 41%, and p99 showed no clear difference. The delay was then raised until one shard was not enough, because that is the case that splitting is for. |
 
 ---
 
@@ -385,6 +399,9 @@ Fill this in as results come in. Never delete an old entry; if a number turns ou
 | 28 | 2026-12-30 | The other experiments | [results](../prahari-bench/results/) | In §4, in the row "Result" of each experiment | |
 | 29 | 2026-12-30 | All micro-benchmarks (JMH) | [2026-12-30-jmh](../prahari-bench/results/2026-12-30-jmh/summary.md) | One `readAndAdd` with 200,000 keys: user table **268 ns**, payee table with distinct payers **166 ns** (328 ns in entry 1). Distinct payers alone: 28 to 39 ns with 10 to 9,999 payers. Ten rules: 163 ns to evaluate, 76 µs to compile; 200 rules: 1.1 ms to compile. No bytes allocated per counter call. | Errors of up to 45% for the compiler and rules: orders of magnitude, not fine comparisons |
 | 30 | 2026-12-30 | **FR-43**, Experiment 10 again, end to end, 3 runs each | [2026-12-30-backtest](../prahari-bench/results/2026-12-30-backtest/summary.md) | p99 0.62 ms alone, 0.69 ms with back-tests, overlapping ranges; inside Prahari 115 µs both. One fallback in 180,000 requests. | No clear difference. A first version asked for a new back-test 5 times per second and showed +55%: starting that many `curl` processes needed 2 processors by itself |
+| 31 | 2026-12-30 | **NFR-9**, recovery with and without snapshots, 3 runs each | [2026-12-30-recovery-snapshots](../prahari-bench/results/2026-12-30-recovery-snapshots/summary.md) | A day of 5,011,200 decisions: **24.3 s** by full replay (23.4 to 26.8), **0.95 s** from snapshots (0.94 to 1.08). | **Pass** (5x): about 25x |
+| 32 | 2026-12-30 | What snapshots cost while decisions are made, 3 runs each, engine only | [2026-12-30-snapshots](../prahari-bench/results/2026-12-30-snapshots/summary.md) | One message waits 0.10 ms (median) and at most 0.31 ms for a snapshot. p99 unchanged with a snapshot of every shard every 3 s. | At 20,000/s without snapshots the sender was late in one run, so that number is an upper limit |
+| 33 | 2026-12-30 | **FR-57**, Experiment 11, one payee with 60% of all payments, 3 runs each, engine only | [2026-12-30-hotkeys](../prahari-bench/results/2026-12-30-hotkeys/summary.md) | Real shards: no difference in p99 (56 to 66 µs), the hot shard is 1.9% busy. Shards slowed by 80 µs: **77% fallbacks** with the hot payee, **none** when it is split. | The slowed shards are a model. In some runs the sender was late, so those latencies are upper limits |
 
 ### 7.3 Surprises
 
@@ -426,7 +443,7 @@ NFR-1 and NFR-2 (and other first targets) may be revised after the first real me
 | NFR-2 | p99 ≤ 500 µs engine-only at 5,000 req/s | (unchanged, met: 70 µs) | | | Entry 25 |
 | NFR-3 | No response after time limit + 1 ms | At most 1 in 10,000 responses after time limit + 1 ms | 2026-12-29 | An ordinary operating system does not promise when it wakes a thread. On the reference laptop a bare wait is more than 1 ms late in 4 to 5% of cases (§7.3), so "none" cannot be kept by any program that waits. | Entries 17 and 24 |
 | NFR-8 | Recovery from a 24 h journal of 5M decisions < 60 s | (unchanged, met: 22 s) | | | Entry 27 |
-| NFR-9 | Snapshot recovery ≥ 5x faster (V2) | (unchanged) | | | |
+| NFR-9 | Snapshot recovery ≥ 5x faster (V2) | (unchanged, met: about 25x) | | | Entry 31 |
 
 ---
 

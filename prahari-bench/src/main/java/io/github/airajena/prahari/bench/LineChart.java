@@ -8,12 +8,17 @@ import java.util.Locale;
 /** A small SVG line chart with latencies in microseconds on a logarithmic axis. */
 record LineChart(String title, String xTitle, List<Line> lines) {
 
-    private static final String[] COLORS = {"#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac"};
-    private static final int WIDTH = 760;
+    private static final String[] COLORS = {"#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17"};
     private static final int LEFT = 64;
-    private static final int RIGHT = WIDTH - 190;
+    private static final int RIGHT = 570;
     private static final int TOP = 56;
     private static final int BOTTOM = 330;
+
+    LineChart {
+        if (lines.size() > COLORS.length) {
+            throw new IllegalArgumentException("no more than " + COLORS.length + " lines can be told apart");
+        }
+    }
 
     record Line(String name, double[] x, double[] micros) {
 
@@ -45,8 +50,8 @@ record LineChart(String title, String xTitle, List<Line> lines) {
                 svg,
                 "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 %d 384\" width=\"%d\" "
                         + "font-family=\"system-ui, sans-serif\" font-size=\"12\" fill=\"#666666\">",
-                WIDTH,
-                WIDTH);
+                width(),
+                width());
         add(svg, "<rect width=\"100%%\" height=\"100%%\" fill=\"#ffffff\"/>");
         add(svg, "<text x=\"16\" y=\"28\" font-size=\"15\" font-weight=\"600\" fill=\"#191919\">%s</text>", title);
         for (double power = from; power <= to; power++) {
@@ -93,6 +98,15 @@ record LineChart(String title, String xTitle, List<Line> lines) {
         }
         names(svg, from, to);
         return svg.append("</svg>\n").toString();
+    }
+
+    /** Wider for long names, or they would be cut off at the edge. A letter takes about 6.5 of the 12 pixels. */
+    private int width() {
+        int letters = 0;
+        for (int n = 0; n < lines.size(); n++) {
+            letters = Math.max(letters, (lines.get(n).name + " " + Report.micros(last(n))).length());
+        }
+        return Math.max(760, RIGHT + 26 + (int) (letters * 6.5));
     }
 
     /** Name and last value beside the end of each line, moved apart where lines end close together. */
