@@ -20,10 +20,10 @@ Prahari keeps data in four places. Each place is chosen for how the data is used
 
 | Place | What lives there | Why there |
 |---|---|---|
-| **Memory** (Java heap) | Counters, idempotency cache, current profiles, current rule set | Read on every decision. Must be microseconds away. Rebuilt after a crash. |
-| **Journal files** (local disk) | Every decision and its facts | High volume. Written once, read in order. Appending to a file is the fastest durable write. |
-| **PostgreSQL** | Rules, rule sets, profiles, back-test jobs and results | Low volume. Needs queries, history and transactions. |
-| **Other local files** | V2 snapshots, simulator label files | Large blobs written and read whole. No need for a database. |
+| **Memory** (Java heap) | Counters, idempotency cache, current profiles, blocklist, current rule set | Read on every decision. Must be microseconds away. Rebuilt after a crash. |
+| **Journal files** (local disk) | Every decision and its facts, every outcome | High volume. Written once, read in order. Appending to a file is the fastest durable write. |
+| **PostgreSQL** | Rules, rule sets, profiles, the blocklist, back-test jobs and results | Low volume. Needs queries, history and transactions. |
+| **Other local files** | Snapshots, simulator label files | Large blobs written and read whole. No need for a database. |
 
 ```mermaid
 flowchart LR
@@ -35,7 +35,7 @@ flowchart LR
     end
     subgraph DISK["Local disk"]
         J[Journal segments<br/>7 days]
-        S[Snapshots<br/>V2]
+        S[Snapshots<br/>every 5 min]
         L[Simulator label files]
     end
     subgraph PG["PostgreSQL"]
@@ -45,7 +45,7 @@ flowchart LR
     end
     J -- "recompute (last 24 h)" --> C
     J -- "last 10 min" --> I
-    S -- "V2 fast recovery" --> C
+    S -- "fast recovery" --> C
     T2 -- "startup / reload" --> P
     T1 -- "startup / publish" --> R
 ```
@@ -67,7 +67,7 @@ flowchart LR
 | **Who did it** | `created_by` / `published_by` hold the API key's `name` | So every change can be traced to a person. API keys themselves are not in Postgres: they come from configuration ([12 Security and privacy](12-security-and-privacy.md) §6). |
 | **Migrations** | Flyway files in `prahari-server/src/main/resources/db/migration/` | Flyway runs each file once, in order, and records which ones ran. |
 
-> **Watch out:** in Flyway, `V1__init.sql` means "migration number 1". It has nothing to do with Prahari's Version 1 or Version 2. Prahari V2 features arrive in a later migration file (§2.6).
+> **Watch out:** in Flyway, `V1__init.sql` means "migration number 1". It has nothing to do with Prahari's Version 1 or Version 2. `V3__blocklist.sql` belongs to Prahari's Version 2 (§2.6).
 
 ### 2.2 The V1 schema: `V1__init.sql`
 
@@ -376,9 +376,33 @@ The rule and rule-set tables hold hundreds of rows, not millions. Their indexes 
 | **Reload profiles** | Same query for the newest `READY` version, then mark it `ACTIVE` and the old one `RETIRED` (§4.7). |
 | **Back-test worker** | `SELECT ... FROM backtest_jobs WHERE status = 'QUEUED' ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED`. |
 
-### 2.6 Prahari V2 additions: a later migration
+### 2.6 Prahari V2 additions
 
-V2 adds columns and tables in a new Flyway file, for example `V2__rollout_blocklist_backfill.sql`. (Remember: Flyway's "V2" is just migration number 2.)
+**The blocklist** (FR-54) came with the outcome feed, in `V3__blocklist.sql`. (Remember: Flyway's "V3" is just migration number 3.)
+
+```sql
+CREATE TABLE blocklist_entries (
+    entry_id   BIGINT      GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    kind       TEXT        NOT NULL CHECK (kind IN ('DEVICE', 'PAYEE')),
+    entity_id  TEXT        NOT NULL,
+    request_id TEXT        NOT NULL,   -- the payment that was a fraud
+    added_at   TIMESTAMPTZ NOT NULL,
+    removed_at TIMESTAMPTZ,
+    removed_by TEXT,                   -- name of the API key
+    CHECK ((removed_at IS NULL) = (removed_by IS NULL)),
+    CHECK (removed_at >= added_at),
+    UNIQUE (kind, entity_id, request_id)
+);
+
+CREATE UNIQUE INDEX blocklist_one_active ON blocklist_entries (kind, entity_id) WHERE removed_at IS NULL;
+```
+
+- **Postgres has the truth, memory has a copy.** Prahari loads the list at the start and keeps it in a map. Every change goes to Postgres first, then to the map. A decision only looks into the map.
+- **Rows are never deleted.** A removed entry gets a `removed_at`. A back-test over last week asks who was on the list *at that time*, so it needs the old entries too.
+- **`UNIQUE (kind, entity_id, request_id)`** makes adding safe to repeat. After a crash, the feed may bring the same outcome again. If an analyst has removed the entry since, it must not come back.
+- **`blocklist_one_active`** allows one active entry per device or payee. A second confirmed fraud changes nothing while the first entry is active.
+
+**Designed, but not built:** rollout, backfill and the rule assistant ([plan](13-implementation-plan.md) §2).
 
 ```sql
 -- Gradual rollout (FR-36). A rollout change is a rule change, so it is a new rule version.
@@ -388,21 +412,6 @@ ALTER TABLE rule_versions
     ADD COLUMN segment_expr    TEXT,             -- e.g. merchant_category == "P2P"
     ADD COLUMN origin          TEXT NOT NULL DEFAULT 'HUMAN'
         CHECK (origin IN ('HUMAN', 'ASSISTANT'));  -- FR-59; the API's "source" field
-
--- Blocklists (FR-54). The journal keeps 7 days; this table keeps entries forever.
-CREATE TABLE blocklist_entries (
-    entry_id    BIGINT      GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    list_type   TEXT        NOT NULL CHECK (list_type IN ('DEVICE', 'PAYEE')),
-    entity_id   TEXT        NOT NULL,
-    key_hash    BIGINT      NOT NULL,
-    source_type TEXT        NOT NULL CHECK (source_type IN ('FRAUD_CONFIRMED', 'ADMIN')),
-    source_ref  TEXT        NOT NULL,   -- requestId or API key name
-    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
-    removed_at  TIMESTAMPTZ,
-    removed_by  TEXT
-);
-CREATE UNIQUE INDEX blocklist_one_active
-    ON blocklist_entries (list_type, entity_id) WHERE removed_at IS NULL;
 
 -- Backfill jobs (FR-37)
 CREATE TABLE backfill_jobs (
@@ -518,7 +527,7 @@ After the header, the file is a sequence of records. Every record, of every type
 | Field | Meaning |
 |---|---|
 | `length` | Number of bytes in `type` + `payload`. Does not count itself or the CRC. Must be between 1 and 65,536. |
-| `type` | `1` = `DECISION` (V1). V2 adds `2` = `OUTCOME`, `3` = `BLOCKLIST_CHANGE`, and `4` = `BACKFILL_MARKER` (reserved, not built). `5` was planned for snapshots and is not used. `6` = `PAYEE_MERGE`. **`0` is never valid**, so a run of zero bytes is always detected as "not a record". |
+| `type` | `1` = `DECISION` (V1). V2 adds `2` = `OUTCOME` and `6` = `PAYEE_MERGE` (§3.7). `3` to `5` were planned for the blocklist, backfills and snapshots and are not used. **`0` is never valid**, so a run of zero bytes is always detected as "not a record". |
 | `payload` | The record's content, described below. |
 | `crc` | CRC32C over `length` + `type` + `payload`. Java has it built in (`java.util.zip.CRC32C`), and modern CPUs compute it in hardware. Covering `length` too means a damaged length is caught. |
 
@@ -599,22 +608,46 @@ What this table teaches:
 
 ### 3.7 V2 record types
 
-All use the same frame (§3.4) and start with `payloadVersion u8`.
+All use the same frame (§3.4). Every type begins like a `DECISION`: `payloadVersion u8`, `flags u8`, `globalSeq i64`, `receiveTimeMicros i64`. So the reader can skip by time without knowing the type.
 
-| Type | When it is written | Payload fields |
+| Type | When it is written | Payload fields after `receiveTimeMicros` |
 |---|---|---|
-| `2` **OUTCOME** | A payment outcome from Kafka was applied (FR-52, FR-53, FR-55). | `globalSeq i64`, `receiveTimeMicros i64`, `eventTimeMicros i64` (when the outcome really happened), `outcomeType u8` (`SUCCESS`, `FAILED`, `CHARGEBACK`, `FRAUD_CONFIRMED`), `amountPaise i64`, `kafkaPartition u16`, `kafkaOffset i64`, `lateStatus u8` (on time / late but in window / dropped as too old), `originalRequestId str16`, `userId str16`, `payeeId str16`, `deviceId str16`, then `shardTouches` (same encoding as `DECISION`). |
-| `3` **BLOCKLIST_CHANGE** | A device or payee was added to or removed from a blocklist (FR-54). | `globalSeq i64`, `receiveTimeMicros i64`, `listType u8` (DEVICE, PAYEE), `op u8` (ADD, REMOVE), `entityId str16`, `keyHash i64`, `sourceType u8` (FRAUD_CONFIRMED, ADMIN), `sourceRef str16`, `shardId u16`, `shardSeq i64`. |
-| `6` **PAYEE_MERGE** | One part of a split payee was told what the other parts have counted (FR-57, [03](03-design-doc.md) §14.2). | `flags u8` (bit 2 as in `DECISION`), `globalSeq i64`, `receiveTimeMicros i64`, `ruleSetVersion i64`, `eventTimeMicros i64` (of the newest of these payments), `checkpoint u8`, `count i64`, `amountPaise i64`, then `shardTouches` with exactly one shard and one key. |
-| `4` **BACKFILL_MARKER** | A backfilled counter was merged into the live shards (FR-37). | `globalSeq i64`, `receiveTimeMicros i64`, `ruleSetVersion i64`, `counterSpec str16`, `sourceFromMicros i64`, `sourceToMicros i64`, then `u16` count and per shard: `shardId u16`, `liveStartShardSeq i64` (first shard event where the counter was kept live), `mergeShardSeq i64` (the shard event number of the merge message). |
+| `2` **OUTCOME** | An outcome of the feed was counted (FR-52, FR-53, FR-55). | `ruleSetVersion i64`, `eventTimeMicros i64` (when it happened), `outcomeType u8` (`3` `SUCCESS`, `4` `FAILED`, `5` `CHARGEBACK`, `6` `FRAUD_CONFIRMED`), `amountPaise i64`, `kafkaPartition u16`, `kafkaOffset i64`, `requestId str16`, `userId str16`, `payeeId str16`, `deviceId str16` (empty if unknown), then `shardTouches` as in `DECISION`. |
+| `6` **PAYEE_MERGE** | One part of a split payee was told what the other parts have counted (FR-57, [03](03-design-doc.md) §14.2). | `ruleSetVersion i64`, `eventTimeMicros i64` (of the newest of these payments), `eventType u8` (`1` and `2` as in `checkpoint`, `3` to `5` as in `outcomeType`), `count i64`, `amountPaise i64`, then `shardTouches` with exactly one shard and one key. |
+| `4` **BACKFILL_MARKER** (not built) | A backfilled counter was merged into the live shards (FR-37). | `globalSeq i64`, `receiveTimeMicros i64`, `ruleSetVersion i64`, `counterSpec str16`, `sourceFromMicros i64`, `sourceToMicros i64`, then `u16` count and per shard: `shardId u16`, `liveStartShardSeq i64` (first shard event where the counter was kept live), `mergeShardSeq i64` (the shard event number of the merge message). |
+
+**Example.** The payload of a chargeback of ₹50.00 from `U1` to `P9`, heard one second and one microsecond after it happened, at place 2^40 of partition 3:
+
+```
+01                 payloadVersion
+00                 flags (bit 2: a shard number is unknown)
+0a00000000000000   globalSeq 10
+0160acea2a460600   receiveTimeMicros 1766000000000001
+0700000000000000   ruleSetVersion 7
+c01d9dea2a460600   eventTimeMicros 1765999999000000
+05                 CHARGEBACK
+8813000000000000   amountPaise 5000
+0300               kafkaPartition 3
+0000000000010000   kafkaOffset 2^40
+0200 7231          requestId "r1"
+0200 5531          userId "U1"
+0200 5039          payeeId "P9"
+0000               deviceId ""
+01                 one shard:
+0200               shardId 2
+6300000000000000   shardSeq 99
+01                 one key:
+03                 PAYEE
+0100000000000000   keyHash 1
+```
 
 Notes:
 
-- **Every type begins like a `DECISION`**: `payloadVersion u8`, `flags u8`, `globalSeq i64`, `receiveTimeMicros i64`. So the reader can skip by time without knowing the type.
 - **A split payee's key.** In a `DECISION` of a split payee, the payee key in `shardTouches` is the hash of one part, not of the payee: over a type byte of its own, the ID, the number of the part (`i32`), and an `i32` that is raised from 0 until the hash falls on the shard with the part's number. That is how a replay knows that the payers were not counted.
-- **Outcomes and blocklist changes go through the shards**, just like decisions. That gives them shard sequence numbers, so recompute stays exact ([03 Design doc](03-design-doc.md) §14.3).
-- **Blocklist flags live on the key inside its shard.** A blocklisted key is never evicted. On recovery, Prahari first loads blocklist entries from Postgres that were active *at the replay start time*, then replays `BLOCKLIST_CHANGE` records in order. That way a decision made before a block is rebuilt as "not blocked", matching what really happened.
-- **Kafka offsets come from the journal.** After a restart, the consumer starts from the highest `kafkaOffset` + 1 found in `OUTCOME` records per partition, not from Kafka's own committed offset. The journal is the single truth for "what has been applied", so an outcome is never applied twice.
+- **Outcomes go through the shards**, just like decisions. That gives them shard sequence numbers, so recompute repeats them at exactly the same place between the decisions ([03 Design doc](03-design-doc.md) §14.3).
+- **Too old is visible, not marked.** An outcome that no window could take has a shard touch without keys. It is in the journal because its place in the feed must be.
+- **The place in the feed comes from the journal.** After a restart, Prahari goes on behind the highest `kafkaOffset` of each partition, not where Kafka thinks it was. Counting an outcome and noting its place are one record, so a crash loses both or neither. Snapshots hold the places too (§6.2).
+- **No record for the blocklist.** The first plan had `3` = `BLOCKLIST_CHANGE`, with a flag on the key inside its shard. But a decision writes down which facts it used, `payee.blocklisted` among them, like it does for profiles. That is all a replay needs, so the list can live in Postgres and in a simple map. The number 3 stays unused.
 - **Backfill and recompute.** A backfill fills a counter with exactly the events before `liveStartShardSeq`, and the live shard counted every event from it onwards. Together that is the full event history. So recompute builds a backfilled counter from full history and still matches live.
 
 ### 3.8 Retention
@@ -834,7 +867,6 @@ Keys with no activity for 26 hours of event time are removed so memory doesn't g
 - A slot is evicted when `shardNewestEventMicros − lastEventMicros[slot] > 26 hours`. That's 24 hours plus one 2-hour bucket, so every bucket of the key is already outside every window: the key's counters are all zero anyway.
 - Eviction removes the key from the hash map, returns its distinct-set arrays to the pool, and pushes the slot number onto `freeSlots`.
 - Time here is the **newest event time the shard has seen**, not the wall clock. If no traffic arrives, nothing is evicted, and that's fine: no traffic means no new keys either.
-- Blocklisted keys (V2) are never evicted.
 
 **Eviction never changes a counter value.** It only removes keys whose counters are all zero. So it doesn't matter, for replay, *when* the sweep ran. One honest exception: if a shard hits its hard key cap ([07 Failure modes](07-failure-modes.md)), whether a new key fits depends on whether the sweep has run yet. Decisions affected by the cap carry the `COUNTER_UNTRACKED` flag, and replay exactness is not claimed for them.
 
@@ -902,7 +934,7 @@ data/snapshots/shard-03/snap-0001766900000123-000000000088412.snap
 
 | Part | Fields |
 |---|---|
-| **Header** | `magic` = `PRHS`, `formatVersion u16`, `headerLength u16`, `shardId u16`, `shardCount u16`, `bootId i64`, `shardSeq i64` (last event included), `newestEventMicros i64`, `layoutRuleSetVersion i64`, the number of keys per entity type (`u32` each), then the list of counters: `u16` count and per counter entity, kind, window and checkpoint (`u8` each). Last `headerCrc u32`. |
+| **Header** | `magic` = `PRHS`, `formatVersion u16` (`2`; version 1 had no places in the outcome feed and is not used any more), `headerLength u16`, `shardId u16`, `shardCount u16`, `bootId i64`, `shardSeq i64` (last event included), `newestEventMicros i64`, `layoutRuleSetVersion i64`, the number of keys per entity type (`u32` each), then the list of counters: `u16` count and per counter entity, kind, window and event type (`u8` each), then the places in the outcome feed: `u16` count and per partition the offset of the last outcome that is counted (`i64`, -1 for none). Last `headerCrc u32`. |
 | **Pages**, in any order | `entityType u8`, `keyCount u16`, then per key: `keyHash i64`, `lastEventMicros i64` and its counters in the order of the header. |
 | **A count or sum** | `u16` with one bit per bucket that is not empty, then only those buckets (`i64` each). |
 | **A distinct counter** | How many payers, then per payer its hash (`i64`) and the newest bucket it paid in, and how long the counter counts as saturated. |
@@ -933,6 +965,7 @@ flowchart TD
 - A damaged snapshot falls back to the previous one, then to a full replay. A snapshot can make recovery faster, never wrong.
 - **A snapshot may not know more than the journal.** A crash can lose the last few milliseconds of the journal (NFR-5), but a snapshot may already have counted those decisions. Used like that, live counters would hold events that no later replay could ever find, and "replay gives the same answer" would be broken for a day. So recovery looks for the event `S` in the journal. If it is missing, or if events before it are, that snapshot is left out and the older one is used.
 - If the shard count changed, snapshots are ignored and recovery does a full replay. That is simpler than splitting them, and it happens rarely.
+- **The place in the outcome feed** is the highest one that any snapshot or any journal record after it knows, per partition. Every outcome goes to the shard of its payer at least, so no place gets lost.
 - **The journal has no record about snapshots.** The first plan had a `SNAPSHOT_MARKER`. The header says everything recovery needs, so the marker was left out.
 
 ---
@@ -988,8 +1021,8 @@ The run file holds the seed (FR-51), rate, scenario mix, start time, simulator v
 | Rule sets | Postgres | Forever | Never deleted. Needed to decode old journal records and to roll back (FR-35). |
 | Profiles | Postgres | Newest 7 versions | Clean-up after each activation, with cascade delete (§2.3). |
 | Back-test jobs and results | Postgres | 90 days | A daily clean-up deletes finished jobs older than 90 days; results go with them by cascade. |
-| V2 blocklist entries | Postgres | Forever | Removal sets `removed_at`; the row stays for history. |
-| V2 snapshots | `data/snapshots/` | Newest 2 per shard | The snapshot writer deletes older ones after a new one is safely renamed. |
+| Blocklist entries | Postgres | Forever | Removal sets `removed_at`; the row stays for history. |
+| Snapshots | `data/snapshots/` | Newest 2 per shard | The snapshot writer deletes older ones after a new one is safely renamed. |
 | V2 assistant log | Postgres | 90 days | Daily clean-up. |
 | Simulator label and run files | `data/sim/` | Until you delete them | Manual. They are small, and back-tests need them. |
 | Torn tails of crashed segments | Inside the old segment | Until the segment's retention ends | Never rewritten. The reader just stops there. |
@@ -1025,8 +1058,8 @@ These fill gaps the design doc left open. Each is the smallest sensible choice. 
 21. **Eviction threshold is 26 hours of inactivity** by shard event time (24 h + one 2 h bucket) (§4.6).
 22. **Idempotency cache has a 5-million-entry safety cap** and caches fallback decisions too (§5).
 23. **Snapshots show one exact moment without stopping the shard.** The shard copies a page of 256 keys before it changes it; a separate thread writes. A snapshot that holds events the journal lost is not used (§6).
-24. **V2 blocklist flags live on keys inside shards**, are persisted in a `blocklist_entries` table, and are reloaded "as of replay start" before replay (§3.7).
-25. **V2 Kafka offsets are taken from the journal's `OUTCOME` records on restart**, not from Kafka's committed offsets (§3.7).
+24. **The blocklist lives in Postgres and in a map**, not in the shards and not in the journal. A decision records what it read there (§2.6, §3.7).
+25. **The place in the outcome feed comes from the journal's `OUTCOME` records and the snapshots on restart**, not from Kafka's committed offsets (§3.7).
 26. **Simulator labels are CSV** with a JSON run-description file, both in the configured labels folder with per-run unique names (§7).27. **Journal emergency mode**: on low disk, delete old segments early but never the last 48 hours (§3.8).
 28. **Back-test jobs and V2 assistant logs are kept 90 days** (§8).
 29. **The journal `DECISION` record also stores the caller's `is_new` flags (flag bits), `client_time` and `metadata`**, so facts replay sees the request fields rules use and the API spec's "metadata is journaled" holds (§3.5).

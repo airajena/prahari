@@ -9,7 +9,7 @@
 | **Status** | Draft v1 |
 | **Owner** | Aira Jena |
 | **Last updated** | 2026-12-24 |
-| **Requirements** | FR-1 to FR-13, FR-22 to FR-24, FR-31 to FR-37, FR-42, FR-43, FR-46, FR-47, FR-56, FR-58, FR-59 in the [requirements spec](02-requirements-spec.md) |
+| **Requirements** | FR-1 to FR-13, FR-22 to FR-24, FR-31 to FR-37, FR-42, FR-43, FR-46, FR-47, FR-52 to FR-56, FR-58, FR-59 in the [requirements spec](02-requirements-spec.md) |
 | **Related** | [03 Design doc](03-design-doc.md), [04 Rule language spec](04-rule-language-spec.md), [12 Security and privacy](12-security-and-privacy.md) |
 
 New words are explained the first time they appear. Everything else is in the [glossary](glossary.md).
@@ -18,7 +18,7 @@ New words are explained the first time they appear. Everything else is in the [g
 
 ## 1. Two doors
 
-Prahari is one process with two doors (design doc §2):
+Prahari is one process with two doors (design doc §2). It can also read what became of the payments from Kafka (§4):
 
 | | Decision API | Admin API |
 |---|---|---|
@@ -297,7 +297,7 @@ For anyone writing a caller (the simulator, Hisaab):
    **Stop retrying while most calls fail.** A retry helps against one lost call. When Prahari is overloaded, retries triple its load and keep it from recovering. The simulator has a budget of 100: a failed attempt costs 1, an answer gives back 0.1, and it only retries while more than half is left.
 6. **If every attempt fails, apply the same fallback rule yourself:** `ALLOW` if the amount is ≤ ₹2,000, otherwise `REVIEW`; `ALLOW` for `ADD_PAYEE` (FR-8). Log it with reason `CLIENT_FALLBACK`. A payment must never hang because the risk engine is down.
    **Reconnect quickly.** After a failed connection, gRPC waits longer and longer before it tries again, up to minutes. The simulator resets that wait (`resetConnectBackoff`), at most once a second.
-7. **Treat an unknown `Action` value as `ACTION_REVIEW`** (§5.1), and never hard-code the list of reason codes.
+7. **Treat an unknown `Action` value as `ACTION_REVIEW`** (§6.1), and never hard-code the list of reason codes.
 8. **Never show reason codes to end users.** Rule IDs are descriptive on purpose (for example `MULE_MANY_PAYERS`), so showing them would tell a fraudster which rule fired ([12 Security and privacy](12-security-and-privacy.md), T-4). Show a generic message instead; reason codes are for the payment service, support staff and analysts.
 
 The retry policy can be set in the client's gRPC channel configuration or written by hand. Either way, the simulator uses exactly these values so benchmark numbers are comparable.
@@ -322,7 +322,7 @@ These apply to every endpoint below.
 |---|---|
 | **Base URL** | `http://<host>:8080/api/v1` |
 | **Auth** | Header `X-Api-Key: <key>` on every request except `GET /health`. Missing or wrong key → `401 UNAUTHORIZED` (FR-47). Keys are configured outside the repository as `name:SHA-256-hash` pairs, read at startup from an environment variable or an external config file (NFR-11). There is no key table in Postgres. The key's **name** is recorded as `createdBy` / `publishedBy`, so every change has an author. Key handling is detailed in [12 Security and privacy](12-security-and-privacy.md). |
-| **Format** | JSON, UTF-8. Field names in `camelCase`. Clients must ignore fields they don't recognise (§4.2). |
+| **Format** | JSON, UTF-8. Field names in `camelCase`. Clients must ignore fields they don't recognise (§6.2). |
 | **Times** | ISO-8601 in UTC, for example `2026-12-24T10:15:00Z`. |
 | **Unknown fields** | A request with a field the server doesn't know is refused with `400`. A misspelt `timeLimitMs` must not be ignored silently. |
 | **Money** | Whole paise in fields ending `Paise`, for example `"fallbackThresholdPaise": 200000`. Rule *conditions* are written in rupees ([04 §5.2](04-rule-language-spec.md#52-money-rupees-in-paise-inside)). |
@@ -375,7 +375,7 @@ Every error, from every endpoint, has the same JSON shape:
 |---|---|---|
 | 400 | `VALIDATION_FAILED` | Bad JSON, a missing field, or a value out of range. `details` says which. |
 | 401 | `UNAUTHORIZED` | Missing or wrong `X-Api-Key`. |
-| 404 | `NOT_FOUND` | No such rule, rule-set version or job. |
+| 404 | `NOT_FOUND` | No such rule, rule-set version, job or active blocklist entry. |
 | 405 | `METHOD_NOT_ALLOWED` | The path exists, but not with this HTTP method. |
 | 409 | `ALREADY_EXISTS` | A rule with this ID already exists. |
 | 409 | `VERSION_CONFLICT` | `baseVersion` isn't the latest version: someone else changed the rule first (§3.5, R4). |
@@ -425,7 +425,7 @@ A rule's fields are defined in [04 Rule language spec §2](04-rule-language-spec
 }
 ```
 
-`rolloutPercent` and `segment` appear only in V2. `createdAt` and `createdBy` belong to this version of the rule. `featurePlan` is `null` if a stored rule doesn't compile any more; such a rule can still be read and disabled. The pair functions have the entity `pair`.
+`rolloutPercent` and `segment` appear only in V2. `createdAt` and `createdBy` belong to this version of the rule. `featurePlan` is `null` if a stored rule doesn't compile any more; such a rule can still be read and disabled. The pair functions have the entity `pair`. The counters of outcomes (`success_sum`, `failed_count`, `chargeback_count`) have the `checkpoint` `null`, because an outcome belongs to no checkpoint. `device.blocklisted` and `payee.blocklisted` are listed in `profileFields`: like the profiles, they are what Prahari knows about the device or payee, and not part of the request.
 
 **Important: rule changes take effect only when you publish.** Creating, editing or changing the mode of a rule changes what's stored in Postgres. Live traffic keeps using the active rule set until the next publish (S1) builds a new one. This two-step flow (change, then publish) means several changes can go live together, atomically, and a mistake can be caught before anything is affected.
 
@@ -1000,7 +1000,48 @@ Response `200 OK`:
 
 Errors: `503 NOT_READY`.
 
-### 3.10 Health
+### 3.10 Blocklist
+
+The devices and payees of confirmed frauds (FR-54). A rule can ask for them with `device.blocklisted` and `payee.blocklisted`. Only the outcome feed (§4) adds entries, so there is no endpoint for that. Being on the list does nothing by itself: a live rule decides what happens.
+
+#### L1. List the blocklist
+
+`GET /api/v1/blocklist?kind=PAYEE&id=P123&limit=50&cursor=...` — covers FR-54.
+
+`kind` is `DEVICE` or `PAYEE`. Both `kind` and `id` are optional. Only active entries are listed, the newest first (§3.2).
+
+Response `200 OK`:
+
+```json
+{
+  "items": [
+    {
+      "entryId": "17",
+      "kind": "PAYEE",
+      "id": "P123",
+      "requestId": "pay-20261230-0042",
+      "addedAt": "2026-12-30T10:15:31.204518Z"
+    }
+  ],
+  "nextCursor": null
+}
+```
+
+`requestId` is the payment that turned out to be a fraud.
+
+Errors: `400 VALIDATION_FAILED`, `503 DEPENDENCY_UNAVAILABLE`.
+
+#### L2. Remove an entry
+
+`DELETE /api/v1/blocklist/{entryId}` — covers FR-54.
+
+For a device or payee that got on the list by mistake. It counts from the next decision on. Unlike a rule change, it needs no publish. The audit log keeps who did it. The payment that brought the entry can't bring it back, even if its outcome is read a second time. Another confirmed fraud can.
+
+Response `200 OK`: the removed entry, as in L1.
+
+Errors: `404 NOT_FOUND` (no such entry, or it is already removed), `503 DEPENDENCY_UNAVAILABLE`.
+
+### 3.11 Health
 
 #### H1. Health
 
@@ -1033,7 +1074,60 @@ Prometheus metrics are at `/actuator/prometheus` on the same port (design doc §
 
 ---
 
-## 4. V2 endpoints
+## 4. The outcome feed (Kafka)
+
+Prahari decides before a payment is made. What became of the payment is known later: it succeeded, it failed, the customer took the money back (a **chargeback**), or an analyst confirmed a fraud. The payment system tells Prahari through a Kafka topic (FR-52). Prahari counts these events, so that rules can ask, for example, "how many payments of this user failed in the last hour?" ([04 §7](04-rule-language-spec.md)).
+
+The feed is optional. Set `PRAHARI_KAFKA_SERVERS` (or `prahari.outcomes.bootstrap-servers`) to switch it on, for example to `localhost:9092`. Without it, or while Kafka is away, decisions go on; the counters of outcomes just hear nothing new.
+
+| | |
+|---|---|
+| **Topic** | `payment-outcomes`, any number of partitions up to 65,536 |
+| **Message key** | Not used by Prahari. Take the `userId`, so that the events of one user stay in order. |
+| **Message value** | One JSON object in UTF-8, as below |
+| **Unusable messages** | Copied unchanged to `payment-outcomes.dlq` (a "dead letter queue"), then skipped |
+
+```json
+{
+  "requestId": "pay-20261230-0042",
+  "outcome": "CHARGEBACK",
+  "eventTime": "2026-12-30T08:15:30.250Z",
+  "userId": "U42",
+  "deviceId": "D-U42",
+  "payeeId": "P123",
+  "amountPaise": 250000
+}
+```
+
+| Field | Required | Rules |
+|---|---|---|
+| `requestId` | yes | The `request_id` of the decision. Prahari doesn't check that it knows it. |
+| `outcome` | yes | `SUCCESS`, `FAILED`, `CHARGEBACK` or `FRAUD_CONFIRMED` |
+| `eventTime` | yes | When it happened, ISO-8601 with a time zone. Counters use this time, not the time of arrival (FR-55). At most 5 minutes in the future. |
+| `userId`, `payeeId` | yes | As in `DecideRequest` (§2.2) |
+| `deviceId` | no | As in `DecideRequest`. Leave it out if it isn't known; then no device counter changes. |
+| `amountPaise` | yes | 1 to 10¹², a whole number |
+
+Unknown fields are ignored, so the sender may add some.
+
+What happens with each outcome:
+
+| `outcome` | Counter | Blocklist |
+|---|---|---|
+| `SUCCESS` | `success_sum` grows by the amount | |
+| `FAILED` | `failed_count` grows by 1 | |
+| `CHARGEBACK` | `chargeback_count` grows by 1 | |
+| `FRAUD_CONFIRMED` | | The device and the payee are added (§3.10) |
+
+**How often does a message count?** Exactly once per place in the topic, also after a crash: the outcome and its place are one journal record ([03 §14.3](03-design-doc.md)). If the *sender* writes the same outcome twice, it is two messages, and both count. So the sender should use an idempotent producer and send each outcome once.
+
+**Late events.** An event of two hours ago counts for the 24-hour window, but not for shorter ones. An event of more than 24 hours ago is only journaled. A `FRAUD_CONFIRMED` always works, however late it is.
+
+**Do not delete and create the topic again** while keeping the journal. The places in the journal belong to the old topic, so outcomes of the new one could be skipped or counted twice.
+
+---
+
+## 5. V2 endpoints
 
 Everything in this section is a design. **None of it is built**: the assistant may come later, rollout and backfill are not planned ([plan](13-implementation-plan.md) §2).
 
@@ -1156,11 +1250,11 @@ Errors: `404 NOT_FOUND`.
 
 ---
 
-## 5. Versioning policy
+## 6. Versioning policy
 
 **Versioning** decides what happens when an API changes. The rule of thumb is simple: **never break a working caller without warning.**
 
-### 5.1 Decision API (gRPC)
+### 6.1 Decision API (gRPC)
 
 - The version is the protobuf **package**: `prahari.v1`.
 - **Allowed inside v1** (old callers keep working):
@@ -1175,20 +1269,24 @@ Errors: `404 NOT_FOUND`.
 - **Callers must:** ignore fields they don't know (protobuf does this automatically), treat an unknown `Action` value as `ACTION_REVIEW` (the safe middle), and never hard-code the list of reason codes.
 - **A breaking change** means a new package, `prahari.v2`, served next to `prahari.v1` on the same port until all callers have moved.
 
-### 5.2 Admin API (REST)
+### 6.2 Admin API (REST)
 
 - The version is the URL prefix: `/api/v1`.
 - **Allowed inside v1:** new endpoints, new optional request fields, new response fields, new error `code` values, new values in response enums (clients must tolerate values they don't know).
 - **Breaking** (needs `/api/v2`, with `/api/v1` kept running during the move): removing or renaming a field, changing a field's type or meaning, making an optional field required, changing an endpoint's success status code.
 - Deprecated items are marked in this document and in the release notes before they are removed.
 
-### 5.3 The rule language
+### 6.3 Outcome feed
+
+New optional fields may come at any time, because unknown ones are ignored. A new value of `outcome` needs a Prahari that knows it first; an older one puts such messages into the dead letter queue.
+
+### 6.4 The rule language
 
 The rule language has its own version number, recorded in every rule set (`languageVersion`). Its rules are in [04 Rule language spec §15](04-rule-language-spec.md#15-language-versioning).
 
 ---
 
-## 6. Requirement coverage
+## 7. Requirement coverage
 
 | Requirement | Where |
 |---|---|
@@ -1209,6 +1307,8 @@ The rule language has its own version number, recorded in every rule set (`langu
 | FR-37 (V2) | R5, V2-3, V2-4 |
 | FR-42, FR-43 | B1 to B5 |
 | FR-46 | all of §3 |
+| FR-52, FR-53, FR-55 | §4 |
+| FR-54 | L1, L2, §4 |
 | FR-56 | K1 |
 | FR-47 | §3.1 |
 | FR-58, FR-59 (V2) | V2-1, R5 |
@@ -1250,3 +1350,4 @@ These are gaps the earlier docs left open. Each is the smallest sensible choice.
 27. **Pagination is cursor-based:** `limit` 1–200, default 50, newest first.
 28. **Reason codes are never shown to end users.** Rule IDs are descriptive (04's format), so callers keep reason codes internal (§2.7).
 29. **`FALLBACK_OVERLOAD` covers both a full shard queue and a full journal queue** (design doc §11).
+30. **Only confirmed frauds put somebody on the blocklist.** Adding by hand is left out: whoever confirms a fraud reports it through the feed, so every entry names the payment behind it. Removing by hand exists, because a wrong entry blocks an innocent payee.

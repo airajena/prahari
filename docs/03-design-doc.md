@@ -137,7 +137,7 @@ If the deadline passes at step 7, or a shard's queue is full at step 6, Prahari 
 | Merge (only with split payees) | 1 platform thread | Every 10 ms tells the parts of a split payee about each other (§14.2) | Sleeps between rounds, never waits for a shard |
 | Back-test worker | 1 platform thread, low priority | Replays journal for back-tests | Yes |
 | Admin (Spring MVC) | Virtual threads | REST requests | Yes |
-| Kafka outcome consumer (V2) | 1 | Turns outcome events into shard messages | Yes |
+| Outcome feed (only with Kafka) | 1 platform thread | Reads outcomes, turns them into shard messages (§14.3) | Yes |
 
 **Why virtual threads for requests but platform threads for shards?** Request handlers mostly *wait*: for shards, and for the network. Virtual threads make waiting cheap. Shards do steady CPU work in a tight loop, and they must never be descheduled at a bad moment, so they get dedicated platform threads. Java 25 also fixes the old problem of virtual threads getting stuck inside `synchronized` blocks (JEP 491, fixed in JDK 24). See [ADR-012](adr/ADR-012-virtual-threads-for-requests.md).
 
@@ -193,7 +193,7 @@ Each window is a ring of **12 buckets**:
 
 **Time comes from the event, not the wall clock.** A bucket is chosen by the event's recorded timestamp. Buckets roll over when an event with a later timestamp arrives. This makes counters **deterministic**: replaying the same events with the same timestamps gives the same state, no matter when the replay runs.
 
-**Slightly out-of-order timestamps:** two requests stamped microseconds apart can reach a shard in either order. An event older than the newest bucket, but still inside the window, is added to its correct bucket. An event older than the whole window is dropped and counted in a metric. (In V1 this happens only with tiny reorderings. V2's late outcome events make it matter more.)
+**Slightly out-of-order timestamps:** two requests stamped microseconds apart can reach a shard in either order. An event older than the newest bucket, but still inside the window, is added to its correct bucket. An event older than the whole window is dropped and counted in a metric. (Payments are only a few microseconds out of order. Outcomes can be hours late, see §14.3.)
 
 ### Distinct counters
 
@@ -258,7 +258,7 @@ Requests that got a fallback answer are left out: no rule ran on them and no fac
 Details of the on-disk format are in [06 Data and storage](06-data-and-storage.md). The key design points:
 
 - **Append-only segment files**, one per hour (for example `journal-2026-12-24T10.seg`). Old segments are deleted after a retention period (default 7 days), which bounds back-tests.
-- **Each record:** length, record type, payload, CRC32C checksum. Record types: `DECISION` in V1. V2 adds `OUTCOME` and `BLOCKLIST_CHANGE`.
+- **Each record:** length, record type, payload, CRC32C checksum. Record types: `DECISION`, `OUTCOME` (§14.3) and `PAYEE_MERGE` (§14.2).
 - **A `DECISION` record holds:** global seq, receive time, request fields, the `(shardId, shardSeq)` list, all facts used (counter values, profile fields, request fields), rule-set version, profile version, decision, reasons, shadow matches, and latency.
 - **Group commit:** the writer thread drains its queue, writes a batch, and fsyncs every 5 ms or 256 records. **The response to the caller doesn't wait for fsync.** If the process crashes, up to ~5 ms of decisions might be missing from the journal (NFR-5). Counters rebuilt after the crash will be very slightly low. That's acceptable for risk counters, which approximate behaviour, unlike a money ledger, where it would not be acceptable. See [ADR-005](adr/ADR-005-journal-group-commit.md).
 - **Torn writes:** after a crash, the last record may be half-written. The reader checks the length and CRC, and stops at the first bad record at the *end* of the last segment. A bad record in the *middle* of a file is reported as corruption (FR-39).
@@ -313,7 +313,7 @@ Full language details are in [04 Rule language spec](04-rule-language-spec.md).
 
 ## 14. Version 2 designs
 
-In V2, only §14.2, §14.3 and snapshots (§13) are built. The assistant may come later; rollout and backfill stay designs ([plan](13-implementation-plan.md) §2).
+Of this chapter, only §14.2 and §14.3 are built, and snapshots (§13). The assistant may come later; rollout and backfill stay designs ([plan](13-implementation-plan.md) §2).
 
 ### 14.1 Gradual rollout (FR-36)
 A live rule can have `rolloutPercent` (0–100) and a `segment` filter (for example `merchant_category == "P2P"`). A user is "in" if `hash(userId, ruleId) mod 100 < rolloutPercent`. That's stable: the same user stays in or out as the percentage grows. Users outside the rollout get the rule evaluated as shadow, so metrics compare both groups.
@@ -337,15 +337,32 @@ payer U3 ──► part 2 (shard 2) ───┘
 - **What it costs:** a part knows its own payments at once and those of the others some 10 ms later. For a rule about a giant merchant that is nothing. After a crash, a few milliseconds of payments can be missing in the other parts.
 - **Replay stays exact.** A merge is an ordinary shard message with a `shardSeq`, and it is journaled (`PAYEE_MERGE`, [06](06-data-and-storage.md) §3.7). Recovery, snapshots and back-tests need no special case for it.
 - **Distinct payers can't be merged by adding** (sets don't add). A split payee's payers are not counted at all; the counter reads as saturated at the cap, which is what it would soon be. Mule rules must check `saturated`. That is a pragmatic business answer: huge merchants are not mules.
+- **When it is needed:** hardly ever on one machine. At 20,000 requests per second, a payee with 60% of all payments keeps its shard busy for 1.9% of the time. The load test needs shards that are slowed down on purpose to show the benefit ([09](09-benchmark-plan.md), Experiment 11).
 - **Only payees, only by configuration, read at the start.** A user or a device with this much traffic is an attack, not a customer; the answer to that is a rule. A payee that is split for the first time starts with empty counters, like a new counter does, and so does one whose number of parts changes with the number of shards.
 
 Why it is built this way: [ADR-013](adr/ADR-013-split-payees-exchange-sums.md).
 
 ### 14.3 Outcome feed and blocklists (FR-52 to FR-55)
-- A Kafka consumer thread reads the `payment-outcomes` topic: `SUCCESS`, `FAILED`, `CHARGEBACK`, `FRAUD_CONFIRMED`, each with the original `requestId` and an **event time**.
-- Outcomes update **outcome counters** (for example `success_sum(user, 24h)`) through the same shard messages. That means shard sequence numbers too, and the journal gets an `OUTCOME` record, so replay stays exact.
-- `FRAUD_CONFIRMED` adds the device and payee to blocklists (rules use `device.blocklisted`). Blocklist changes are journaled.
-- **Late events:** outcomes can be hours late (chargebacks can be days late). They go into the bucket for their event time if it's still within the window. Older events are dropped and counted (FR-55). Kafka offsets are committed only after the journal record is durable.
+
+Prahari decides before the money moves. Later it hears from a Kafka topic what became of the payment: `SUCCESS`, `FAILED`, `CHARGEBACK` or `FRAUD_CONFIRMED` ([05](05-api-spec.md) §4). Rules can count the first three, and a confirmed fraud puts the device and the payee on a blocklist.
+
+**An outcome is an event like a payment.** It goes through the queues of the shards, gets a number from each of them, and the journal gets an `OUTCOME` record. So a replay repeats it at exactly the same place between the payments, and "what did this decision see?" keeps its exact answer. The counters of outcomes are ordinary count and sum counters; only the event that feeds them differs.
+
+**Each outcome counts exactly once,** although Kafka may deliver it twice:
+
+1. One thread reads the feed. It takes the next outcome only when the last one is counted and on its way to the journal.
+2. The `OUTCOME` record holds the partition and offset. Counting and remembering the place are therefore *one* write. A crash loses both or neither.
+3. After a restart, the journal (and the snapshots) say where to go on. Kafka's own committed offsets are not trusted for that. They are moved forward only when the outcome is on disk, for people who watch the lag.
+
+Prahari takes all partitions itself instead of joining a consumer group: only one process has the counters, so there is nobody to share the work with.
+
+**Late events.** A chargeback may come hours or days after it happened. It goes into the bucket of its **event time** if a window still has that bucket, so each window decides for itself: 24 hours yes, 1 hour no. What is too old for all windows is journaled, counted in a metric, and changes nothing (FR-55). An event time after the time of arrival is a wrong clock and counts as "now".
+
+**The blocklist** is stored like the profiles: Postgres has the truth, a map in memory has a copy, and a decision writes down what it read there. It is not in the shards, because its values need no exact order: a recorded fact is all that a replay needs. The order of writing matters, though: first Postgres, then the map, then the journal record of the outcome. If Prahari dies in between, the feed brings the outcome again, and adding the same entry twice changes nothing.
+
+**What can wait, waits here.** If a shard's queue or the journal is full, the feed waits and tries again; it never pushes a payment aside. If Postgres is away, a confirmed fraud holds up the feed until it can be saved. If Kafka is away, nothing new is heard. Decisions go on in all three cases ([07](07-failure-modes.md) §13).
+
+**One limit.** If a shard dies of a bug while it counts an outcome, that shard's part of the outcome is lost, as it is for payments ([07](07-failure-modes.md) FM-SHD-1).
 
 ### 14.4 Backfill (FR-37)
 When a published rule needs a counter that isn't kept, the admin API can run a backfill job. It recomputes that counter for the last 24 hours from the journal, on the back-test worker. It then sends the finished bucket values to the live shards as a merge message, and the shards add them to the live buckets. A `BACKFILL_MARKER` journal record notes when this happened. The rule can't go `LIVE` until its backfill is complete (or the analyst explicitly skips it).
@@ -374,8 +391,9 @@ When a published rule needs a counter that isn't kept, the admin API can run a b
 | Metrics | Micrometer → Prometheus → Grafana | Standard observability stack |
 | Testing | JUnit 5, jqwik (property tests), Testcontainers, AssertJ | See [test plan](08-test-plan.md) |
 | Benchmarks | JMH, HdrHistogram, own load harness, JFR | See [benchmark plan](09-benchmark-plan.md) |
-| Local infrastructure | Docker Compose: Postgres, Prometheus, Grafana, Redis (benchmark baseline only); Kafka in V2 | One command to start everything |
-| V2 | Apache Kafka, an LLM API | Outcome feed, rule assistant |
+| Local infrastructure | Docker Compose: Postgres, Prometheus, Grafana, Redis (benchmark baseline only), Kafka | One command to start everything |
+| Outcome feed | Apache Kafka, with its plain Java client | The usual way for a payment system to publish events; can be read again after a crash |
+| Later | An LLM API | Rule assistant |
 
 ```
 prahari/

@@ -77,8 +77,8 @@ On top of each milestone's own list:
 | — | **V1 complete** (tag `v1.0`) | | | ☑ |
 | M13 | Gradual rollout and segments | – | S | not planned |
 | M14 | Snapshots and fast recovery | V2 | M | ☑ |
-| M15 | Hot keys | V2 | M | ☐ |
-| M16 | Kafka outcome feed, blocklists, late events | V2 | L | ☐ |
+| M15 | Hot keys | V2 | M | ☑ |
+| M16 | Kafka outcome feed, blocklists, late events | V2 | L | ☑ |
 | M17 | Backfill | – | M | not planned |
 | M18 | LLM rule assistant and eval set | later | M | later |
 | M19 | Polished dashboards and alerts | – | S | not planned |
@@ -657,30 +657,41 @@ Each V2 milestone adds one advanced feature on top of a finished, measured V1.
 
 **Done when:**
 - [x] Snapshot recovery gives the same counters as full replay (FR-45): `RecoveryTest`, and 1,000 simulated days with random crashes.
-- [ ] Snapshot recovery is at least 5× faster than full replay (NFR-9): measured and charted.
-- [ ] Snapshot pause shows up in the tail-latency chart and is documented.
+- [x] Snapshot recovery is at least 5× faster than full replay (NFR-9): 0.95 s instead of 24.3 s for a day, about 25× ([09](09-benchmark-plan.md) Experiment 9).
+- [x] Snapshot pause is measured and documented: 0.1 ms for one message, at most 0.31 ms. *It does not show up in the tail-latency chart*, not even with 100 times as many snapshots as usual.
 
 **Demo:** side-by-side recovery timings, with and without snapshots.
 
+**Found on the way:**
+- **A snapshot can know too much.** A crash may take the last milliseconds of the journal, while a snapshot has already counted those decisions. Such a snapshot looks perfect, and would make every later replay differ from the live counters. Recovery leaves it out and takes the one before.
+- **All shards or none.** The time goes into reading the journal, and all shards share it. One missing snapshot means reading the whole day anyway.
+- **CI found a slow start that no local run showed.** In the first ten minutes of a journal, recovery thought that the snapshots were too old and replayed everything. The counters were right, only the time was not.
+- **The journal needs no record about snapshots.** Everything recovery wants to know is in the header of the snapshot.
+
 **Size:** M
 
-**Interview story this unlocks:** "Snapshots without locks: the snapshot is just another message in the shard's queue, so it's consistent by construction."
+**Interview story this unlocks:** "Snapshots without stopping: the shard copies its counters in small pages between messages, and saves a page before an event changes it. So the snapshot shows one exact moment, and no message waits longer than 0.3 ms."
 
 ### M15 · Hot keys
 
 **Goal:** detect keys taking a disproportionate share of traffic, and split count/sum counters for flagged hot keys across shards.
 
 **Tasks:**
-- [ ] Per-shard top-K table (Space-Saving method).
-- [ ] Metrics by rank and an admin endpoint listing current hot keys.
-- [ ] Configured hot keys split into `k` sub-keys; writes go to one sub-key, reads sum all sub-keys.
-- [ ] Distinct counters stay unsplit and saturate; mule rules check `saturated`.
-- [ ] Load test with one giant payee, before and after splitting.
+- [x] Per-shard top-K table (Space-Saving method).
+- [x] Metrics by rank and an admin endpoint listing current hot keys.
+- [x] Configured hot payees split into one part per shard. *Not as first planned:* a payment uses only one part, and the parts tell each other their sums every 10 ms ([ADR-013](adr/ADR-013-split-payees-exchange-sums.md)).
+- [x] Distinct counters stay unsplit and saturate; mule rules check `saturated`.
+- [x] Load test with one giant payee, before and after splitting ([09](09-benchmark-plan.md) Experiment 11).
 
 **Done when:**
-- [ ] A synthetic hot key is detected and shown in metrics (FR-56): load test.
-- [ ] After splitting, the hot shard's queue depth and the p99 drop (FR-57): load test, charted.
-- [ ] Determinism tests still pass with split keys.
+- [x] A synthetic hot key is detected and shown in metrics (FR-56): `HotKeysTest`, `HotKeyApiTest`.
+- [x] After splitting, the hot shard's queue depth and the p99 drop (FR-57): load test, charted. *Only with shards that are slowed down on purpose:* fallbacks fall from 77% to none. With the real ones, the hot shard is 1.9% busy at 20,000 requests per second, so there is nothing to improve.
+- [x] Determinism tests still pass with split keys: `DeterminismTest`, and split payees in all 1,000 simulated days.
+
+**Found on the way:**
+- **The textbook split does nothing here.** "Write one part, read all parts" helps counters that are written often and read seldom. Every payment reads the payee's counters, so every shard would get as many messages as the hot one had.
+- **The problem was smaller than expected.** A shard is so fast that one payee with 60% of all payments does not slow it down on this laptop. The load test had to slow the shards down to show the effect, and says so.
+- **The exchange between the parts is journaled like a payment.** Without that, a replay could not know what each part knew at which moment.
 
 **Demo:** the "messages per second per shard" panel with one shard spiking, then evened out after the split.
 
@@ -693,28 +704,36 @@ Each V2 milestone adds one advanced feature on top of a finished, measured V1.
 **Goal:** Prahari consumes payment outcomes from Kafka, keeps outcome counters and blocklists, and handles late events correctly, all with exact replay.
 
 **Tasks:**
-- [ ] Kafka added to Docker Compose; `payment-outcomes` topic.
-- [ ] Simulator emits outcomes, some delayed by hours (chargebacks later still).
-- [ ] Consumer thread turns outcomes into shard messages; `OUTCOME` journal records that carry the Kafka partition and offset ([06](06-data-and-storage.md) §3.7).
-- [ ] Outcome counters available in the rule language.
-- [ ] `FRAUD_CONFIRMED` adds device and payee to blocklists; `BLOCKLIST_CHANGE` journal records.
-- [ ] Late events go into their event-time bucket if inside the window; older ones dropped and counted.
-- [ ] Kafka offsets committed only after the journal record is durable. On restart, the consumer resumes from the highest journaled offset + 1 per partition, so outcomes already journaled are skipped ([08 Test plan](08-test-plan.md) D-10).
-- [ ] Recovery and replay include outcome and blocklist records.
+- [x] Kafka added to Docker Compose; `payment-outcomes` topic.
+- [x] Simulator emits outcomes, some of them late (`--outcomes`, `--report-delay`; [10](10-simulator-spec.md) §9.5).
+- [x] Consumer thread turns outcomes into shard messages; `OUTCOME` journal records that carry the Kafka partition and offset ([06](06-data-and-storage.md) §3.7).
+- [x] Outcome counters available in the rule language: `success_sum`, `failed_count`, `chargeback_count`.
+- [x] `FRAUD_CONFIRMED` adds device and payee to the blocklist. *The planned `BLOCKLIST_CHANGE` journal records are not needed* (see below).
+- [x] An admin can look at the blocklist and remove an entry ([05](05-api-spec.md) §3.10).
+- [x] Late events go into their event-time bucket if inside the window; older ones dropped and counted.
+- [x] Kafka offsets committed only after the journal record is durable. On restart, the consumer resumes from the highest journaled offset + 1 per partition ([08 Test plan](08-test-plan.md) D-10).
+- [x] Recovery, snapshots, replay and back-tests include outcomes and the blocklist.
 
 **Done when:**
-- [ ] All four outcome types are consumed (FR-52): integration test.
-- [ ] Rules can use outcome counters (FR-53): unit test.
-- [ ] Confirmed fraud blocklists the device and payee (FR-54): integration test.
-- [ ] Late events land in the right bucket or are dropped and counted (FR-55): property test.
-- [ ] Killing Prahari between consume and journal write loses no outcome: crash test.
-- [ ] Determinism tests still pass with outcomes in the journal.
+- [x] All four outcome types are consumed (FR-52): `OutcomeFeedTest`, with a real Kafka.
+- [x] Rules can use outcome counters (FR-53): golden files of the compiler, `OutcomeFeedTest`.
+- [x] Confirmed fraud blocklists the device and payee (FR-54): `OutcomeFeedTest`.
+- [x] Late events land in the right bucket or are dropped and counted (FR-55): `CounterTablePropertiesTest`.
+- [x] Killing Prahari between consume and journal write loses no outcome: `OutcomeCrashTest` kills the process, `SimulationTest` crashes at every kind of moment.
+- [x] Determinism tests still pass with outcomes in the journal: `DeterminismTest`, and 1,000 simulated runs.
+
+**Found on the way:**
+- **The blocklist needs no place in the journal's order.** The plan had a record for every change and a flag inside the shard. But a decision already writes down each fact it used. Treating the blocklist like the profiles (Postgres, a copy in memory, a recorded fact) made a record type, a recovery step and an exception in the eviction disappear.
+- **"Exactly once" is one write, not a protocol.** The outcome and its place in the feed are the same journal record. There is no moment at which one exists without the other, so there is nothing to repair after a crash.
+- **The order of the writes to Postgres and the journal matters.** Postgres first: then a crash in between only repeats an insert that changes nothing. The other way round, a confirmed fraud could be missing from the list for ever. And repeating must not undo what an analyst removed meanwhile, so the table remembers which payment brought which entry.
+- **The simulation found two endless waits in itself,** both in the moment when a shard dies while something else waits for it. Every wait in it has a limit now, and says what it was waiting for.
+- **The 64-counter limit became real.** With only V1's functions there are 42 possible counters; now there are 69.
 
 **Demo:** a simulated chargeback arriving hours late and changing a counter in the right bucket; a confirmed fraud blocking the next payment from that device.
 
 **Size:** L
 
-**Interview story this unlocks:** "Event time vs processing time, late events, and committing Kafka offsets only after the journal is durable (at-least-once, made safe)."
+**Interview story this unlocks:** "Kafka delivers at least once, but a counter must count once: the outcome and its offset are one journal record, so the journal says where to go on, not Kafka. Late events go where they happened, and each window decides for itself."
 
 ### M17 · Backfill (not planned)
 

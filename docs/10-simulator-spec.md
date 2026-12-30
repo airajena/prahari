@@ -334,6 +334,8 @@ Because the live amounts and the profile amounts come from the same picker, they
 | Special days | `--salary-day`, `--festival-day` | off | §7. A day of the run, from 1. |
 | Start | `--start` | §3 | Time on the engine's clock when a fast-forward run begins. |
 | Target | `--target` | none | Prahari's gRPC address, for example `localhost:9090` (`realtime` only). Without it, the engine runs inside the simulator process. |
+| Outcomes | `--outcomes` | none | Kafka's address, for example `localhost:9092`. The simulator then tells what became of the payments (§9.5). Needs `--target`. |
+| Report delay | `--report-delay` | `30s` | Longest time until a fraud is noticed, and again until it is told (§9.5). |
 | Output folder | `--out` | `runs/<runId>` | Where files go (§10). |
 | Labels folder | `--labels-dir` | `data/sim/` | Where the label file and run file go (§10). Must be the folder Prahari is configured to read labels from. |
 
@@ -370,6 +372,21 @@ The sender delivers planned requests to Prahari **on schedule, never waiting for
 5. `fast-forward` mode: no scheduler. For each planned request, set the engine's clock to its planned time, run every step of the decision on this thread, move on.
 
 The sender lives in `prahari-sim` (package `loadgen`), and `prahari-bench`'s load harness depends on it, so benchmarks and simulations measure the same way (D-8).
+
+---
+
+### 9.5 What becomes of the payments
+
+With `--outcomes`, the simulator also plays the payment system that reports results to Kafka ([05](05-api-spec.md) §4), so that rules on outcomes and the blocklist have something to work with.
+
+- Only payments that went through have an outcome. A `BLOCK` stops everybody. A `CHALLENGE` stops only the fraudsters: an honest customer passes the check.
+- **Every payment** succeeds or fails 0.5 to 3 seconds after the answer. 3% of them fail. For card testing it is 50%, because many of the stolen cards are blocked already. The feed hears of it at most 2 seconds later.
+- **60% of the successful frauds** are noticed, after 0 to `--report-delay`. Half of those become a `CHARGEBACK`, half a `FRAUD_CONFIRMED`. The feed hears of it after another 0 to `--report-delay`. That second wait is what makes an event *late*.
+- All of this follows from the seed, the request and the answer.
+
+At the end of the run, the simulator waits 5 seconds for the last results. Frauds that nobody has reported by then stay unreported. For chargebacks that are hours late, use a long run and for example `--report-delay 3h`.
+
+The label rule of §1 still holds: outcomes tell Prahari only what a real payment system would know, and only afterwards.
 
 ---
 
@@ -548,6 +565,13 @@ prahari-sim run --mode realtime --seed 42 --rate 5000 --duration 10m
 prahari-sim rules --admin http://localhost:8080
 prahari-sim run --mode realtime --seed 42 --rate 5000 --duration 10m \
   --target localhost:9090
+```
+
+With Kafka from `deploy/docker-compose.yml`, and a server that was started with `PRAHARI_KAFKA_SERVERS=localhost:9092`, the server also hears what became of the payments:
+
+```bash
+prahari-sim run --mode realtime --seed 42 --rate 1000 --duration 5m \
+  --target localhost:9090 --outcomes localhost:9092
 ```
 
 **4. Test rules on a finished run and print the §11 report:**

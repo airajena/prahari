@@ -40,7 +40,7 @@
 | **Rule mode** | Where a rule is in its life: `DRAFT` (being written), `SHADOW` (running silently), `LIVE` (affecting users), `DISABLED`. |
 | **Shadow mode** | A rule runs on real traffic but only *logs* what it would have done. Users aren't affected. |
 | **Hot reload / hot swap** | Replacing the active rule set while the system keeps running, with no restart. |
-| **Rollout (V2)** | Turning a rule on for a percentage of users first (1% → 10% → 100%), or for one segment only. |
+| **Rollout (not built)** | Turning a rule on for a percentage of users first (1% → 10% → 100%), or for one segment only. |
 | **Feature / fact** | One piece of information a rule looks at: the payment amount, "is the device new?", "payments in the last hour". |
 | **Counter** | A running tally over a time window, for example "number of payments by this user in the last hour". |
 | **Window** | The time span a counter covers: last 1 minute, 1 hour or 24 hours. |
@@ -55,7 +55,13 @@
 | **Replay** | Reading the journal and running decisions again. |
 | **Back-testing** | Replaying past traffic against a *new* rule to see what it would have caught. |
 | **Recompute** | Rebuilding all counters from scratch by replaying the journal. Used for back-testing and crash recovery. |
-| **Snapshot (V2)** | A saved copy of all counters at one moment, so crash recovery doesn't have to replay a whole day. |
+| **Snapshot** | A saved copy of all counters at one moment, so crash recovery doesn't have to replay a whole day. |
+| **Outcome** | What became of a payment after Prahari's answer: it succeeded, it failed, the money was taken back, or it was confirmed as fraud. |
+| **Outcome feed** | The Kafka topic that tells Prahari the outcomes. |
+| **Chargeback** | A payment that the customer took back later, for example because they never made it. |
+| **Blocklist** | Devices and payees that took part in a confirmed fraud. |
+| **Event time / receive time** | When something happened, and when Prahari heard of it. For a late event they are hours apart. |
+| **Dead letter queue** | A topic for messages that nobody could use, so that a human can look at them and the others don't have to wait. |
 | **Simulator** | Prahari's fake-traffic generator: honest users and fraudsters, each labelled so we know the truth. |
 | **Label** | The ground truth for a simulated request: was it actually fraud or honest? Used only for measuring, never sent to the engine. |
 

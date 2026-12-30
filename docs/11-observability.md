@@ -39,7 +39,7 @@ Prahari is **one Java process**. A decision never leaves the process (apart from
 flowchart LR
     P[Prahari process<br/>Micrometer meters] -- "/actuator/prometheus<br/>(scraped every 5 s)" --> PROM[(Prometheus<br/>stores time series)]
     PROM --> GRAF[Grafana<br/>dashboards]
-    PROM --> ALERT[Alert rules<br/>V2]
+    PROM --> ALERT[Alert rules<br/>not built]
     P -- JSON log lines --> LOGS[(stdout + logs/ folder)]
     P -- every decision --> J[(Journal<br/>the per-decision record)]
 ```
@@ -135,7 +135,7 @@ Micrometer can generate a large default set of buckets. We set them explicitly i
 
 ## 3. Metric catalog
 
-Columns: **type** (counter / gauge / histogram), **labels**, and **why it matters**. "V2" marks metrics that arrive with Version 2 features. Everything else is V1.
+Columns: **type** (counter / gauge / histogram), **labels**, and **why it matters**. A test compares sections 3.1 to 3.5 with what a running server really has.
 
 `MetricsTest` reads the tables of §3.1 to §3.5 and compares them with a running server. If a metric, its type, a label or a listed label value differs, or if the server has a `prahari_` metric that is not listed here, the build fails.
 
@@ -176,7 +176,7 @@ Columns: **type** (counter / gauge / histogram), **labels**, and **why it matter
 | `prahari_shard_evictions_total` | Counter | `shard` | Keys removed after 26 hours with no events, measured in event time (FR-20). If this stays at zero for more than a day while keys grow, the eviction sweep is broken (runbook §8.6). |
 | `prahari_distinct_saturations_total` | Counter | `shard` | Values that a distinct counter did not count because it already had 10,000 (FR-21). Expected for giant payees. A sudden rise can mean a rule is tracking the wrong thing. |
 | `prahari_distinct_pool_misses_total` | Counter | `shard` | Payer sets that had to be created because no set of that size was free ([06 §4](06-data-and-storage.md)). Rises at the start and with new payees, then stays flat. |
-| `prahari_counter_out_of_window_drops_total` | Counter | `shard`, `source` (`request`; V2 adds `outcome`) | Events that a counter ignored because they were older than its whole window ([design §7](03-design-doc.md#7-counters-in-detail), FR-55). In V1 this should be almost zero. |
+| `prahari_counter_out_of_window_drops_total` | Counter | `shard` | Times a counter ignored an event because it was older than the counter's whole window ([design §7](03-design-doc.md#7-counters-in-detail), FR-55). Almost always a late outcome: a chargeback of two hours ago is counted for 24 hours, but not for 1 minute and 1 hour. Without an outcome feed it should be almost zero. |
 | `prahari_shard_sequence` | Gauge | `shard` | The shard's last `shardSeq`. Useful for checking recovery replayed the expected number of events. |
 
 ### 3.3 Journal
@@ -228,12 +228,18 @@ Columns: **type** (counter / gauge / histogram), **labels**, and **why it matter
 | `prahari_backtest_throttled_seconds_total` | Counter | none | Time that back-tests rested to leave the computer to live decisions. About three quarters of their duration is normal. |
 | `prahari_postgres_up` | Gauge | none | 1 if Postgres answered at the last check, every 2 seconds. With 0, decisions go on, but admin actions fail ([07](07-failure-modes.md) FM-PG-2). |
 
-### 3.5 Admin API
+### 3.5 Admin API, outcome feed and blocklist
 
 | Metric | Type | Labels | Why it matters |
 |---|---|---|---|
 | `http_server_requests_seconds` | Histogram | `method`, `uri`, `status`, `outcome`, `exception`, `error` | Admin API speed and errors. These are the labels Spring adds by itself. It uses the URI **template** (for example `/api/v1/rules/{id}`), not the real URI, so cardinality stays low. Never change that. |
 | `prahari_admin_auth_failures_total` | Counter | none | Admin requests with a missing or wrong API key (FR-47). A burst could be someone guessing keys (see [12 Security](12-security-and-privacy.md)). |
+| `prahari_outcome_events_total` | Counter | `type` (`SUCCESS` / `FAILED` / `CHARGEBACK` / `FRAUD_CONFIRMED`) | Outcomes taken from the feed (FR-52, [05](05-api-spec.md) §4). If this stops while payments go on, the feed is broken, and rules on outcomes become blind without any other sign. |
+| `prahari_outcomes_too_old_total` | Counter | none | Outcomes that no counter could use, because the event was more than 24 hours ago (FR-55). They are in the journal all the same. Many chargebacks are that late, so this is normal. |
+| `prahari_outcomes_dlq_total` | Counter | none | Messages that could not be used and were put aside in `payment-outcomes.dlq` ([07](07-failure-modes.md) FM-KFK-2). Should be zero. Otherwise the log says what is wrong with them. |
+| `prahari_outcome_event_age_seconds` | Histogram | none | How long ago the event was when Prahari heard of it (FR-55). |
+| `prahari_outcome_consumer_lag_records` | Gauge | none | Messages that wait in Kafka. Keeps its last value while Kafka is away. |
+| `prahari_blocklist_entries` | Gauge | `kind` (`device` / `payee`) | Devices and payees on the blocklist (FR-54). |
 
 ### 3.6 JVM and process (provided by Micrometer and Spring Boot)
 
@@ -246,15 +252,13 @@ Columns: **type** (counter / gauge / histogram), **labels**, and **why it matter
 | `process_cpu_usage`, `system_cpu_usage` | Gauge | CPU. On a laptop, the load generator competes with Prahari for CPU ([design §17](03-design-doc.md#17-risks-and-open-questions)). |
 | `process_uptime_seconds` | Gauge | Used by the "recovery too slow" alert to fire only soon after a start. |
 
-### 3.7 Version 2 metrics
+### 3.7 Metrics of features that are not built
+
+Names that are reserved for them, so that the documents agree.
 
 | Metric | Type | Labels | Why it matters |
 |---|---|---|---|
 | `prahari_rollout_matches_total` | Counter | `rule_id`, `group` (`in_rollout` / `outside`) | Compares a rule's behaviour inside vs outside its rollout percentage (FR-36). |
-| `prahari_outcome_events_total` | Counter | `type` (`SUCCESS` / `FAILED` / `CHARGEBACK` / `FRAUD_CONFIRMED`) | Outcome events consumed from Kafka (FR-52). |
-| `prahari_outcome_consumer_lag_records` | Gauge | none | How far behind the Kafka consumer is. |
-| `prahari_outcome_event_age_seconds` | Histogram | none | How late outcome events arrive (event time vs receive time, FR-55). |
-| `prahari_blocklist_entries` | Gauge | `kind` (`device` / `payee`) | Blocklist size (FR-54). |
 | `prahari_backfill_duration_seconds` | Histogram | `result` | Backfill jobs (FR-37). |
 | `prahari_assist_requests_total` | Counter | `result` (`compiled` / `compile_failed` / `provider_error`) | LLM rule assistant outcomes (FR-58, FR-59). |
 | `prahari_assist_latency_seconds` | Histogram | none | Time the LLM call takes. |
@@ -320,6 +324,10 @@ Specific rules:
 | Journal write or fsync failed | ERROR | `journal_write_failed` |
 | Fallback summary | WARN, at most every 10 s | `fallback_summary` |
 | Old journal segment deleted by retention | INFO | `journal_segment_deleted` |
+| Blocklist loaded, or an entry added | INFO | `blocklist_loaded`, `blocklist_added` (entry number and request ID, never the device or payee) |
+| Outcome feed starts to read, or Kafka does not answer | INFO / WARN | `outcome_feed`, `outcome_feed_waits` |
+| A message of the feed cannot be used | ERROR | `outcome_unusable` (partition, offset, reason, never the message) |
+| The feed waits for Postgres or for the topic of unusable messages | WARN | `blocklist_not_saved`, `outcome_not_put_aside` |
 
 ### 4.4 What never to log
 
@@ -349,7 +357,7 @@ Specific rules:
 Two dashboards, both stored as JSON files in the repo under `deploy/grafana/dashboards/` and loaded automatically by Grafana's provisioning when Docker Compose starts.
 
 - **V1:** basic versions of both dashboards, committed in `deploy/`. Good enough for development and for screenshots in the README.
-- **V2:** polished dashboards (consistent units, thresholds coloured, descriptions on every panel, rule-set publish annotations) plus the alerts in §6.
+- **Designed, not planned:** polished dashboards (consistent units, thresholds coloured, descriptions on every panel, rule-set publish annotations) plus the alerts in §6.
 
 ### 5.1 "Prahari: Overview" dashboard
 
@@ -399,11 +407,11 @@ The second screen, for digging into *why* the overview looks bad.
 | 13 | Journal errors | Write errors and corrupt records by kind | the two counters |
 | 14 | Back-tests (two panels) | Jobs queued/running; replay records per second | `prahari_backtest_*` |
 
-V2 adds a third row or dashboard for snapshots, hot keys, the outcome consumer and the LLM assistant (§3.7).
+Snapshots, hot keys and the outcome feed have metrics (§3.2, §3.4, §3.5), but no panels yet. Grafana's *Explore* page shows them.
 
 ---
 
-## 6. Alerts (V2)
+## 6. Alerts (designed, not built)
 
 An **alert** is a rule that Prometheus checks continuously, such as "p99 latency above 5 ms for 5 minutes". When it's true, the alert **fires**.
 

@@ -312,7 +312,7 @@ The compiler rejects all of these (FR-28). §10 shows the exact messages.
 | TE-11 | `in` list items of the wrong or mixed types, or `in` on a Boolean | `txn.merchant_category in ["P2P", 5]` |
 | TE-12 | A Duration outside a function argument | `1h > 5` |
 | TE-13 | Wrong function arguments (entity, window, checkpoint, or how many) | `distinct_payers(user, 1h)`, `count(user)` |
-| TE-14 | Unknown name, or a name that isn't available here (wrong checkpoint, V2 feature not enabled, counter or profile in a `segment`) | `txn.amout`, `txn.amount` in an `ADD_PAYEE` rule |
+| TE-14 | Unknown name, or a name that isn't available here (wrong checkpoint) | `txn.amout`, `txn.amount` in an `ADD_PAYEE` rule |
 | TE-15 | A constant that can't be computed (literal overflow, literal division by zero) | `txn.amount > 99999999999999999999`, `count(user, 1h) / 0 > 1` |
 
 ---
@@ -372,8 +372,6 @@ Taken straight from the decision request ([05 API spec](05-api-spec.md)).
 | `txn.merchant_category` | String | `PAYMENT` only | The category the caller sent, for example `"P2P"`. Empty string `""` if not sent. | V1 |
 | `device.is_new` | Boolean | both | The caller says this device is new for this user: first used less than 24 hours ago. | V1 |
 | `payee.is_new` | Boolean | both | The caller says this user has never paid this payee before. Adding a payee doesn't count, so the first payment after an `ADD_PAYEE` is still to a new payee. | V1 |
-| `device.blocklisted` | Boolean | both | This device is on the blocklist (added by a `FRAUD_CONFIRMED` outcome, FR-54). | **V2** |
-| `payee.blocklisted` | Boolean | both | This payee is on the blocklist (FR-54). | **V2** |
 
 Using `txn.amount` or `txn.merchant_category` in an `ADD_PAYEE` rule is a compile error: adding a payee has no amount.
 
@@ -399,6 +397,13 @@ All profile fields are V1. Exact column names live in [06 Data and storage](06-d
 
 **Watch out for the default trap.** `txn.amount > 1.5 * profile.user.max_amount_30d` is true for *every* payment by a user with no history, because `1.5 × 0 = 0`. Guard such rules with a history check: `profile.user.txn_count_30d >= 5 && ...`. The examples in §13 do this.
 
+**Blocklist fields.** Two more facts that Prahari knows by itself, not from the caller (FR-54):
+
+| Field | Type | Checkpoints | Meaning | Version |
+|---|---|---|---|---|
+| `device.blocklisted` | Boolean | both | This device was used in a confirmed fraud: a `FRAUD_CONFIRMED` outcome put it on the blocklist ([05 API spec](05-api-spec.md) §4), and nobody has removed it. | V2 |
+| `payee.blocklisted` | Boolean | both | This payee received the money of a confirmed fraud. | V2 |
+
 ### 7.3 Counter functions
 
 **Counters** are running tallies over a recent time window, kept in memory in the shards (design doc §7).
@@ -411,14 +416,21 @@ All profile fields are V1. Exact column names live in [06 Data and storage](06-d
 | `saturated(payee, w)` | Boolean | `payee` only | both | True if `distinct_payers(payee, w)` hit its cap of 10,000 different values (FR-21). Shares the same counter. | V1 |
 | `pair_count(user, payee, w)` | Integer | exactly `user, payee` | both | Number of earlier requests from this user to this payee in `w`. | V1 |
 | `pair_sum(user, payee, w)` | Money | exactly `user, payee` | `PAYMENT` only | Total amount from this user to this payee in `w`. | V1 |
-| `success_sum(e, w)` | Money | `user`, `device`, `payee` | outcome feed (no checkpoint argument) | Total amount of payments with outcome `SUCCESS` in `w` (FR-53). | **V2** |
-| `failed_count(e, w)` | Integer | `user`, `device`, `payee` | outcome feed (no checkpoint argument) | Number of payments with outcome `FAILED` in `w` (FR-53). | **V2** |
+| `success_sum(e, w)` | Money | `user`, `device`, `payee` | none, but rules of both may use it | Total amount of payments that succeeded in `w` (outcome `SUCCESS`, FR-53). | V2 |
+| `failed_count(e, w)` | Integer | `user`, `device`, `payee` | none, but rules of both may use it | Number of payments that failed in `w` (outcome `FAILED`, FR-53). | V2 |
+| `chargeback_count(e, w)` | Integer | `user`, `device`, `payee` | none, but rules of both may use it | Number of payments that were taken back in `w` (outcome `CHARGEBACK`, FR-53). | V2 |
 
 **Which entity is which?** `user` is the request's `user_id` (the payer), `device` is its `device_id`, and `payee` is its `payee_id`. At `ADD_PAYEE`, `payee` is the payee being added.
 
-**Counters count attempts.** Every request at a checkpoint is counted, including ones that were blocked or fell back (FR-18, [ADR-006](adr/ADR-006-attempt-counters.md)). V2's `success_sum` and `failed_count` are the exception: they are fed by payment outcomes, not requests.
+**Counters count attempts.** Every request at a checkpoint is counted, including ones that were blocked or fell back (FR-18, [ADR-006](adr/ADR-006-attempt-counters.md)).
 
 **Counters describe history before this request (FR-17).** If a user has made 4 payments in the last hour, `count(user, 1h)` is `4` while deciding the 5th. After the decision, the 5th is added. So "block the 6th payee added in an hour" is `count(user, 1h) >= 5`.
+
+**Counters of outcomes count results.** `success_sum`, `failed_count` and `chargeback_count` hear from the outcome feed ([05 API spec](05-api-spec.md) §4) what became of earlier payments. Three things to know:
+
+- **They know only what they were told so far.** A payment of one second ago is in `count(user, 1h)` already, but its result may still be on the way. Use them next to the counters of attempts, not instead of them.
+- **The time is when it happened,** not when Prahari heard of it (FR-55). A chargeback of three hours ago that arrives now is in the 24-hour window, but not in the 1-hour window.
+- **They take no checkpoint argument,** because an outcome belongs to no checkpoint. Without a feed they are always 0.
 
 **The optional checkpoint argument.** `count`, `sum`, `distinct_payers`, `saturated`, `pair_count` and `pair_sum` take an optional third (or fourth, for pair functions) argument: `PAYMENT` or `ADD_PAYEE`.
 
@@ -523,7 +535,7 @@ The parser stops at the **first** syntax error: after a syntax error, later mess
 
 The **type checker** walks the tree and:
 
-1. **Resolves names** against the feature catalog (§14): is `txn.amout` real? Is this field available at this checkpoint? Is this V2 feature enabled? Unknown names get a "did you mean" suggestion when a real name is within 2 typing edits.
+1. **Resolves names** against the feature catalog (§14): is `txn.amout` real? Is this field available at this checkpoint? Unknown names get a "did you mean" suggestion when a real name is within 2 typing edits.
 2. **Checks function arguments:** right entity, allowed window, allowed checkpoint, right number of arguments.
 3. **Gives every node a type** using the tables in §5, and converts number literals to Money (paise), Integer or Factor (§5.3, §5.4).
 4. **Computes constant parts** (like `2 * 3`) with overflow checks, and rejects literal division by zero.
@@ -725,11 +737,11 @@ SPREE_X:1:16: error: sum() cannot use checkpoint ADD_PAYEE, because ADD_PAYEE re
     |                ^^^^^^^^^
 ```
 
-**E14. V2 feature used while it's switched off.** Condition: `success_sum(user, 24h) > 100000`
+**E14. A checkpoint for a counter of outcomes.** Condition: `success_sum(user, 24h, PAYMENT) > 100000`
 
 ```
-ATO_X:1:1: error: success_sum() needs the payment outcome feed, a V2 feature that is not enabled
-  1 | success_sum(user, 24h) > 100000
+ATO_X:1:1: error: success_sum() takes 2 arguments (entity, window), but found 3
+  1 | success_sum(user, 24h, PAYMENT) > 100000
     | ^^^^^^^^^^^
 ```
 
@@ -774,7 +786,7 @@ Every node does a fixed, small amount of work (an array read, an arithmetic step
 | Condition length | 4,000 characters | Keeps rules human-sized. |
 | Syntax-tree nodes per condition | 200 | Caps evaluation cost per rule. |
 | Nesting depth | 32 | Prevents a stack overflow in the parser and evaluator. |
-| Items in one `in` list | 100 | Big lists belong in a blocklist (V2), not in rule text. |
+| Items in one `in` list | 100 | Nobody can review a longer one. Devices and payees of confirmed frauds have the blocklist. |
 | String literal length | 256 characters | Same reason. |
 | Counter references per rule | 16 | Caps shard work a single rule can cause. |
 | `SHADOW` + `LIVE` rules per rule set | 500 | Caps total evaluation time per request. |
@@ -979,7 +991,7 @@ description: After adding 3+ payees today, a first big payment to a new one.
 
 **In plain English:** a user who added three or more payees today and now sends more than ₹20,000 to one of them for the first time is reviewed.
 
-### 13.5 V2 examples
+### 13.5 What became of earlier payments
 
 ```yaml
 id: BLOCKLISTED_DEVICE_OR_PAYEE
@@ -1006,6 +1018,20 @@ description: Small payment after 5+ failed payments this hour.
 **In plain English:** a small payment from a user whose last hour had five or more failed payments is blocked.
 
 ```yaml
+id: PAYEE_CHARGEBACKS
+checkpoint: PAYMENT
+condition: |
+  chargeback_count(payee, 24h) >= 3
+action: REVIEW
+mode: SHADOW
+description: Three or more payments to this payee were taken back today.
+```
+
+**In plain English:** if three people took their money back from this payee today, a human looks at the next payment to them.
+
+### 13.6 Rollout and segment (designed, not built)
+
+```yaml
 id: MULE_MANY_PAYERS_P2P
 checkpoint: PAYMENT
 condition: |
@@ -1023,7 +1049,7 @@ segment: txn.merchant_category == "P2P"
 
 ## 14. Feature catalog
 
-Every name a rule can use. The compiler's name resolver and the LLM assistant's prompt (V2, design doc §14.5) are both generated from this table, so it is the single list to update.
+Every name a rule can use. The compiler's name resolver and the LLM assistant's prompt (design doc §14.5, not built) are both generated from this list, so there is only one to update.
 
 ### 14.1 Fields
 
@@ -1057,6 +1083,7 @@ Every name a rule can use. The compiler's name resolver and the LLM assistant's 
 | `pair_sum(user, payee, w [, PAYMENT])` | Money | V1 | Total amount from this user to this payee in `w`. |
 | `success_sum(user\|device\|payee, w)` | Money | V2 | Amount of `SUCCESS` outcomes in `w`. |
 | `failed_count(user\|device\|payee, w)` | Integer | V2 | Number of `FAILED` outcomes in `w`. |
+| `chargeback_count(user\|device\|payee, w)` | Integer | V2 | Number of `CHARGEBACK` outcomes in `w`. |
 
 `w` is `1m`, `1h` or `24h`. `checkpoint` is `PAYMENT` or `ADD_PAYEE`; when left out, it is the rule's own checkpoint.
 
@@ -1092,7 +1119,7 @@ How the compiler in `prahari-core` (package `io.github.airajena.prahari.core.rul
 - **Literals wait for their type.** The checker holds a number literal as an exact decimal until it meets its neighbour, then converts it (rupees to paise, whole Integer, or factor). Literal-only parts such as `2 * 3` are folded exactly while waiting, so `txn.amount > 2 * 3` compares with 600 paise.
 - **"The condition ended" errors point just past the last token**, not at the end of the text. YAML's `|` adds a trailing line break, and pointing at it would put the caret on an empty line (E1, E10).
 - **Overflow checks don't allocate.** `Math.addExact` and friends throw a new exception each time, so `RuleMath` does the same checks by hand and throws one shared, stack-trace-free error (§8.4). A test checks that 100,000 evaluations, including the ERROR path, allocate 0 bytes.
-- **The 64-counter limit can't be reached in V1.** Every counter V1 can express adds up to 42: `count` 18, `sum` 9, `distinct_payers` 6, `pair_count` 6, `pair_sum` 3. The limit stays for V2's outcome counters.
+- **The 64-counter limit was out of reach until V2.** Every counter V1 can express adds up to 42: `count` 18, `sum` 9, `distinct_payers` 6, `pair_count` 6, `pair_sum` 3. The counters of outcomes add 27, which makes 69, so now the limit matters.
 - **Golden files** live in `prahari-core/src/test/resources/rules/golden/`. Regenerate them with `./gradlew :prahari-core:test -PupdateGolden` and review the diff.
 
 ---
@@ -1118,7 +1145,7 @@ These are gaps the earlier docs left open. Each is the smallest sensible choice.
 15. **`saturated(payee, w)`** is the name of the saturation check. When saturated, `distinct_payers` returns the cap (10,000).
 16. **Profile field list:** `exists`, `account_age_days`, `txn_count_30d`, `avg_amount_30d`, `max_amount_30d` for users, and `exists`, `account_age_days`, `distinct_payers_30d`, `is_merchant` for payees, with the defaults in §7.2. [06 Data and storage](06-data-and-storage.md) must include these columns.
 17. **`txn.amount` and `txn.merchant_category` exist only at `PAYMENT`.** Using them in an `ADD_PAYEE` rule is a compile error.
-18. **V2 outcome counters:** `success_sum` (named in the design doc) plus `failed_count` (added here for card-testing rules). Neither takes a checkpoint argument. **Blocklist checks** are the fields `device.blocklisted` and `payee.blocklisted` (the design doc names `device.blocklisted`).
+18. **Counters of outcomes:** `success_sum` (named in the design doc), `failed_count` (for card testing) and `chargeback_count` (for dishonest payees). None takes a checkpoint argument. **Blocklist checks** are the fields `device.blocklisted` and `payee.blocklisted` (the design doc names `device.blocklisted`).
 19. **A decision lists the reason codes of all matched live rules,** not only the strictest one. They are ordered by strictest action, then by rule ID.
 20. **Limits:** 4,000 characters, 200 nodes, depth 32, 100 list items, 256-character strings, 16 counter references per rule, 500 active rules and 64 distinct counters per rule set.
 21. **The parser stops at the first syntax error. The type checker reports up to 20 errors.** Unknown names get a "did you mean" suggestion within 2 edits.
