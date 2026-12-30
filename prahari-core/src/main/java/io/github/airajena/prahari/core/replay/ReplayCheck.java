@@ -4,6 +4,7 @@ import io.github.airajena.prahari.core.counter.EntityType;
 import io.github.airajena.prahari.core.decision.ActiveRules;
 import io.github.airajena.prahari.core.journal.JournalReader;
 import io.github.airajena.prahari.core.journal.JournaledDecision;
+import io.github.airajena.prahari.core.journal.JournaledEvent;
 import io.github.airajena.prahari.core.journal.JournaledFact;
 import io.github.airajena.prahari.core.rule.FeatureTable;
 import io.github.airajena.prahari.core.rule.RuleSet;
@@ -116,6 +117,11 @@ public final class ReplayCheck {
                     describe(decision, mismatch);
                 }
                 counters.decision(decision);
+            }
+
+            @Override
+            public void other(JournaledEvent event) {
+                counters.other(event);
             }
 
             @Override

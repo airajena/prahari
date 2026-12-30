@@ -1,11 +1,11 @@
 package io.github.airajena.prahari.core.replay;
 
 import io.github.airajena.prahari.core.counter.CounterTable;
-import io.github.airajena.prahari.core.counter.KeyHashing;
 import io.github.airajena.prahari.core.decision.ActiveRules;
 import io.github.airajena.prahari.core.decision.ShardTouch;
 import io.github.airajena.prahari.core.journal.JournalReader;
 import io.github.airajena.prahari.core.journal.JournaledDecision;
+import io.github.airajena.prahari.core.journal.JournaledEvent;
 import io.github.airajena.prahari.core.queue.QueueType;
 import io.github.airajena.prahari.core.shard.CounterLayout;
 import io.github.airajena.prahari.core.shard.ShardGroup;
@@ -149,13 +149,22 @@ public final class CounterReplay implements JournalReader.Visitor {
 
     @Override
     public void decision(JournaledDecision decision) {
-        long micros = decision.receiveMicros();
+        event(decision);
+    }
+
+    @Override
+    public void other(JournaledEvent event) {
+        event(event);
+    }
+
+    private void event(JournaledEvent record) {
+        long micros = record.receiveMicros();
         if (!bootOpen) {
             bootOpen = true;
             bootStartMicros = micros;
         }
         newestMicros = Math.max(newestMicros, micros);
-        for (ShardTouch touch : decision.shardTouches()) {
+        for (ShardTouch touch : record.shardTouches()) {
             if (isInOlderBootThanSnapshot(touch.shardId())) {
                 continue;
             }
@@ -166,7 +175,7 @@ public final class CounterReplay implements JournalReader.Visitor {
             while (orders.size() <= touch.shardId()) {
                 orders.add(orderOf(orders.size()));
             }
-            orders.get(touch.shardId()).add(new ShardOrder.Event(decision, touch));
+            orders.get(touch.shardId()).add(new ShardOrder.Event(record, touch));
         }
         for (ShardOrder order : orders) {
             order.advance(newestMicros);
@@ -214,7 +223,7 @@ public final class CounterReplay implements JournalReader.Visitor {
 
         @Override
         public void gap(long firstMissing, ShardOrder.Event next) {
-            long micros = next.decision().receiveMicros();
+            long micros = next.record().receiveMicros();
             GapCause cause;
             boolean rangeStart =
                     !anyApplied || startsMidHistory && micros - bootStartMicros <= ShardOrder.HORIZON_MICROS;
@@ -262,13 +271,13 @@ public final class CounterReplay implements JournalReader.Visitor {
     }
 
     private void apply(ShardOrder.Event event, boolean exact) {
-        JournaledDecision decision = event.decision();
-        long micros = decision.receiveMicros();
-        ActiveRules rules = history.exactly(decision.ruleSetVersion());
+        JournaledEvent record = event.record();
+        long micros = record.receiveMicros();
+        ActiveRules rules = history.exactly(record.ruleSetVersion());
         boolean known = rules != null;
         if (!known) {
             unknownRuleSets++;
-            rules = history.nearest(decision.ruleSetVersion());
+            rules = history.nearest(record.ruleSetVersion());
             inexactFor(micros);
         }
         if (rules != requestRules) {
@@ -283,11 +292,7 @@ public final class CounterReplay implements JournalReader.Visitor {
                 continue;
             }
             int shard = shards.shardOf(keys.get(k).keyHash());
-            request.event(
-                    micros,
-                    decision.request().checkpoint(),
-                    decision.request().amountPaise(),
-                    KeyHashing.user(decision.request().userId()));
+            record.repeatIn(request, event.touch());
             for (int other = k; other < keys.size(); other++) {
                 ShardTouch.Key key = keys.get(other);
                 if (shards.shardOf(key.keyHash()) == shard) {
@@ -296,7 +301,9 @@ public final class CounterReplay implements JournalReader.Visitor {
                 }
             }
             shards.shard(shard).replay(request, event.shardSeq());
-            listener.applied(decision, rules, request, exact && known && !isInexact(micros));
+            if (record instanceof JournaledDecision decision) {
+                listener.applied(decision, rules, request, exact && known && !isInexact(micros));
+            }
         }
     }
 

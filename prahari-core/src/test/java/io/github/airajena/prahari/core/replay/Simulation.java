@@ -18,6 +18,8 @@ import io.github.airajena.prahari.core.decision.ReceiveClock;
 import io.github.airajena.prahari.core.decision.ShardTouch;
 import io.github.airajena.prahari.core.journal.JournalReader;
 import io.github.airajena.prahari.core.journal.JournaledDecision;
+import io.github.airajena.prahari.core.journal.JournaledEvent;
+import io.github.airajena.prahari.core.journal.JournaledMerge;
 import io.github.airajena.prahari.core.journal.TestJournal;
 import io.github.airajena.prahari.core.profile.ProfileSet;
 import io.github.airajena.prahari.core.queue.QueueType;
@@ -36,12 +38,14 @@ import java.util.Deque;
 import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.stream.IntStream;
 
 /**
  * One seeded run of the whole engine on a single thread, with faults, checked against every invariant of
@@ -78,6 +82,7 @@ final class Simulation {
             long lostRecords,
             long counterValues,
             long gaps,
+            long merges,
             long snapshots,
             long snapshotRecoveries,
             long rejectedSnapshots,
@@ -86,6 +91,7 @@ final class Simulation {
     private static final long TEN_MINUTES = 600_000_000L;
     private static final int MAX_ACTIVE = 24;
     private static final int TRACE_EVENTS = 50;
+    private static final long NOBODY = 1;
 
     private enum Step {
         RESERVE,
@@ -160,6 +166,7 @@ final class Simulation {
     private long restarts;
     private long crashes;
     private long lostRecords;
+    private long merges;
     private long snapshots;
     private long snapshotRecoveries;
     private long rejectedSnapshots;
@@ -234,8 +241,12 @@ final class Simulation {
                 moveOne();
             } else if (choice < 850) {
                 stepShard(random.nextInt(shardCount));
-            } else if (choice < 990) {
+            } else if (choice < 980) {
                 stepJournal();
+            } else if (choice < 990) {
+                if (engine.mergeSplitPayees()) {
+                    log("merge");
+                }
             } else if (choice < 996) {
                 injectFault();
             } else if (choice == 999) {
@@ -260,6 +271,7 @@ final class Simulation {
                 lostRecords,
                 lastCheck.counterValues(),
                 lastCheck.gaps().size(),
+                merges,
                 snapshots,
                 snapshotRecoveries,
                 rejectedSnapshots,
@@ -313,8 +325,13 @@ final class Simulation {
         stalledUntil = 0;
         diskTrouble = false;
         ReceiveClock receiveClock = clock::get;
+        Set<String> split = switch (random.nextInt(3)) {
+            case 0 -> Set.of();
+            case 1 -> Set.of("P0");
+            default -> Set.of("P0", "P1");
+        };
         engine = recovery.engine(
-                new EngineConfig(shardCount, QueueType.DEFAULT, shardQueue, journalQueue),
+                new EngineConfig(shardCount, QueueType.DEFAULT, shardQueue, journalQueue, split),
                 rules,
                 profiles,
                 hooks,
@@ -326,7 +343,8 @@ final class Simulation {
         journal = new TestJournal(engine.journal(), dir, shardCount, bootId, () -> nanos);
         published.clear();
         log("boot with " + shardCount + " shards, queues " + shardQueue + "/" + journalQueue + ", rules v"
-                + rules.version() + ", " + recovery.report().decisions() + " decisions recovered, "
+                + rules.version() + ", split " + split.size() + ", "
+                + recovery.report().decisions() + " decisions recovered, "
                 + recovery.report().snapshots() + " snapshots used, "
                 + recovery.report().snapshotProblems());
     }
@@ -579,24 +597,36 @@ final class Simulation {
 
         // TS-08-A: exactly the synced records are there. After a truncation, some of the last may be gone too.
         List<Long> kept = new ArrayList<>();
-        new JournalReader(dir).read(new JournalReader.Visitor() {
-            @Override
-            public void decision(JournaledDecision d) {
-                if (!journaledBefore.contains(d.sequence())) {
-                    kept.add(d.sequence());
-                }
-            }
-        });
+        long merges = readNew(kept);
         expect(
-                kept.size() <= durable && (truncated || kept.size() == durable),
+                kept.size() + merges <= durable && (truncated || kept.size() + merges == durable),
                 "TS-08-A",
-                durable + " records were durable, but the journal has " + kept.size());
+                durable + " records were durable, but the journal has " + kept.size() + " + " + merges);
         expect(
                 kept.equals(published.subList(0, kept.size())),
                 "TS-08-A",
                 "the journal has other records than the first " + kept.size() + " handed over");
         lostRecords += published.size() - kept.size();
         restart("restart after power loss");
+    }
+
+    /** Adds the decisions that the journal got since the last boot, and returns how many other records it got. */
+    private long readNew(List<Long> decisions) throws IOException {
+        long[] others = new long[1];
+        new JournalReader(dir).read(new JournalReader.Visitor() {
+            @Override
+            public void decision(JournaledDecision d) {
+                if (!journaledBefore.contains(d.sequence())) {
+                    decisions.add(d.sequence());
+                }
+            }
+
+            @Override
+            public void other(JournaledEvent event) {
+                others[0] += journaledBefore.contains(event.sequence()) ? 0 : 1;
+            }
+        });
+        return others[0];
     }
 
     /** Lets everything that is under way finish. */
@@ -616,6 +646,15 @@ final class Simulation {
             }
             journal.step();
         }
+        boolean anyDead = IntStream.range(0, shardCount)
+                .anyMatch(i -> engine.shards().shard(i).failure() != null);
+        // A dead shard never takes its share, but every message that was sent must get an answer.
+        while (engine.mergeSplitPayees() && !(anyDead && engine.journal().unfinished() == 0)) {
+            for (int i = 0; i < shardCount; i++) {
+                stepShard(i);
+            }
+            journal.step();
+        }
         for (int i = 0; engine.journal().unfinished() > 0; i++) {
             expect(i < 1_000_000, "TS-07", "the journal does not get empty");
             journal.step();
@@ -626,10 +665,14 @@ final class Simulation {
     private void shutDown() throws IOException {
         engine.close();
         journal.close();
+        List<Long> kept = new ArrayList<>();
+        long merged = readNew(kept);
+        merges += merged;
         expect(
-                journal.durable() == published.size(),
+                kept.equals(published) && journal.durable() == published.size() + merged,
                 "TS-08-A",
-                published.size() + " records handed over, " + journal.durable() + " durable after a clean stop");
+                published.size() + " decisions handed over, " + kept.size() + " and " + merged
+                        + " merges in the journal, " + journal.durable() + " durable after a clean stop");
     }
 
     private void restart(String why) throws IOException {
@@ -689,6 +732,11 @@ final class Simulation {
                         "TS-08-A",
                         id + " got " + live + ", but the journal says " + d.action());
             }
+
+            @Override
+            public void other(JournaledEvent event) {
+                journaledBefore.add(event.sequence());
+            }
         });
     }
 
@@ -698,8 +746,18 @@ final class Simulation {
      * window. It covers the counters that all rule sets keep.
      */
     private void checkRecoveredCounters() throws IOException {
-        List<JournaledDecision> events = new ArrayList<>();
-        new JournalReader(dir).read(events::add);
+        List<JournaledEvent> events = new ArrayList<>();
+        new JournalReader(dir).read(new JournalReader.Visitor() {
+            @Override
+            public void decision(JournaledDecision d) {
+                events.add(d);
+            }
+
+            @Override
+            public void other(JournaledEvent event) {
+                events.add(event);
+            }
+        });
         CounterReplay replay = new CounterReplay(history, CounterReplay.Listener.NONE);
         new JournalReader(dir).readLastDay(new JournalReader.Visitor() {
             @Override
@@ -711,6 +769,11 @@ final class Simulation {
             public void decision(JournaledDecision d) {
                 replay.decision(d);
             }
+
+            @Override
+            public void other(JournaledEvent event) {
+                replay.other(event);
+            }
         });
         replay.finish();
         if (events.isEmpty()) {
@@ -720,61 +783,58 @@ final class Simulation {
         checkCounters(recover().counters(), events);
     }
 
-    private void checkCounters(ShardGroup recovered, List<JournaledDecision> events) {
+    private void checkCounters(ShardGroup recovered, List<JournaledEvent> events) {
         ShardGroup shards = new ShardGroup(shardCount, new CounterLayout(List.of()), QueueType.DEFAULT, 2);
         shards.takeOver(recovered);
         long now = clock.get();
         CounterLayout layout = new CounterLayout(SimRules.alwaysKept());
         ShardRequest probe = new ShardRequest(0, layout);
-        for (EntityType entity : EntityType.values()) {
-            List<CounterSpec> specs = layout.specsFor(entity);
-            for (String user : names("U", entity == EntityType.PAYEE ? 1 : SimRules.USERS)) {
-                for (String payee :
-                        names("P", entity == EntityType.USER || entity == EntityType.DEVICE ? 1 : SimRules.PAYEES)) {
-                    long key = switch (entity) {
-                        case USER -> KeyHashing.user(user);
-                        case DEVICE -> KeyHashing.device("D-" + user);
-                        case PAYEE -> KeyHashing.payee(payee);
-                        case PAIR -> KeyHashing.pair(user, payee);
-                    };
-                    probe.event(now, Checkpoint.PAYMENT, 0, 0).addKey(entity, key);
-                    shards.shard(shards.shardOf(key)).replay(probe, 1);
-                    for (int i = 0; i < specs.size(); i++) {
-                        long expected = count(specs.get(i), entity, key, now, events);
-                        expect(
-                                probe.value(0, i) == expected,
-                                "TS-08-B",
-                                specs.get(i) + " of " + user + "/" + payee + " is " + probe.value(0, i)
-                                        + " after recovery, but the journal has " + expected);
-                    }
-                }
+        Set<ShardTouch.Key> keys = new LinkedHashSet<>();
+        events.forEach(e -> e.shardTouches().forEach(t -> keys.addAll(t.keys())));
+        keys.add(new ShardTouch.Key(EntityType.USER, KeyHashing.user("NEVER-SEEN")));
+        for (ShardTouch.Key key : keys) {
+            List<CounterSpec> specs = layout.specsFor(key.entity());
+            probe.event(now, Checkpoint.PAYMENT, 0, NOBODY).addKey(key.entity(), key.keyHash());
+            shards.shard(shards.shardOf(key.keyHash())).replay(probe, 1);
+            for (int i = 0; i < specs.size(); i++) {
+                long expected = count(specs.get(i), key, now, events);
+                expect(
+                        probe.value(0, i) == expected,
+                        "TS-08-B",
+                        specs.get(i) + " of " + key + " is " + probe.value(0, i)
+                                + " after recovery, but the journal has " + expected);
             }
         }
     }
 
-    private static List<String> names(String prefix, int count) {
-        List<String> out = new ArrayList<>();
-        for (int i = 0; i < count; i++) {
-            out.add(prefix + i);
-        }
-        return out;
-    }
-
-    private static long count(CounterSpec spec, EntityType entity, long key, long now, List<JournaledDecision> events) {
+    private static long count(CounterSpec spec, ShardTouch.Key key, long now, List<JournaledEvent> events) {
         long count = 0;
         long sum = 0;
         Set<String> payers = new HashSet<>();
         long oldest = spec.window().bucketOf(now) - Window.BUCKETS + 1;
-        for (JournaledDecision d : events) {
-            boolean counted = d.shardTouches().stream()
-                    .anyMatch(t -> t.shardSeq() != ShardTouch.UNKNOWN_SEQ
-                            && t.keys().contains(new ShardTouch.Key(entity, key)));
-            if (counted
-                    && d.request().checkpoint() == spec.checkpoint()
-                    && spec.window().bucketOf(d.receiveMicros()) >= oldest) {
-                count++;
-                sum += d.request().amountPaise();
-                payers.add(d.request().userId());
+        for (JournaledEvent event : events) {
+            if (event.shardTouches().stream()
+                    .noneMatch(t ->
+                            t.shardSeq() != ShardTouch.UNKNOWN_SEQ && t.keys().contains(key))) {
+                continue;
+            }
+            switch (event) {
+                case JournaledDecision d -> {
+                    if (d.request().checkpoint() == spec.checkpoint()
+                            && spec.window().bucketOf(d.receiveMicros()) >= oldest) {
+                        count++;
+                        sum += d.request().amountPaise();
+                        if (!d.payeeIsSplit()) {
+                            payers.add(d.request().userId());
+                        }
+                    }
+                }
+                case JournaledMerge m -> {
+                    if (m.checkpoint() == spec.checkpoint() && spec.window().bucketOf(m.eventMicros()) >= oldest) {
+                        count += m.count();
+                        sum += m.amountPaise();
+                    }
+                }
             }
         }
         return spec.kind() == CounterKind.COUNT ? count : spec.kind() == CounterKind.SUM ? sum : payers.size();

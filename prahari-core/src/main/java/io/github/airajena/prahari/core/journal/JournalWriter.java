@@ -2,6 +2,8 @@ package io.github.airajena.prahari.core.journal;
 
 import io.github.airajena.prahari.core.decision.DecisionRecord;
 import io.github.airajena.prahari.core.decision.JournalQueue;
+import io.github.airajena.prahari.core.decision.JournalRecord;
+import io.github.airajena.prahari.core.decision.PayeeMergeRecord;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -52,7 +54,7 @@ public final class JournalWriter implements AutoCloseable {
     private long hourStart = Long.MIN_VALUE;
     private long syncedBytes;
 
-    private DecisionRecord next;
+    private JournalRecord next;
     private boolean failed;
     private long retryAt;
 
@@ -180,7 +182,12 @@ public final class JournalWriter implements AutoCloseable {
             oldestHandedOff = next.handedOffNanos();
             waitingSince = oldestHandedOff;
         }
-        RecordCodec.encode(JournaledDecision.of(next), buffer);
+        RecordCodec.encode(
+                switch (next) {
+                    case DecisionRecord decision -> JournaledDecision.of(decision);
+                    case PayeeMergeRecord merge -> JournaledMerge.of(merge);
+                },
+                buffer);
         next = null;
         unsynced++;
         if (unsynced >= config.commitRecords() || buffer.remaining() < RecordCodec.MAX_RECORD_BYTES) {

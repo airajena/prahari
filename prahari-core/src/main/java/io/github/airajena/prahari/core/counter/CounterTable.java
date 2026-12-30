@@ -33,6 +33,12 @@ public final class CounterTable {
     /** Idle keys are evicted after the 24 h window plus one 2 h bucket of grace (FR-20). */
     public static final long EVICT_AFTER_MICROS = 26L * 3_600_000_000L;
 
+    /**
+     * Instead of a payer: this payee has so many that nobody counts them. Its distinct counters read as
+     * saturated, which is what they would soon be.
+     */
+    public static final long MANY_PAYERS = 0;
+
     public static final int DEFAULT_DISTINCT_CAP = 10_000;
 
     /** Keys per page. Making a page takes some 10 µs, which is the longest that growing holds up an event. */
@@ -273,29 +279,47 @@ public final class CounterTable {
      * @param eventMicros the event's receive time in epoch microseconds
      * @param checkpoint the event's checkpoint; only counters of this checkpoint are added to
      * @param amountPaise added to SUM counters
-     * @param distinctValue added to DISTINCT counters (the payer's key hash)
+     * @param distinctValue added to DISTINCT counters (the payer's key hash), or {@link #MANY_PAYERS}
      * @param out receives one value per spec, in {@link #specs()} order
      * @return a bit mask with bit {@code i} set if distinct counter {@code i} is saturated; its value
      *     in {@code out} is then the cap
      */
     public long readAndAdd(
             long keyHash, long eventMicros, Checkpoint checkpoint, long amountPaise, long distinctValue, long[] out) {
+        return readAndAdd(keyHash, eventMicros, checkpoint, 1, amountPaise, distinctValue, out);
+    }
+
+    /** Like the other one, but for {@code count} events of the same buckets at once. */
+    public long readAndAdd(
+            long keyHash,
+            long eventMicros,
+            Checkpoint checkpoint,
+            long count,
+            long amountPaise,
+            long distinctValue,
+            long[] out) {
         int slot = slotFor(keyHash, eventMicros);
         Page page = pageOf(slot);
         int s = slot % PAGE_SLOTS;
         moveTo(page, s, eventMicros);
-        long saturatedMask = read(page, s, out);
-        add(page, s, checkpoint, amountPaise, distinctValue);
+        long saturatedMask = read(page, s, distinctValue == MANY_PAYERS, out);
+        add(page, s, checkpoint, count, amountPaise, distinctValue);
         return saturatedMask;
     }
 
     /** Like {@link #readAndAdd}, but without reading. For recovery. */
     public void add(long keyHash, long eventMicros, Checkpoint checkpoint, long amountPaise, long distinctValue) {
+        add(keyHash, eventMicros, checkpoint, 1, amountPaise, distinctValue);
+    }
+
+    /** Adds {@code count} events of the same buckets at once. {@code amountPaise} is their sum. */
+    public void add(
+            long keyHash, long eventMicros, Checkpoint checkpoint, long count, long amountPaise, long distinctValue) {
         int slot = slotFor(keyHash, eventMicros);
         Page page = pageOf(slot);
         int s = slot % PAGE_SLOTS;
         moveTo(page, s, eventMicros);
-        add(page, s, checkpoint, amountPaise, distinctValue);
+        add(page, s, checkpoint, count, amountPaise, distinctValue);
     }
 
     /** Moves the key's windows forward to this event. The newest bucket is always that of the newest event. */
@@ -335,13 +359,13 @@ public final class CounterTable {
         }
     }
 
-    private long read(Page page, int s, long[] out) {
+    private long read(Page page, int s, boolean manyPayers, long[] out) {
         long saturatedMask = 0L;
         for (int i = 0; i < columns.length; i++) {
             DistinctColumn distinct = page.distinct[i];
             if (distinct == null) {
                 out[i] = ringSum(page.rings[i], s * Window.BUCKETS);
-            } else if (distinct.isSaturated(s, heads[windowOfColumn[i]])) {
+            } else if (manyPayers || distinct.isSaturated(s, heads[windowOfColumn[i]])) {
                 saturatedMask |= 1L << i;
                 out[i] = distinctCap;
             } else {
@@ -359,7 +383,7 @@ public final class CounterTable {
         return sum;
     }
 
-    private void add(Page page, int s, Checkpoint checkpoint, long amountPaise, long distinctValue) {
+    private void add(Page page, int s, Checkpoint checkpoint, long count, long amountPaise, long distinctValue) {
         boolean[] adds = addsAt[checkpoint.ordinal()];
         for (int i = 0; i < columns.length; i++) {
             int w = windowOfColumn[i];
@@ -368,10 +392,11 @@ public final class CounterTable {
             }
             int index = s * Window.BUCKETS + Window.ringPosition(eventBucket[w]);
             switch (columns[i].spec.kind()) {
-                case COUNT -> page.rings[i][index]++;
+                case COUNT -> page.rings[i][index] += count;
                 case SUM -> page.rings[i][index] += amountPaise;
                 case DISTINCT -> {
-                    if (!page.distinct[i].add(s, distinctValue, eventBucket[w], heads[w], distinctCap, pool)) {
+                    if (distinctValue != MANY_PAYERS
+                            && !page.distinct[i].add(s, distinctValue, eventBucket[w], heads[w], distinctCap, pool)) {
                         distinctSkips++;
                     }
                 }

@@ -167,7 +167,7 @@ class CounterTableTest {
         CounterTable payees = new CounterTable(EntityType.PAYEE, List.of(distinct), 1, 3);
         long[] values = new long[1];
         for (int i = 0; i < 12; i++) {
-            long mask = payees.readAndAdd(9L, T0 + i * 5 * MINUTE, PAYMENT, 1, i % 3, values);
+            long mask = payees.readAndAdd(9L, T0 + i * 5 * MINUTE, PAYMENT, 1, 1 + i % 3, values);
             assertThat(mask).isZero();
         }
         assertThat(values[0]).isEqualTo(3);

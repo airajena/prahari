@@ -12,6 +12,7 @@ import io.github.airajena.prahari.core.decision.ReceiveClock;
 import io.github.airajena.prahari.core.decision.Sequencer;
 import io.github.airajena.prahari.core.journal.JournalReader;
 import io.github.airajena.prahari.core.journal.JournaledDecision;
+import io.github.airajena.prahari.core.journal.JournaledEvent;
 import io.github.airajena.prahari.core.profile.ProfileSet;
 import io.github.airajena.prahari.core.rule.RuleSet;
 import io.github.airajena.prahari.core.shard.ShardGroup;
@@ -145,10 +146,20 @@ public final class Recovery {
             @Override
             public void decision(JournaledDecision decision) {
                 decisions++;
-                lastSequence = Math.max(lastSequence, decision.sequence());
-                newestMicros = Math.max(newestMicros, decision.receiveMicros());
+                passed(decision);
                 remember(decision);
                 replay.decision(decision);
+            }
+
+            @Override
+            public void other(JournaledEvent event) {
+                passed(event);
+                replay.other(event);
+            }
+
+            private void passed(JournaledEvent event) {
+                lastSequence = Math.max(lastSequence, event.sequence());
+                newestMicros = Math.max(newestMicros, event.receiveMicros());
             }
 
             @Override

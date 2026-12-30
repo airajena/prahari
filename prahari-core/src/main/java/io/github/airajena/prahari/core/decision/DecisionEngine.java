@@ -26,6 +26,8 @@ public final class DecisionEngine implements AutoCloseable {
     private final AtomicReference<ProfileSet> profiles;
     private final Sequencer sequencer;
     private final ShardGroup shards;
+    private final SplitPayees splitPayees;
+    private final PayeeMerger merger;
     private final JournalQueue journal;
     private final IdempotencyCache idempotency;
     private volatile boolean started;
@@ -42,6 +44,8 @@ public final class DecisionEngine implements AutoCloseable {
         this.shards = new ShardGroup(
                 config.shardCount(), first.layout(), config.queueType(), config.shardQueueCapacity(), hooks);
         this.journal = new JournalQueue(config.queueType(), config.journalCapacity(), hooks);
+        this.splitPayees = new SplitPayees(config.splitPayees(), config.shardCount());
+        this.merger = new PayeeMerger(splitPayees, shards, journal, sequencer, rules::get);
         this.idempotency = new IdempotencyCache(sequencer.clock());
         stats.rulesChanged(ruleSet);
     }
@@ -69,6 +73,7 @@ public final class DecisionEngine implements AutoCloseable {
     /** Starts the shard threads. A single-threaded test skips this and steps the shards itself. */
     public void start() {
         shards.start();
+        merger.start();
         started = true;
     }
 
@@ -162,7 +167,7 @@ public final class DecisionEngine implements AutoCloseable {
 
     private PendingDecision begin(DecisionRequest request, long fingerprint, long startNanos) {
         return new PendingDecision(
-                request, fingerprint, startNanos, sequencer, rules.get(), profiles.get(), shards, journal);
+                request, fingerprint, startNanos, sequencer, rules.get(), profiles.get(), shards, splitPayees, journal);
     }
 
     /**
@@ -205,7 +210,18 @@ public final class DecisionEngine implements AutoCloseable {
         while (started && journal.unfinished() > 0 && System.nanoTime() < deadline) {
             LockSupport.parkNanos(1_000_000);
         }
+        merger.close();
         shards.close();
+    }
+
+    /**
+     * Tells every part of a split payee what the others have counted. A thread does this every 10 ms; a
+     * single-threaded test does it itself.
+     *
+     * @return {@code false} if every part knows everything
+     */
+    public boolean mergeSplitPayees() {
+        return merger.step();
     }
 
     /** What requests that start now use. */

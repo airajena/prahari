@@ -17,7 +17,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  */
 public final class JournalQueue {
 
-    private final MessageQueue<DecisionRecord> queue;
+    private final MessageQueue<JournalRecord> queue;
     private final int capacity;
     private final Semaphore freeSlots;
     private final AtomicInteger unfinished = new AtomicInteger();
@@ -42,7 +42,7 @@ public final class JournalQueue {
     }
 
     /** Fills a reserved slot. */
-    public void publish(DecisionRecord record) {
+    public void publish(JournalRecord record) {
         if (!queue.offer(record)) {
             throw new IllegalStateException("journal queue full despite a reserved slot");
         }
@@ -57,9 +57,9 @@ public final class JournalQueue {
     }
 
     /** Takes the oldest record, or {@code null} if there is none. Only the journal thread may call this. */
-    public DecisionRecord poll() {
+    public JournalRecord poll() {
         hooks.beforeJournalTake();
-        DecisionRecord record = queue.poll();
+        JournalRecord record = queue.poll();
         if (record != null) {
             freeSlots.release();
         }

@@ -100,8 +100,16 @@ public final class Engines {
     }
 
     public static List<DecisionRecord> drain(DecisionEngine engine) {
-        List<DecisionRecord> out = new ArrayList<>();
-        DecisionRecord record;
+        return drainAll(engine).stream()
+                .filter(DecisionRecord.class::isInstance)
+                .map(DecisionRecord.class::cast)
+                .toList();
+    }
+
+    /** Also what is not a decision. */
+    public static List<JournalRecord> drainAll(DecisionEngine engine) {
+        List<JournalRecord> out = new ArrayList<>();
+        JournalRecord record;
         while ((record = engine.journal().poll()) != null) {
             out.add(record);
         }

@@ -7,6 +7,7 @@ import io.github.airajena.prahari.core.decision.DecisionEngine;
 import io.github.airajena.prahari.core.decision.DecisionRecord;
 import io.github.airajena.prahari.core.decision.DecisionRequest;
 import io.github.airajena.prahari.core.decision.EngineConfig;
+import io.github.airajena.prahari.core.decision.JournalRecord;
 import io.github.airajena.prahari.core.journal.JournalReader;
 import io.github.airajena.prahari.core.journal.JournaledDecision;
 import io.github.airajena.prahari.core.replay.Recovery;
@@ -102,10 +103,11 @@ public final class RecoveryDemo {
 
     private static JournaledDecision recordOf(String requestId, DecisionEngine engine) {
         while (true) {
-            DecisionRecord record = engine.journal().poll();
-            if (record == null) {
+            JournalRecord next = engine.journal().poll();
+            if (next == null) {
                 LockSupport.parkNanos(100_000); // a record waits for every shard's reply
-            } else if (record.request().requestId().equals(requestId)) {
+            } else if (next instanceof DecisionRecord record
+                    && record.request().requestId().equals(requestId)) {
                 return JournaledDecision.of(record);
             }
         }

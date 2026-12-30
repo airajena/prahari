@@ -1,6 +1,7 @@
 package io.github.airajena.prahari.core.shard;
 
 import io.github.airajena.prahari.core.Checkpoint;
+import io.github.airajena.prahari.core.counter.CounterTable;
 import io.github.airajena.prahari.core.counter.EntityType;
 import java.util.Arrays;
 import java.util.Objects;
@@ -46,12 +47,14 @@ public final class ShardRequest {
     private final boolean wantsValues;
     private final EntityType[] entities = new EntityType[MAX_KEYS];
     private final long[] keyHashes = new long[MAX_KEYS];
+    private final String[] names = new String[MAX_KEYS];
     private final long[][] values;
     private final long[] saturatedMasks = new long[MAX_KEYS];
     private int keyCount;
 
     private long eventMicros;
     private Checkpoint checkpoint = Checkpoint.PAYMENT;
+    private long count;
     private long amountPaise;
     private long payerHash;
 
@@ -85,6 +88,7 @@ public final class ShardRequest {
     public ShardRequest event(long eventMicros, Checkpoint checkpoint, long amountPaise, long payerHash) {
         this.eventMicros = eventMicros;
         this.checkpoint = Objects.requireNonNull(checkpoint, "checkpoint");
+        this.count = 1;
         this.amountPaise = amountPaise;
         this.payerHash = payerHash;
         this.keyCount = 0;
@@ -94,12 +98,25 @@ public final class ShardRequest {
         return this;
     }
 
+    /** Starts a message that stands for several events of the same buckets, all of a payee with many payers. */
+    public ShardRequest events(long newestMicros, Checkpoint checkpoint, long count, long amountPaise) {
+        event(newestMicros, checkpoint, amountPaise, CounterTable.MANY_PAYERS);
+        this.count = count;
+        return this;
+    }
+
     public ShardRequest addKey(EntityType entity, long keyHash) {
+        return addKey(entity, keyHash, null);
+    }
+
+    /** @param name the key in readable form, for {@link HotKeys}. {@code null} if nobody needs to know */
+    public ShardRequest addKey(EntityType entity, long keyHash, String name) {
         if (keyCount == MAX_KEYS) {
             throw new IllegalStateException("a request holds at most " + MAX_KEYS + " keys");
         }
         entities[keyCount] = Objects.requireNonNull(entity, "entity");
         keyHashes[keyCount] = keyHash;
+        names[keyCount] = name;
         keyCount++;
         return this;
     }
@@ -187,12 +204,20 @@ public final class ShardRequest {
         return keyHashes[key];
     }
 
+    String name(int key) {
+        return names[key];
+    }
+
     public long eventMicros() {
         return eventMicros;
     }
 
     public Checkpoint checkpoint() {
         return checkpoint;
+    }
+
+    public long count() {
+        return count;
     }
 
     public long amountPaise() {

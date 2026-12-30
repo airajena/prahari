@@ -24,7 +24,7 @@ import org.junit.jupiter.api.Test;
 /** The bytes of one record (06 §3.4 and §3.5). */
 class RecordCodecTest {
 
-    private static JournaledDecision decode(byte[] bytes) {
+    private static JournaledEvent decode(byte[] bytes) {
         ByteBuffer in = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
         assertThat(RecordCodec.validRecordAt(in, 0)).isEqualTo(bytes.length);
         return RecordCodec.decode(in, 0);
@@ -85,6 +85,24 @@ class RecordCodecTest {
             JournaledDecision d = random(random);
             assertThat(decode(Journals.encoded(d))).isEqualTo(d);
         }
+    }
+
+    @Test
+    void aMergeSurvivesARoundTrip() {
+        JournaledMerge merge = new JournaledMerge(
+                1L << 60,
+                1_766_000_000_000_001L,
+                7,
+                1_765_999_999_000_000L,
+                Checkpoint.ADD_PAYEE,
+                3_000_000_000L,
+                1L << 50,
+                List.of(new ShardTouch(3, 99, List.of(new ShardTouch.Key(EntityType.PAYEE, -5)))));
+        byte[] bytes = Journals.encoded(merge);
+        assertThat(decode(bytes)).isEqualTo(merge);
+        assertThat(RecordCodec.receiveMicros(ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN), 0))
+                .as("at the same place as in a decision")
+                .isEqualTo(merge.receiveMicros());
     }
 
     static JournaledDecision random(Random random) {

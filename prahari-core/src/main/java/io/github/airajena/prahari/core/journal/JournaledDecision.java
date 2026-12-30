@@ -1,5 +1,8 @@
 package io.github.airajena.prahari.core.journal;
 
+import io.github.airajena.prahari.core.counter.CounterTable;
+import io.github.airajena.prahari.core.counter.EntityType;
+import io.github.airajena.prahari.core.counter.KeyHashing;
 import io.github.airajena.prahari.core.decision.Decision;
 import io.github.airajena.prahari.core.decision.DecisionAction;
 import io.github.airajena.prahari.core.decision.DecisionRecord;
@@ -10,6 +13,7 @@ import io.github.airajena.prahari.core.rule.FeatureField;
 import io.github.airajena.prahari.core.rule.FeatureTable;
 import io.github.airajena.prahari.core.rule.RuleSet;
 import io.github.airajena.prahari.core.rule.RuleType;
+import io.github.airajena.prahari.core.shard.ShardRequest;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -36,7 +40,8 @@ public record JournaledDecision(
         List<ShardTouch> shardTouches,
         List<JournaledFact> facts,
         List<Integer> reasons,
-        List<Integer> shadowMatches) {
+        List<Integer> shadowMatches)
+        implements JournaledEvent {
 
     public JournaledDecision {
         shardTouches = List.copyOf(shardTouches);
@@ -68,9 +73,27 @@ public record JournaledDecision(
                 positions(record.shadowMatches(), rules));
     }
 
-    /** {@code true} if a shard died before it could say where this request sits in its order. */
-    public boolean hasUnknownShardSeq() {
-        return shardTouches.stream().anyMatch(t -> t.shardSeq() == ShardTouch.UNKNOWN_SEQ);
+    /** {@code true} if the payee's counters were spread over all shards. Its key is then one of its parts. */
+    public boolean payeeIsSplit() {
+        return shardTouches.stream().anyMatch(this::hasPartOfPayee);
+    }
+
+    private boolean hasPartOfPayee(ShardTouch touch) {
+        for (ShardTouch.Key key : touch.keys()) {
+            if (key.entity() == EntityType.PAYEE) {
+                return key.keyHash() != KeyHashing.payee(request.payeeId());
+            }
+        }
+        return false;
+    }
+
+    @Override
+    public void repeatIn(ShardRequest message, ShardTouch touch) {
+        message.event(
+                receiveMicros,
+                request.checkpoint(),
+                request.amountPaise(),
+                hasPartOfPayee(touch) ? CounterTable.MANY_PAYERS : KeyHashing.user(request.userId()));
     }
 
     private static List<Integer> positions(List<String> ruleIds, RuleSet rules) {

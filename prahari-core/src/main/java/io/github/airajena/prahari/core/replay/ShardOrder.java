@@ -1,7 +1,7 @@
 package io.github.airajena.prahari.core.replay;
 
 import io.github.airajena.prahari.core.decision.ShardTouch;
-import io.github.airajena.prahari.core.journal.JournaledDecision;
+import io.github.airajena.prahari.core.journal.JournaledEvent;
 import java.util.Comparator;
 import java.util.PriorityQueue;
 
@@ -30,7 +30,7 @@ final class ShardOrder {
         void gap(long firstMissing, Event next);
     }
 
-    record Event(JournaledDecision decision, ShardTouch touch) {
+    record Event(JournaledEvent record, ShardTouch touch) {
         long shardSeq() {
             return touch.shardSeq();
         }
@@ -76,7 +76,7 @@ final class ShardOrder {
             Event head = waiting.peek();
             if (head.shardSeq() > next) {
                 boolean giveUp =
-                        nowMicros - head.decision().receiveMicros() > HORIZON_MICROS || waiting.size() > MAX_WAITING;
+                        nowMicros - head.record().receiveMicros() > HORIZON_MICROS || waiting.size() > MAX_WAITING;
                 if (!giveUp) {
                     return;
                 }

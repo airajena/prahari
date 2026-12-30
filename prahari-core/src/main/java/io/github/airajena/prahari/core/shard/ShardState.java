@@ -102,13 +102,25 @@ final class ShardState {
                 continue;
             }
             if (!request.wantsValues()) {
-                table.add(request.keyHash(k), micros, request.checkpoint(), request.amountPaise(), request.payerHash());
+                table.add(
+                        request.keyHash(k),
+                        micros,
+                        request.checkpoint(),
+                        request.count(),
+                        request.amountPaise(),
+                        request.payerHash());
                 continue;
             }
             long[] out =
                     sameLayout ? request.valuesOut(k) : new long[table.specs().size()];
             long mask = table.readAndAdd(
-                    request.keyHash(k), micros, request.checkpoint(), request.amountPaise(), request.payerHash(), out);
+                    request.keyHash(k),
+                    micros,
+                    request.checkpoint(),
+                    request.count(),
+                    request.amountPaise(),
+                    request.payerHash(),
+                    out);
             if (sameLayout) {
                 request.saturatedMask(k, mask);
             } else {

@@ -1,5 +1,6 @@
 package io.github.airajena.prahari.core.decision;
 
+import io.github.airajena.prahari.core.counter.CounterTable;
 import io.github.airajena.prahari.core.counter.EntityType;
 import io.github.airajena.prahari.core.profile.PayeeProfile;
 import io.github.airajena.prahari.core.profile.ProfileSet;
@@ -32,6 +33,9 @@ public final class PendingDecision {
     private final ActiveRules.Plan plan;
     private final ProfileSet profiles;
     private final ShardGroup shards;
+    /** {@code null} for nearly every payee. */
+    private final SplitPayees.Parts payeeParts;
+
     private final JournalQueue journal;
 
     private final ShardRequest[] sent = new ShardRequest[ShardRequest.MAX_KEYS];
@@ -61,6 +65,7 @@ public final class PendingDecision {
             ActiveRules active,
             ProfileSet profiles,
             ShardGroup shards,
+            SplitPayees splitPayees,
             JournalQueue journal) {
         this.request = request;
         this.fingerprint = fingerprint;
@@ -71,6 +76,7 @@ public final class PendingDecision {
         this.plan = active.plan(request.checkpoint());
         this.profiles = profiles;
         this.shards = shards;
+        this.payeeParts = splitPayees.find(request.payeeId());
         this.journal = journal;
     }
 
@@ -122,12 +128,27 @@ public final class PendingDecision {
         addressed = true;
         long payerHash = request.keyHash(EntityType.USER);
         for (EntityType entity : plan.entities()) {
-            long keyHash = entity == EntityType.USER ? payerHash : request.keyHash(entity);
-            ShardRequest message = messageTo(shards.shardOf(keyHash), payerHash);
+            long keyHash = switch (entity) {
+                case USER -> payerHash;
+                case PAYEE ->
+                    payeeParts == null ? request.keyHash(entity) : payeeParts.keyHash(payeeParts.partOf(payerHash));
+                case DEVICE, PAIR -> request.keyHash(entity);
+            };
+            ShardRequest message =
+                    messageTo(shards.shardOf(keyHash), payeeParts == null ? payerHash : CounterTable.MANY_PAYERS);
             replyOf[entity.ordinal()] = message;
             keyIndexOf[entity.ordinal()] = message.keyCount();
-            message.addKey(entity, keyHash);
+            message.addKey(entity, keyHash, nameOf(entity));
         }
+    }
+
+    private String nameOf(EntityType entity) {
+        return switch (entity) {
+            case USER -> request.userId();
+            case DEVICE -> request.deviceId();
+            case PAYEE -> request.payeeId();
+            case PAIR -> null; // never more often than its user
+        };
     }
 
     private ShardRequest messageTo(int shard, long payerHash) {
@@ -280,6 +301,10 @@ public final class PendingDecision {
                 gatherMicros,
                 System.nanoTime()));
         reserved = false;
+        ShardRequest payee = replyOf[EntityType.PAYEE.ordinal()];
+        if (payeeParts != null && payee != null && payee.reply() == ShardRequest.Reply.OK) {
+            payeeParts.counted(payee.shardId(), receiveMicros, request.checkpoint(), request.amountPaise());
+        }
     }
 
     /** Gives the journal slot back after an unexpected error. */

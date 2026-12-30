@@ -173,7 +173,7 @@ public final class JournalBenchmark {
                         "5411",
                         false,
                         false));
-                while ((record = engine.journal().poll()) == null) {
+                while ((record = (DecisionRecord) engine.journal().poll()) == null) {
                     Thread.onSpinWait();
                 }
             } while (record.facts() == null); // the very first call may time out while classes load

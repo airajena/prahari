@@ -30,7 +30,8 @@ public record DecisionRecord(
         List<ShardTouch> shardTouches,
         long latencyMicros,
         long gatherMicros,
-        long handedOffNanos) {
+        long handedOffNanos)
+        implements JournalRecord {
 
     public DecisionRecord {
         shadowMatches = List.copyOf(shadowMatches);

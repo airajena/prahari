@@ -134,7 +134,8 @@ final class ThreadedRun {
         };
         DecisionEngine engine = Recovery.run(dir, dir.resolve("snapshots"), history, percent -> {})
                 .engine(
-                        new EngineConfig(shardCount, QueueType.DEFAULT, small ? 4 : 1_024, small ? 32 : 4_096),
+                        new EngineConfig(
+                                shardCount, QueueType.DEFAULT, small ? 4 : 1_024, small ? 32 : 4_096, Set.of("P0")),
                         versions.get(version - 1),
                         SimRules.profiles(profileVersion),
                         hooks,

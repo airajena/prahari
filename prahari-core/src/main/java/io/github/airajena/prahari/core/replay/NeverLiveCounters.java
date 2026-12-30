@@ -90,7 +90,8 @@ public final class NeverLiveCounters implements JournalReader.Visitor {
         lastSequence = decision.sequence();
         DecisionRequest request = decision.request();
         Checkpoint checkpoint = request.checkpoint();
-        long payer = KeyHashing.user(request.userId());
+        // Rules saw many payers, so a new counter must too.
+        long payer = decision.payeeIsSplit() ? CounterTable.MANY_PAYERS : KeyHashing.user(request.userId());
         for (EntityType entity : EntityType.values()) {
             CounterTable table = tables[entity.ordinal()];
             if (table != null) {

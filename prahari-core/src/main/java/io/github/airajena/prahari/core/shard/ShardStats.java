@@ -1,6 +1,7 @@
 package io.github.airajena.prahari.core.shard;
 
 import io.github.airajena.prahari.core.stats.Histogram;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.LongAdder;
 
@@ -24,6 +25,7 @@ public final class ShardStats {
     private final AtomicLong outOfWindowDrops = new AtomicLong();
     private final AtomicLong distinctPoolMisses = new AtomicLong();
     private final LongAdder lateReplies = new LongAdder();
+    private final HotKeys hotKeys = new HotKeys();
 
     // Only the owner writes these, so it needs no atomic operation, just a write that others will see.
 
@@ -54,6 +56,15 @@ public final class ShardStats {
     /** A request thread had to answer without this shard. */
     public void replyWasLate() {
         lateReplies.increment();
+    }
+
+    HotKeys hotKeys() {
+        return hotKeys;
+    }
+
+    /** The keys that most of the messages were about in the last full 10 seconds, the hottest first (FR-56). */
+    public List<HotKey> hottestKeys() {
+        return hotKeys.latest();
     }
 
     /** How long each message took. */

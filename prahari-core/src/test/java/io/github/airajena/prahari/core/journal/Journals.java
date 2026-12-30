@@ -77,7 +77,7 @@ final class Journals {
                 List.of());
     }
 
-    static byte[] encoded(JournaledDecision d) {
+    static byte[] encoded(JournaledEvent d) {
         ByteBuffer out = ByteBuffer.allocate(RecordCodec.MAX_RECORD_BYTES + 100).order(ByteOrder.LITTLE_ENDIAN);
         RecordCodec.encode(d, out);
         byte[] bytes = new byte[out.position()];

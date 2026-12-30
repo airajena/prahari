@@ -25,6 +25,7 @@ import java.util.zip.CRC32C;
 final class RecordCodec {
 
     static final byte TYPE_DECISION = 1;
+    static final byte TYPE_PAYEE_MERGE = 6;
 
     /** Largest value of the length field. */
     static final int MAX_LENGTH = 65_536;
@@ -46,11 +47,19 @@ final class RecordCodec {
     private RecordCodec() {}
 
     /** Appends one framed record at the buffer's position. */
-    static void encode(JournaledDecision d, ByteBuffer out) {
+    static void encode(JournaledEvent event, ByteBuffer out) {
         int start = out.position();
         out.putInt(0); // length, filled in below
-        out.put(TYPE_DECISION);
-        putDecision(d, out);
+        switch (event) {
+            case JournaledDecision d -> {
+                out.put(TYPE_DECISION);
+                putDecision(d, out);
+            }
+            case JournaledMerge m -> {
+                out.put(TYPE_PAYEE_MERGE);
+                putMerge(m, out);
+            }
+        }
         int length = out.position() - start - Integer.BYTES;
         if (length > MAX_LENGTH) {
             throw new IllegalStateException("record of " + length + " bytes is over the limit of " + MAX_LENGTH);
@@ -72,7 +81,8 @@ final class RecordCodec {
         if (length < 1 || length > MAX_LENGTH || length + FRAME_BYTES > available) {
             return -1;
         }
-        if (in.get(at + Integer.BYTES) != TYPE_DECISION) {
+        byte type = in.get(at + Integer.BYTES);
+        if (type != TYPE_DECISION && type != TYPE_PAYEE_MERGE) {
             return -1;
         }
         int end = at + Integer.BYTES + length;
@@ -80,18 +90,19 @@ final class RecordCodec {
     }
 
     /** Decodes a record that {@link #validRecordAt} accepted. Bytes after the known fields are skipped. */
-    static JournaledDecision decode(ByteBuffer in, int at) {
+    static JournaledEvent decode(ByteBuffer in, int at) {
         int length = in.getInt(at);
         ByteBuffer payload = in.slice(at + Integer.BYTES + 1, length - 1).order(in.order());
+        byte type = in.get(at + Integer.BYTES);
         byte version = payload.get();
         if (version != PAYLOAD_VERSION) {
-            throw new JournalFormatException(
-                    "DECISION payload version " + version + ", but this build only knows version " + PAYLOAD_VERSION);
+            throw new JournalFormatException("payload version " + version + " of record type " + type
+                    + ", but this build only knows version " + PAYLOAD_VERSION);
         }
-        return getDecision(payload);
+        return type == TYPE_DECISION ? getDecision(payload) : getMerge(payload);
     }
 
-    /** The receive time of the valid record at {@code at}. It is at the same place in all payload versions. */
+    /** The receive time of the valid record at {@code at}. It is at the same place in all types and versions. */
     static long receiveMicros(ByteBuffer in, int at) {
         return in.getLong(at + Integer.BYTES + 1 + RECEIVE_MICROS_OFFSET);
     }
@@ -128,16 +139,7 @@ final class RecordCodec {
         putText(r.deviceId(), out);
         putText(r.merchantCategory(), out);
 
-        out.put((byte) d.shardTouches().size());
-        for (ShardTouch touch : d.shardTouches()) {
-            out.putShort((short) touch.shardId());
-            out.putLong(touch.shardSeq());
-            out.put((byte) touch.keys().size());
-            for (ShardTouch.Key key : touch.keys()) {
-                out.put(key.entity().code());
-                out.putLong(key.keyHash());
-            }
-        }
+        putTouches(d.shardTouches(), out);
         out.putShort((short) d.facts().size());
         for (JournaledFact fact : d.facts()) {
             out.putShort((short) fact.featureId());
@@ -182,19 +184,7 @@ final class RecordCodec {
         String deviceId = getText(in);
         String merchantCategory = getText(in);
 
-        int touchCount = Byte.toUnsignedInt(in.get());
-        List<ShardTouch> touches = new ArrayList<>(touchCount);
-        for (int i = 0; i < touchCount; i++) {
-            int shardId = Short.toUnsignedInt(in.getShort());
-            long shardSeq = in.getLong();
-            int keyCount = Byte.toUnsignedInt(in.get());
-            List<ShardTouch.Key> keys = new ArrayList<>(keyCount);
-            for (int k = 0; k < keyCount; k++) {
-                EntityType entity = byCode(EntityType.values(), EntityType::code, in.get());
-                keys.add(new ShardTouch.Key(entity, in.getLong()));
-            }
-            touches.add(new ShardTouch(shardId, shardSeq, keys));
-        }
+        List<ShardTouch> touches = getTouches(in);
         int factCount = Short.toUnsignedInt(in.getShort());
         List<JournaledFact> facts = new ArrayList<>(factCount);
         for (int i = 0; i < factCount; i++) {
@@ -243,6 +233,62 @@ final class RecordCodec {
                 facts,
                 reasons,
                 shadowMatches);
+    }
+
+    private static void putMerge(JournaledMerge m, ByteBuffer out) {
+        out.put(PAYLOAD_VERSION);
+        out.put((byte) (m.hasUnknownShardSeq() ? FLAG_SHARD_SEQ_UNKNOWN : 0));
+        out.putLong(m.sequence());
+        out.putLong(m.receiveMicros());
+        out.putLong(m.ruleSetVersion());
+        out.putLong(m.eventMicros());
+        out.put(m.checkpoint().code());
+        out.putLong(m.count());
+        out.putLong(m.amountPaise());
+        putTouches(m.shardTouches(), out);
+    }
+
+    private static JournaledMerge getMerge(ByteBuffer in) {
+        in.get(); // flags, only for people
+        return new JournaledMerge(
+                in.getLong(),
+                in.getLong(),
+                in.getLong(),
+                in.getLong(),
+                byCode(Checkpoint.values(), Checkpoint::code, in.get()),
+                in.getLong(),
+                in.getLong(),
+                getTouches(in));
+    }
+
+    private static void putTouches(List<ShardTouch> touches, ByteBuffer out) {
+        out.put((byte) touches.size());
+        for (ShardTouch touch : touches) {
+            out.putShort((short) touch.shardId());
+            out.putLong(touch.shardSeq());
+            out.put((byte) touch.keys().size());
+            for (ShardTouch.Key key : touch.keys()) {
+                out.put(key.entity().code());
+                out.putLong(key.keyHash());
+            }
+        }
+    }
+
+    private static List<ShardTouch> getTouches(ByteBuffer in) {
+        int touchCount = Byte.toUnsignedInt(in.get());
+        List<ShardTouch> touches = new ArrayList<>(touchCount);
+        for (int i = 0; i < touchCount; i++) {
+            int shardId = Short.toUnsignedInt(in.getShort());
+            long shardSeq = in.getLong();
+            int keyCount = Byte.toUnsignedInt(in.get());
+            List<ShardTouch.Key> keys = new ArrayList<>(keyCount);
+            for (int k = 0; k < keyCount; k++) {
+                EntityType entity = byCode(EntityType.values(), EntityType::code, in.get());
+                keys.add(new ShardTouch.Key(entity, in.getLong()));
+            }
+            touches.add(new ShardTouch(shardId, shardSeq, keys));
+        }
+        return touches;
     }
 
     private static int u32(long value) {

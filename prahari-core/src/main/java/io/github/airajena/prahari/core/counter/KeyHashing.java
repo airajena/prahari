@@ -2,6 +2,7 @@ package io.github.airajena.prahari.core.counter;
 
 import com.dynatrace.hash4j.hashing.Hasher64;
 import com.dynatrace.hash4j.hashing.Hashing;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 
 /**
@@ -14,6 +15,9 @@ import java.nio.charset.StandardCharsets;
 public final class KeyHashing {
 
     private static final Hasher64 XXH3 = Hashing.xxh3_64();
+
+    /** Stands where other keys have the code of their entity type, so that no part equals another key. */
+    private static final byte PAYEE_PART = 0x13;
 
     private KeyHashing() {}
 
@@ -38,6 +42,23 @@ public final class KeyHashing {
         input[1 + user.length] = 0;
         System.arraycopy(payee, 0, input, 2 + user.length, payee.length);
         return XXH3.hashBytesToLong(input);
+    }
+
+    /**
+     * The key of one part of a payee that is split over all shards (03 §14.2). Part {@code i} belongs to shard
+     * {@code i}. For that it tries one hash after another, so a different number of shards gives other keys.
+     */
+    public static long payeePart(String payeeId, int part, int shardCount) {
+        byte[] id = payeeId.getBytes(StandardCharsets.UTF_8);
+        ByteBuffer input = ByteBuffer.allocate(1 + id.length + 2 * Integer.BYTES);
+        input.put(PAYEE_PART).put(id).putInt(part);
+        for (int attempt = 0; ; attempt++) {
+            long hash = XXH3.hashBytesToLong(
+                    input.putInt(input.capacity() - Integer.BYTES, attempt).array());
+            if (shardOf(hash, shardCount) == part) {
+                return hash;
+            }
+        }
     }
 
     /** The shard that owns a key. Unsigned, because half of all hashes are negative. */

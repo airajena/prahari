@@ -45,6 +45,9 @@ public final class JournalReader {
 
         void decision(JournaledDecision decision);
 
+        /** Something else that changed counters. Whoever rebuilds counters needs these too. */
+        default void other(JournaledEvent event) {}
+
         default void damage(Damage damage) {}
     }
 
@@ -238,16 +241,20 @@ public final class JournalReader {
         while (pos < file.size) {
             int length = file.validRecordAt(pos);
             if (length > 0) {
-                JournaledDecision decision;
+                JournaledEvent event;
                 try {
-                    decision = RecordCodec.decode(file.buffer, file.index(pos));
+                    event = RecordCodec.decode(file.buffer, file.index(pos));
                 } catch (JournalFormatException e) {
                     throw new JournalFormatException(name + " at byte " + pos + ": " + e.getMessage());
                 }
-                if (decision.receiveMicros() > untilMicros) {
+                if (event.receiveMicros() > untilMicros) {
                     return;
                 }
-                visitor.decision(decision);
+                if (event instanceof JournaledDecision decision) {
+                    visitor.decision(decision);
+                } else {
+                    visitor.other(event);
+                }
                 pos += length;
                 continue;
             }
