@@ -22,6 +22,7 @@ import io.github.airajena.prahari.core.queue.QueueType;
 import io.github.airajena.prahari.core.rule.Fact;
 import io.github.airajena.prahari.core.rule.RuleAction;
 import io.github.airajena.prahari.core.rule.RuleSet;
+import io.github.airajena.prahari.core.shard.ShardRequest;
 import java.time.Duration;
 import java.util.HashSet;
 import java.util.List;
@@ -133,6 +134,22 @@ class SplitPayeesTest {
     }
 
     @Test
+    void aMergeHasTheTimeOfItsNewestPayment() {
+        DecisionEngine engine = engine(64, 1_024, FaultHooks.NONE);
+        step(engine, payment("r0", "U0", "GIANT", 100));
+        clock.advance(Duration.ofSeconds(2));
+        long newest = clock.nowMicros();
+        step(engine, payment("r1", "U0", "GIANT", 100));
+        drain(engine);
+        mergeAll(engine);
+        assertThat(drainAll(engine)).hasSize(3).allSatisfy(r -> {
+            PayeeMergeRecord merge = (PayeeMergeRecord) r;
+            assertThat(merge.count()).isEqualTo(2);
+            assertThat(merge.eventMicros()).isEqualTo(newest);
+        });
+    }
+
+    @Test
     void mergedPaymentsKeepTheirPlaceInTheWindow() {
         DecisionEngine engine = engine(64, 1_024, FaultHooks.NONE);
         for (int i = 0; i < 20; i++) {
@@ -147,6 +164,31 @@ class SplitPayeesTest {
             step(engine, payment("s" + i, "V" + i, "GIANT", 100));
         }
         assertThat(drain(engine)).allSatisfy(r -> assertThat(fact(r, COUNT)).isBetween(1L, 8L));
+    }
+
+    @Test
+    void whatAFullShardRefusesIsToldLater() {
+        DecisionEngine engine = engine(2, 1_024, FaultHooks.NONE);
+        for (int i = 0; i < 20; i++) {
+            step(engine, payment("r" + i, "U" + i, "GIANT", 100));
+        }
+        for (int i = 0; i < 4; i++) {
+            while (engine.shards()
+                    .shard(i)
+                    .offer(new ShardRequest(1, rules.counterLayout())
+                            .event(clock.nowMicros(), Checkpoint.PAYMENT, 1, 1))) {}
+        }
+        assertThat(engine.mergeSplitPayees()).isTrue();
+        assertThat(engine.journal().unfinished()).as("no place kept for them").isZero();
+        runShards(engine);
+        mergeAll(engine);
+        drainAll(engine);
+        for (int i = 0; i < 8; i++) {
+            step(engine, payment("s" + i, "V" + i, "GIANT", 100));
+            assertThat(fact(drain(engine).getLast(), COUNT)).isEqualTo(20 + i);
+            mergeAll(engine);
+            drainAll(engine);
+        }
     }
 
     @Test

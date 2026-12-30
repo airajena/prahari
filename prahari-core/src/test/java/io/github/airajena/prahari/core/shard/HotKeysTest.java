@@ -68,6 +68,32 @@ class HotKeysTest {
         assertThat(hot.latest()).isEmpty();
     }
 
+    /** With counts left over, two hot keys could only throw each other out, and neither would be seen. */
+    @Test
+    void everyIntervalStartsFromZero() {
+        hot.tick(0);
+        for (int i = 0; i < HotKeys.TRACKED; i++) {
+            for (int n = 0; n < (i == 5 ? 1 : 100); n++) {
+                paymentTo("OLD" + i);
+            }
+        }
+        hot.tick(HotKeys.INTERVAL_NANOS);
+        for (int i = 0; i < HotKeys.TRACKED; i++) {
+            paymentTo("P" + i);
+        }
+        for (int i = 0; i < 50; i++) {
+            paymentTo("HOT1");
+            paymentTo("HOT2");
+        }
+        hot.tick(2 * HotKeys.INTERVAL_NANOS);
+        assertThat(hot.latest()).extracting(HotKey::name).containsExactlyInAnyOrder("HOT1", "HOT2");
+    }
+
+    private void paymentTo(String payee) {
+        message.event(1, Checkpoint.PAYMENT, 1, 1).addKey(EntityType.PAYEE, KeyHashing.payee(payee), payee);
+        hot.sample(message);
+    }
+
     @Test
     void aShardFindsItsHotKeysWhileItWorks() {
         Shard shard = new Shard(
