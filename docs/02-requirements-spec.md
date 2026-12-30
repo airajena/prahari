@@ -4,7 +4,7 @@
 > A numbered list of exactly what Prahari must do (**functional requirements, FR**) and how well it must do it (**non-functional requirements, NFR**). Each requirement has an ID so tests, milestones and code reviews can point to it ("this test covers FR-21").
 > Often called an **SRS** (Software Requirements Specification). On many teams this is a section of the design doc. We keep it separate because it's long.
 
-**How to read a requirement:** "must" means required. "V1" or "V2" says which version builds it, "Later" that it may come after V2, and "Not planned" that it is only designed ([plan](13-implementation-plan.md) §2). "Check" says how we'll know it's done.
+**How to read a requirement:** "must" means required. "V1" or "V2" says which version builds it, and "Later" that it may come after V2 ([plan](13-implementation-plan.md) §2). "Check" says how we'll know it's done.
 
 ---
 
@@ -79,8 +79,8 @@
 | FR-33 | Publishing compiles all active rules into a new rule set. If any rule fails to compile, nothing changes. | V1 | API test |
 | FR-34 | A published rule set takes effect for new requests immediately, without a restart. | V1 | Integration test |
 | FR-35 | It must be possible to roll back to any earlier rule-set version. | V1 | API test |
-| FR-36 | A live rule can be limited to a percentage of users (stable per user) and/or a segment (for example one merchant category). | Not planned | Unit test |
-| FR-37 | Before a rule that uses a new counter goes live, Prahari can fill that counter from journal history (backfill). | Not planned | Integration test |
+| FR-36 | A live rule can be limited to a percentage of users (stable per user) and/or a segment (for example one merchant category). | V2 | Unit test |
+| FR-37 | Before a rule that uses a new counter goes live, Prahari can fill that counter from journal history (backfill). | V2 | Integration test |
 
 ### H. Journal, replay and back-testing
 

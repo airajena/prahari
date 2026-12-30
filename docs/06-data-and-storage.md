@@ -235,7 +235,7 @@ A rule is a named idea, like `ATO_NEW_DEVICE_BIG_AMOUNT`. This table only says "
 
 #### `rule_versions`: every edit to a rule
 
-**Every edit creates a new row**: changing the condition, action or description, and in V2 the rollout settings (FR-32). This is the `version` the API shows ([05 API spec](05-api-spec.md) R4). Old rows are never updated or deleted. So the full history of a rule's content is "all its rows, ordered by `version_no`", and its current content is the row with the highest `version_no`.
+**Every edit creates a new row**: changing the condition, action, description, rollout percentage or segment (FR-32, FR-36). This is the `version` the API shows ([05 API spec](05-api-spec.md) R4). Old rows are never updated or deleted. So the full history of a rule's content is "all its rows, ordered by `version_no`", and its current content is the row with the highest `version_no`.
 
 | Column | Meaning |
 |---|---|
@@ -402,16 +402,20 @@ CREATE UNIQUE INDEX blocklist_one_active ON blocklist_entries (kind, entity_id) 
 - **`UNIQUE (kind, entity_id, request_id)`** makes adding safe to repeat. After a crash, the feed may bring the same outcome again. If an analyst has removed the entry since, it must not come back.
 - **`blocklist_one_active`** allows one active entry per device or payee. A second confirmed fraud changes nothing while the first entry is active.
 
-**Designed, but not built:** rollout, backfill and the rule assistant ([plan](13-implementation-plan.md) §2).
+`V4__rollout.sql` adds gradual rollout (FR-36). A rollout change is a rule change, so it is a new rule version, and a rule set always knows whom each rule was live for:
 
 ```sql
--- Gradual rollout (FR-36). A rollout change is a rule change, so it is a new rule version.
 ALTER TABLE rule_versions
-    ADD COLUMN rollout_percent SMALLINT NOT NULL DEFAULT 100
-        CHECK (rollout_percent BETWEEN 0 AND 100),
-    ADD COLUMN segment_expr    TEXT,             -- e.g. merchant_category == "P2P"
-    ADD COLUMN origin          TEXT NOT NULL DEFAULT 'HUMAN'
-        CHECK (origin IN ('HUMAN', 'ASSISTANT'));  -- FR-59; the API's "source" field
+    ADD COLUMN rollout_percent SMALLINT NOT NULL DEFAULT 100 CHECK (rollout_percent BETWEEN 0 AND 100),
+    ADD COLUMN segment TEXT;  -- a condition over request fields, or NULL for all requests
+```
+
+**Designed, but not built:** backfill and the rule assistant ([plan](13-implementation-plan.md) §2).
+
+```sql
+-- Who wrote a rule (FR-59): the API's "source" field
+ALTER TABLE rule_versions
+    ADD COLUMN origin TEXT NOT NULL DEFAULT 'HUMAN' CHECK (origin IN ('HUMAN', 'ASSISTANT'));
 
 -- Backfill jobs (FR-37)
 CREATE TABLE backfill_jobs (

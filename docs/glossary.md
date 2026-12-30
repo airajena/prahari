@@ -40,7 +40,7 @@
 | **Rule mode** | Where a rule is in its life: `DRAFT` (being written), `SHADOW` (running silently), `LIVE` (affecting users), `DISABLED`. |
 | **Shadow mode** | A rule runs on real traffic but only *logs* what it would have done. Users aren't affected. |
 | **Hot reload / hot swap** | Replacing the active rule set while the system keeps running, with no restart. |
-| **Rollout (not built)** | Turning a rule on for a percentage of users first (1% → 10% → 100%), or for one segment only. |
+| **Rollout** | Turning a rule on for a percentage of users first (1% → 10% → 100%), or for one segment only. |
 | **Feature / fact** | One piece of information a rule looks at: the payment amount, "is the device new?", "payments in the last hour". |
 | **Counter** | A running tally over a time window, for example "number of payments by this user in the last hour". |
 | **Window** | The time span a counter covers: last 1 minute, 1 hour or 24 hours. |

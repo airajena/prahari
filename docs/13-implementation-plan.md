@@ -75,17 +75,17 @@ On top of each milestone's own list:
 | M11 | Observability | V1 | M | ☑ |
 | M12 | Benchmarks, results and README | V1 | L | ☑ |
 | — | **V1 complete** (tag `v1.0`) | | | ☑ |
-| M13 | Gradual rollout and segments | – | S | not planned |
+| M13 | Gradual rollout and segments | V2 | S | ☑ |
 | M14 | Snapshots and fast recovery | V2 | M | ☑ |
 | M15 | Hot keys | V2 | M | ☑ |
 | M16 | Kafka outcome feed, blocklists, late events | V2 | L | ☑ |
-| M17 | Backfill | – | M | not planned |
+| M17 | Backfill | V2 | M | ☐ |
 | M18 | LLM rule assistant and eval set | later | M | later |
-| M19 | Polished dashboards and alerts | – | S | not planned |
+| M19 | Polished dashboards and alerts | V2 | S | ☐ |
 | M20 | Final write-up | V2 | M | ☐ |
 | — | **V2 complete** (tag `v2.0`) | | | ☐ |
 
-**Scope of Version 2** (decided 2026-12-30): M14, M15 and M16, then the write-up M20. M13, M17 and M19 would add features, but no new hard problem, so they are left out. M18 may come later as a project step of its own. The sections of all of them stay in this plan as designs.
+**Scope of Version 2** (decided 2026-12-30): everything except M18, the LLM rule assistant. It may come later as a project step of its own, and its section stays in this plan as a design. M14, M15 and M16 were built first, because they are the hard problems, then M13, M17 and M19.
 
 ---
 
@@ -118,7 +118,10 @@ flowchart TD
     V1 --> M14[M14 Snapshots]
     M14 --> M15[M15 Hot keys]
     M14 --> M16[M16 Kafka outcomes]
-    M15 & M16 --> M20[M20 Final write-up]
+    V1 --> M13[M13 Gradual rollout]
+    M14 --> M17[M17 Backfill]
+    M15 & M16 --> M19[M19 Dashboards + alerts]
+    M13 & M17 & M19 --> M20[M20 Final write-up]
     M20 --> V2((V2 complete))
     V2 -. maybe later .-> M18[M18 LLM assistant]
 ```
@@ -623,21 +626,21 @@ flowchart TD
 
 Each V2 milestone adds one advanced feature on top of a finished, measured V1.
 
-### M13 · Gradual rollout and segments (not planned)
+### M13 · Gradual rollout and segments
 
 **Goal:** a live rule can apply to a stable percentage of users and/or one segment, with users outside the rollout evaluated as shadow.
 
 **Tasks:**
-- [ ] `rolloutPercent` (0–100) and `segment` filter on live rules, in the API and Postgres.
-- [ ] Stable bucketing: in rollout if `hash(userId, ruleId) mod 100 < rolloutPercent`.
-- [ ] Users outside the rollout get the rule evaluated as shadow.
-- [ ] Metric comparing in-rollout vs outside matches.
-- [ ] Replay and back-tests handle rollout correctly. Membership is a pure hash of `userId` and `ruleId`, so replay can recompute it exactly.
+- [x] `rolloutPercent` (0–100) and `segment` filter on live rules, in the API and Postgres.
+- [x] Stable bucketing: in rollout if `hash(ruleId, userId) mod 100 < rolloutPercent`.
+- [x] Users outside the rollout get the rule evaluated as shadow.
+- [x] Metric comparing in-rollout vs outside matches: the live and shadow series of `prahari_rule_matches_total`, plus the percentage itself.
+- [x] Replay and back-tests handle rollout correctly. Membership is a pure hash of `userId` and `ruleId`, so replay can recompute it exactly.
 
 **Done when:**
-- [ ] Roughly the configured percentage of users is in the rollout, and a user who is in at 10% is still in at 50% (FR-36): unit tests.
-- [ ] Segment filter limits the rule to that segment (FR-36): unit test.
-- [ ] Determinism tests still pass.
+- [x] Roughly the configured percentage of users is in the rollout, and a user who is in at 10% is still in at 50% (FR-36): `RolloutTest`.
+- [x] Segment filter limits the rule to that segment (FR-36): `RolloutTest`, `DecisionStepsTest`.
+- [x] Determinism tests still pass, with partial rollouts and a segment in their rules.
 
 **Demo:** roll a rule out 1% → 10% → 100% and watch the in/out comparison panel.
 
@@ -735,7 +738,7 @@ Each V2 milestone adds one advanced feature on top of a finished, measured V1.
 
 **Interview story this unlocks:** "Kafka delivers at least once, but a counter must count once: the outcome and its offset are one journal record, so the journal says where to go on, not Kafka. Late events go where they happened, and each window decides for itself."
 
-### M17 · Backfill (not planned)
+### M17 · Backfill
 
 **Goal:** a new counter can be filled from journal history before the rule using it goes live, so it doesn't start cold.
 
@@ -781,7 +784,7 @@ Each V2 milestone adds one advanced feature on top of a finished, measured V1.
 
 **Interview story this unlocks:** "Using an LLM safely in a risk system: untrusted output, compiler as the guardrail, back-test before shadow, never auto-live, and an eval set to measure it."
 
-### M19 · Polished dashboards and alerts (not planned)
+### M19 · Polished dashboards and alerts
 
 **Goal:** production-style dashboards and alerts, with each alert rehearsed against its runbook entry.
 
@@ -881,7 +884,7 @@ You still read and understand everything before committing it.
 
 ## Decisions made in this document
 
-1. **V2 is M14, M15, M16 and the write-up M20.** M13, M17 and M19 are not planned, M18 may come later (§2). The numbers stay as they were.
+1. **V2 is everything except M18**, which may come later (§2). M14, M15 and M16 were built before M13, M17 and M19, but the numbers stay as they were.
 2. **Simulator profiles go to a file in M7** and are imported into Postgres in M8, so M7 doesn't depend on M8. Before M8, the engine's profile store is loaded from test data.
 3. **The journal inspect command is built in M5**, because the runbook ([11 Observability](11-observability.md)) depends on it.
 4. **The lock-based counter store is built in M2** (alongside the queues), so it's ready for the M12 comparison.

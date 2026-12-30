@@ -387,7 +387,7 @@ Every error, from every endpoint, has the same JSON shape:
 | 409 | `BACKFILL_REQUIRED` | **V2:** the rule uses a counter that is still cold and hasn't been backfilled (FR-37). |
 | 409 | `RULE_NOT_PUBLISHED` | **V2:** backfill asked for a rule that isn't in the active rule set. |
 | 415 | `UNSUPPORTED_MEDIA_TYPE` | The body isn't sent as `application/json`. |
-| 422 | `RULE_COMPILE_FAILED` | The rule's condition (or V2 segment) doesn't compile. `details` has line and column. |
+| 422 | `RULE_COMPILE_FAILED` | The rule's condition or segment doesn't compile. `details` has line and column. |
 | 422 | `PUBLISH_FAILED` | At least one `SHADOW`/`LIVE` rule doesn't compile. Nothing changed (FR-33). |
 | 422 | `PROFILES_REFUSED` | The new profile version is incomplete, or there isn't enough free memory for it. The old profiles stay (P1). |
 | 422 | `ASSIST_FAILED` | **V2:** the assistant couldn't produce a rule that compiles. |
@@ -425,7 +425,7 @@ A rule's fields are defined in [04 Rule language spec §2](04-rule-language-spec
 }
 ```
 
-`rolloutPercent` and `segment` appear only in V2. `createdAt` and `createdBy` belong to this version of the rule. `featurePlan` is `null` if a stored rule doesn't compile any more; such a rule can still be read and disabled. The pair functions have the entity `pair`. The counters of outcomes (`success_sum`, `failed_count`, `chargeback_count`) have the `checkpoint` `null`, because an outcome belongs to no checkpoint. `device.blocklisted` and `payee.blocklisted` are listed in `profileFields`: like the profiles, they are what Prahari knows about the device or payee, and not part of the request.
+`rolloutPercent` and `segment` say whom the rule is for ([04 §12.5](04-rule-language-spec.md#125-rollout-and-segments-fr-36)); R4 keeps them and V2-2 changes them. The list (R3) has only `rolloutPercent`. `createdAt` and `createdBy` belong to this version of the rule. `featurePlan` is `null` if a stored rule doesn't compile any more; such a rule can still be read and disabled. The pair functions have the entity `pair`. The counters of outcomes (`success_sum`, `failed_count`, `chargeback_count`) have the `checkpoint` `null`, because an outcome belongs to no checkpoint. `device.blocklisted` and `payee.blocklisted` are listed in `profileFields`: like the profiles, they are what Prahari knows about the device or payee, and not part of the request.
 
 **Important: rule changes take effect only when you publish.** Creating, editing or changing the mode of a rule changes what's stored in Postgres. Live traffic keeps using the active rule set until the next publish (S1) builds a new one. This two-step flow (change, then publish) means several changes can go live together, atomically, and a mistake can be caught before anything is affected.
 
@@ -595,7 +595,8 @@ Response `200 OK`:
       "version": 2,
       "condition": "txn.amount <= 10 && count(user, 1m) >= 4",
       "action": "BLOCK",
-      "description": "A tiny payment after 4+ attempts by the same user in the last minute."
+      "description": "A tiny payment after 4+ attempts by the same user in the last minute.",
+      "rolloutPercent": 100
     }
   ],
   "nextCursor": "eyJ0IjoiMjAyNi0xMi0yNFQxMDoxNTowMFoifQ"
@@ -608,7 +609,7 @@ Errors: `404 NOT_FOUND`.
 
 `POST /api/v1/rules/validate` — covers FR-27, FR-28, FR-29.
 
-Compiles a rule and returns the result. Nothing is saved. This is what an editor would call on every keystroke. `id` and `action` are optional and only make the messages nicer.
+Compiles a rule and returns the result. Nothing is saved. This is what an editor would call on every keystroke. `id` and `action` are optional and only make the messages nicer. An optional `segment` is checked too; an error in it has `"field": "segment"`.
 
 Request:
 
@@ -682,8 +683,8 @@ Response `201 Created`:
   "config": { "timeLimitMs": 20, "fallbackThresholdPaise": 200000 },
   "summary": { "live": 8, "shadow": 3 },
   "rules": [
-    { "id": "CARD_TEST_TINY_BURST_USER", "version": 2, "mode": "LIVE" },
-    { "id": "MULE_MANY_PAYERS", "version": 1, "mode": "SHADOW" }
+    { "id": "CARD_TEST_TINY_BURST_USER", "version": 2, "mode": "LIVE", "rolloutPercent": 100 },
+    { "id": "MULE_MANY_PAYERS", "version": 1, "mode": "SHADOW", "rolloutPercent": 100 }
   ],
   "featurePlan": {
     "PAYMENT": {
@@ -740,7 +741,7 @@ Response `200 OK`:
 
 `GET /api/v1/rule-sets/{version}` or `GET /api/v1/rule-sets/current` — covers FR-4, FR-35, FR-46.
 
-Response `200 OK`: the same shape as the S1 response (without `warnings`), plus `"active": true|false`. Each entry in `rules` also includes the compiled `condition` text and `action`, so a rule set is readable on its own.
+Response `200 OK`: the same shape as the S1 response (without `warnings`), plus `"active": true|false`. Each entry in `rules` also includes the compiled `condition` text, the `action`, and the `segment` if there is one, so a rule set is readable on its own.
 
 Errors: `404 NOT_FOUND`.
 
@@ -1129,7 +1130,7 @@ What happens with each outcome:
 
 ## 5. V2 endpoints
 
-Everything in this section is a design. **None of it is built**: the assistant may come later, rollout and backfill are not planned ([plan](13-implementation-plan.md) §2).
+The assistant (V2-1) is a design and **not built**. It may come later ([plan](13-implementation-plan.md) §2).
 
 #### V2-1. Draft a rule with the LLM assistant
 
@@ -1180,7 +1181,7 @@ Errors: `400 VALIDATION_FAILED`, `409 ALREADY_EXISTS`, `422 ASSIST_FAILED` (no c
 
 `PUT /api/v1/rules/{ruleId}/rollout` — covers FR-36 (design doc §14.1).
 
-Changes `rolloutPercent` and/or `segment` ([04 §2.2](04-rule-language-spec.md#22-fields-written-by-the-analyst)). Like any edit, it creates a new rule version and takes effect at the next publish. It has its own endpoint because rollouts change often (1% → 10% → 100%), and each step should be easy to see in the history.
+Sets `rolloutPercent` and `segment` ([04 §2.2](04-rule-language-spec.md#22-fields-written-by-the-analyst)). Everything else stays as it is. Like any edit, it creates a new rule version and takes effect at the next publish. It has its own endpoint because rollouts change often (1% → 10% → 100%), and each step should be easy to see in the history.
 
 Request:
 
@@ -1192,11 +1193,11 @@ Request:
 }
 ```
 
-Send `"segment": null` to remove the segment.
+Both values are set every time. `rolloutPercent` is required, and without a `segment` (or with `null`) the rule has none afterwards.
 
 Response `200 OK`: the rule JSON with `"version": 4`.
 
-Errors: `400 VALIDATION_FAILED` (percent outside 0–100), `404 NOT_FOUND`, `409 VERSION_CONFLICT`, `422 RULE_COMPILE_FAILED` (for example, the segment uses a counter, which isn't allowed).
+Errors: `400 VALIDATION_FAILED` (percent missing or outside 0–100), `404 NOT_FOUND`, `409 VERSION_CONFLICT`, `422 RULE_COMPILE_FAILED` (for example, the segment uses a counter, which isn't allowed).
 
 #### V2-3. Start a backfill
 
@@ -1303,7 +1304,7 @@ The rule language has its own version number, recorded in every rule set (`langu
 | FR-32 | R4, R6 |
 | FR-33, FR-34 | S1 |
 | FR-35 | S2, S3, S4 |
-| FR-36 (V2) | V2-2 |
+| FR-36 | V2-2 |
 | FR-37 (V2) | R5, V2-3, V2-4 |
 | FR-42, FR-43 | B1 to B5 |
 | FR-46 | all of §3 |

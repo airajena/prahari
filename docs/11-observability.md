@@ -218,6 +218,7 @@ Columns: **type** (counter / gauge / histogram), **labels**, and **why it matter
 | `prahari_ruleset_publishes_total` | Counter | `result` (`success` / `compile_error` / `invalid_config` / `failed`) | Publish attempts, without rollbacks. `failed` is everything else, such as a version conflict or a missing database. Failed publishes are safe (FR-33) but worth seeing. |
 | `prahari_ruleset_rollbacks_total` | Counter | none | Successful rollbacks (FR-35). Each one usually deserves a short write-up of why. |
 | `prahari_ruleset_rules` | Gauge | `mode` (`live` / `shadow`) | How many rules are running in each mode. |
+| `prahari_rule_rollout_percent` | Gauge | `rule_id` | For how many percent of the payers each live rule is live (FR-36). Outside of them a match counts as `mode="shadow"` in `prahari_rule_matches_total`, so the two series of one rule show it inside and outside its rollout. |
 | `prahari_ruleset_cold_counters` | Gauge | none | Counters that started empty at the last publish ([design §10](03-design-doc.md#10-rules-lifecycle-and-hot-swap)). Rules using them under-count for up to 24 hours. |
 | `prahari_profile_version` | Gauge | none | The loaded profile version (FR-24). |
 | `prahari_profile_reloads_total` | Counter | `result` (`success` / `failed`) | Profile reloads (FR-22). A failed reload keeps the old profiles, so it's safe, but someone should know. |
@@ -258,7 +259,6 @@ Names that are reserved for them, so that the documents agree.
 
 | Metric | Type | Labels | Why it matters |
 |---|---|---|---|
-| `prahari_rollout_matches_total` | Counter | `rule_id`, `group` (`in_rollout` / `outside`) | Compares a rule's behaviour inside vs outside its rollout percentage (FR-36). |
 | `prahari_backfill_duration_seconds` | Histogram | `result` | Backfill jobs (FR-37). |
 | `prahari_assist_requests_total` | Counter | `result` (`compiled` / `compile_failed` / `provider_error`) | LLM rule assistant outcomes (FR-58, FR-59). |
 | `prahari_assist_latency_seconds` | Histogram | none | Time the LLM call takes. |

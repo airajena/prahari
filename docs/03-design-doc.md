@@ -313,10 +313,26 @@ Full language details are in [04 Rule language spec](04-rule-language-spec.md).
 
 ## 14. Version 2 designs
 
-Of this chapter, only §14.2 and §14.3 are built, and snapshots (§13). The assistant may come later; rollout and backfill stay designs ([plan](13-implementation-plan.md) §2).
+Everything here is built except the assistant (§14.5), which may come later ([plan](13-implementation-plan.md) §2). Snapshots are in §13.
 
 ### 14.1 Gradual rollout (FR-36)
-A live rule can have `rolloutPercent` (0–100) and a `segment` filter (for example `merchant_category == "P2P"`). A user is "in" if `hash(userId, ruleId) mod 100 < rolloutPercent`. That's stable: the same user stays in or out as the percentage grows. Users outside the rollout get the rule evaluated as shadow, so metrics compare both groups.
+A rule can have a `rolloutPercent` (0–100) and a `segment` (for example `txn.merchant_category == "P2P"`).
+
+**Percentage.** A payer is "in" if `hash(ruleId, userId) mod 100 < rolloutPercent`. So:
+
+- The answer never changes for one payer. Nobody is blocked today and allowed tomorrow because of a coin toss.
+- A higher percentage only adds payers. Whoever was in at 10% is still in at 50%.
+- The rule ID is part of the hash, so two rules at 10% do not both hit the same unlucky tenth.
+
+For a payer outside, a match of the rule is recorded as a shadow match. One metric, `prahari_rule_matches_total`, then shows the rule inside (`mode="live"`) and outside (`mode="shadow"`), side by side, on the same traffic. The hash is only computed after a rule has matched, so a rollout costs almost nothing.
+
+**Segment.** A condition over request fields. Where it is false, the rule does not run at all. It is compiled together with the rule's condition, as `segment && condition`, so the rest of the engine does not know that there are segments. It may not use counters or profiles: a segment says *where* a rule applies, and that should be clear from the request alone.
+
+**Replay.** The journal has no new field. Both values belong to a rule version, a rule set points to rule versions, and every decision record names its rule set. A replay therefore finds the same percentage and works out the same hash. That makes this hash a part of the journal format: it must never change, and a test pins it.
+
+**Back-tests** keep a rule's segment but ignore its percentage. The question there is what the rule does once it is live for everyone.
+
+**Going back.** A step up is a new rule version and a publish. A step back is a rollback to the rule set before, and brings back the percentage it had.
 
 ### 14.2 Hot keys (FR-56, FR-57)
 

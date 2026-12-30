@@ -74,10 +74,11 @@ When a payment service is about to move money (or add a new payee), it asks Prah
 2. Handle hot keys (one giant payee).
 3. Consume a Kafka feed of payment outcomes (success, failure, chargeback, confirmed fraud). Use it for outcome counters and blocklists.
 4. Handle late and out-of-order events correctly.
+5. Gradual rollout: a rule can be live for a percentage of users, or for one segment only.
+6. Fill a new counter from journal history (backfill), so that a new rule does not have to wait a day.
+7. Alerts, each one rehearsed together with its runbook entry.
 
-**Maybe later:** an LLM assistant that turns plain-English rule ideas into rule-language drafts, always checked by the compiler and back-testing.
-
-**Designed, but not planned** ([plan](13-implementation-plan.md) §2): gradual rollout (live for a percentage of users, or for one segment only), filling a new counter from journal history (backfill), and alerts.
+**Maybe later:** an LLM assistant that turns plain-English rule ideas into rule-language drafts, always checked by the compiler and back-testing ([plan](13-implementation-plan.md) §2).
 
 ## 6. Non-goals (things we deliberately won't do)
 

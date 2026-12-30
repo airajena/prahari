@@ -64,7 +64,7 @@ description: >
   A payment over ₹10,000 from a device that is new for this user.
   Common first step of an account takeover.
 
-# Designed only (FR-36), not built: leave out. Only matters when mode is LIVE.
+# Optional (FR-36). Set through their own endpoint.
 rolloutPercent: 10
 segment: txn.merchant_category == "P2P"
 ```
@@ -81,7 +81,7 @@ segment: txn.merchant_category == "P2P"
 | `action` | Yes | `CHALLENGE`, `REVIEW` or `BLOCK` | What happens when the condition is true. `ALLOW` is not allowed as a rule action (see §12.1). | V1 |
 | `mode` | Yes | `DRAFT`, `SHADOW`, `LIVE`, `DISABLED` | Only `SHADOW` and `LIVE` rules run (FR-31). New rules start as `DRAFT`. Mode is changed through the admin API, not by editing the rule. | V1 |
 | `description` | Yes | text | 1 to 500 characters. What the rule catches, in plain English, for whoever is on call later. | V1 |
-| `rolloutPercent` | No | integer 0 to 100 | Only matters when `mode` is `LIVE`. The rule is live for this percentage of users, chosen stably by `hash(userId, ruleId) mod 100 < rolloutPercent` (design doc §14.1). For other users it runs as shadow. Default 100. | **V2** |
+| `rolloutPercent` | No | integer 0 to 100 | Only matters when `mode` is `LIVE`. The rule is live for this percentage of users, chosen stably by `hash(ruleId, userId) mod 100 < rolloutPercent` (design doc §14.1). For other users it runs as shadow. Default 100. | **V2** |
 | `segment` | No | rule-language text | A Boolean condition that limits the rule to part of the traffic, for example one merchant category. May use **request fields only** (`txn.*`, `device.is_new`, `payee.is_new`): no counters, no profile fields. If the segment is false, the rule is skipped completely for that request. Default: no segment (all traffic). | **V2** |
 
 ### 2.3 Fields filled in by the server
@@ -832,17 +832,15 @@ A shadow rule is compiled, gathers its counters and is evaluated exactly like a 
 
 An ERROR (§8.4) is treated as no match, for live and shadow rules alike, and is recorded separately.
 
-### 12.5 Rollout and segments (FR-36, not planned)
+### 12.5 Rollout and segments (FR-36)
 
-This is a design; it is not built ([plan](13-implementation-plan.md) §2).
-
-For a `LIVE` rule with `segment` and/or `rolloutPercent < 100`:
-
-1. If the rule has a `segment` and it's false for this request, the rule is **skipped**: not live, not shadow.
-2. Otherwise, if `hash(userId, ruleId) mod 100 < rolloutPercent`, the rule runs as **live**.
-3. Otherwise, it runs as **shadow** (design doc §14.1), so metrics can compare the two groups.
+1. If a rule has a `segment` and it's false for this request, the rule is **skipped**: not live, not shadow. This holds for `SHADOW` rules too, so a rule in shadow mode shows what it will do once it is live.
+2. Otherwise a `LIVE` rule counts as **live** if `hash(ruleId, userId) mod 100 < rolloutPercent`.
+3. Otherwise, it counts as **shadow** (design doc §14.1), so metrics can compare the two groups.
 
 Because the hash is stable, a user who is "in" at 10% stays in at 50% and 100%.
+
+A segment is compiled like a condition and has the same limits (§11), except that a counter, a profile field or a blocklist field in it is an error. Messages about it name it, for example `MULE_X:segment:1:1: error: a segment can only use fields of the request, not count()`. If a segment fails with an ERROR (§8.4), so does the rule.
 
 ---
 
@@ -1029,7 +1027,7 @@ description: Three or more payments to this payee were taken back today.
 
 **In plain English:** if three people took their money back from this payee today, a human looks at the next payment to them.
 
-### 13.6 Rollout and segment (designed, not built)
+### 13.6 Rollout and segment
 
 ```yaml
 id: MULE_MANY_PAYERS_P2P
@@ -1133,7 +1131,7 @@ These are gaps the earlier docs left open. Each is the smallest sensible choice.
 3. **`ALLOW` is not a valid rule action.** With "strictest wins" (FR-3) it could never change a decision. Rule actions are `CHALLENGE`, `REVIEW`, `BLOCK`.
 4. **`id` and `checkpoint` can't change after creation.** To change them, create a new rule.
 5. **New rules start as `DRAFT`.** Mode is changed through the admin API, not by editing.
-6. **`segment` (V2) may use request fields only** (no counters, no profiles). If the segment is false, the rule is skipped entirely (neither live nor shadow). Only the `rolloutPercent` holdout runs as shadow. `rolloutPercent` defaults to 100 and only matters in `LIVE` mode.
+6. **`segment` (V2) may use request fields only** (no counters, no profiles, no blocklist), and applies in `SHADOW` mode too. If the segment is false, the rule is skipped entirely (neither live nor shadow). Only the `rolloutPercent` holdout runs as shadow. `rolloutPercent` defaults to 100 and only matters in `LIVE` mode.
 7. **Number literals take their type from context**: rupees next to Money, whole numbers next to Integer. Numbers may use `_` separators (`10_000`).
 8. **Decimal factors** are stored scaled by 10,000 (max 4 decimal places). Money literals allow max 2 decimal places.
 9. **One rounding rule for the whole language:** round to nearest, exact halves away from zero. This applies to factor multiplication and to all division, including Integer ÷ Integer. This differs from Java's truncating division (`7 / 2` is `4` in rules).
