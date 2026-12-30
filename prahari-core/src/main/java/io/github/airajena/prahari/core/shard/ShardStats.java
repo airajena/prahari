@@ -12,10 +12,10 @@ import java.util.concurrent.atomic.LongAdder;
  */
 public final class ShardStats {
 
-    private static final long IDLE = Long.MIN_VALUE;
+    private static final long NOT_RUNNING = Long.MIN_VALUE;
 
     private final Histogram serviceNanos = Histogram.ofMicros(1, 5, 10, 50, 100, 500, 1_000, 5_000);
-    private final AtomicLong busySince = new AtomicLong(IDLE);
+    private final AtomicLong lastSign = new AtomicLong(NOT_RUNNING);
     private final AtomicLong messages = new AtomicLong();
     private final AtomicLong errors = new AtomicLong();
     private final AtomicLong sequence = new AtomicLong();
@@ -29,17 +29,19 @@ public final class ShardStats {
 
     // Only the owner writes these, so it needs no atomic operation, just a write that others will see.
 
-    void started(long nowNanos) {
-        busySince.setOpaque(nowNanos);
+    /** The owner is here, and has just begun a message or found none. */
+    void alive(long nowNanos) {
+        lastSign.setOpaque(nowNanos);
     }
 
-    void finished(long tookNanos) {
-        busySince.setOpaque(IDLE);
+    void finished(long nowNanos, long tookNanos) {
+        lastSign.setOpaque(nowNanos);
         serviceNanos.record(tookNanos);
     }
 
-    void died() {
-        busySince.setOpaque(IDLE);
+    /** The owner died or was told to stop. */
+    void ended() {
+        lastSign.setOpaque(NOT_RUNNING);
     }
 
     void copyFrom(ShardState state, long messageCount, long errorCount) {
@@ -72,10 +74,13 @@ public final class ShardStats {
         return serviceNanos;
     }
 
-    /** How long the shard has been working on its current message, or 0. Large if it hangs (FM-SHD-2). */
-    public long busyNanos() {
-        long since = busySince.getOpaque();
-        return since == IDLE ? 0 : Math.max(0, System.nanoTime() - since);
+    /**
+     * How long the owner thread has given no sign of life, or 0 if it isn't running. A shard with nothing to do gives
+     * one every few milliseconds. So this is large if the thread hangs, no matter where (FM-SHD-2).
+     */
+    public long silentNanos() {
+        long last = lastSign.getOpaque();
+        return last == NOT_RUNNING ? 0 : Math.max(0, System.nanoTime() - last);
     }
 
     /** Messages handled since the start, not counting the replay of the journal. */

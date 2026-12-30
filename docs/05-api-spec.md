@@ -1066,7 +1066,7 @@ Response `200 OK` when `status` is `UP` or `DEGRADED`; `503` when `STARTING` or 
 |---|---|
 | `STARTING` | Prahari loads its rules, replays the journal or warms up. The decision port is closed. |
 | `UP` | Everything is working. |
-| `DEGRADED` | Decisions are still served, but something needs attention: the journal writer is more than 1 second behind, or Postgres is unreachable (so admin changes fail). |
+| `DEGRADED` | Decisions are still served, but something needs attention: the journal writer is more than 1 second behind, a shard hangs (so many decisions are fallbacks), or Postgres is unreachable (so admin changes fail). |
 | `DOWN` | Decisions can't be served: a shard or the journal thread has died. |
 
 `recovery.progressPercent` grows with each hourly journal file. `recovery.tookMs` is the time for reading the journal only; the metric `prahari_recovery_duration_seconds` has every phase and the total. `postgres` is checked in the background every 2 seconds, so this open endpoint never waits for the database and can't be used to flood it. `decisionPort` is `OPEN` or `CLOSED`.
@@ -1358,7 +1358,7 @@ These are gaps the earlier docs left open. Each is the smallest sensible choice.
 20. **Publish config limits:** `timeLimitMs` 1–200. `fallbackThresholdPaise` ≥ 0. Missing config is copied from the active rule set.
 21. **Back-tests:** one job runs at a time, up to 10 wait in a queue (`429 JOB_QUEUE_FULL` beyond that), up to 50 rules per job, and the range is at most the journal retention. A `replayMode` choice (`AUTO`, `FACTS`). There is no forced `RECOMPUTE`: recorded values are what a recompute reproduces anyway (FR-41), only slower. Labels are a plain file name inside a configured folder. Results include up to 20 sample request IDs. A cancel endpoint exists.
 22. **Profile reload is synchronous** and returns the new version. A second reload while one is running gets `409`.
-23. **Health statuses** are `STARTING`, `UP`, `DEGRADED` and `DOWN`. `DEGRADED` means the journal is more than 1 s behind or Postgres is unreachable.
+23. **Health statuses** are `STARTING`, `UP`, `DEGRADED` and `DOWN`. `DEGRADED` means the journal is more than 1 s behind, a shard hangs or Postgres is unreachable.
 24. **V2 rollout has its own endpoint** (`PUT /rules/{id}/rollout`) that still creates a new rule version.
 25. **Requests with unknown fields are refused**, while clients must ignore unknown fields in answers. A typo in a publish would otherwise be ignored without a word.
 26. **"Active" means what the engine runs**, not the newest row in Postgres. The two differ only after a publish whose commit worked but whose answer got lost.

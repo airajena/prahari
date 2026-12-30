@@ -88,15 +88,17 @@ public final class Shard implements AutoCloseable {
     public boolean processOne() {
         ShardRequest request = queue.poll();
         if (request == null) {
+            long now = System.nanoTime();
+            stats.alive(now);
             state.sweepStep();
-            stats.hotKeys().tick(System.nanoTime());
+            stats.hotKeys().tick(now);
             boolean more = snapshotStep();
             stats.copyFrom(state, messages, errors);
             state.stepDone();
             return more;
         }
         long from = System.nanoTime();
-        stats.started(from);
+        stats.alive(from);
         current = request;
         if (messages % HotKeys.SAMPLE_EVERY == 0) {
             stats.hotKeys().sample(request); // now, because the caller may use the request again once it is answered
@@ -120,7 +122,8 @@ public final class Shard implements AutoCloseable {
             stats.copyFrom(state, messages, errors);
         }
         state.stepDone();
-        stats.finished(System.nanoTime() - from);
+        long end = System.nanoTime();
+        stats.finished(end, end - from);
         return true;
     }
 
@@ -216,7 +219,7 @@ public final class Shard implements AutoCloseable {
             return processOne();
         } catch (Throwable t) {
             failure = t;
-            stats.died();
+            stats.ended();
             if (current != null) {
                 current.answer(id, ShardRequest.Reply.DEAD);
             }
@@ -236,6 +239,7 @@ public final class Shard implements AutoCloseable {
             parker.stop();
             try {
                 thread.join();
+                stats.ended();
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }

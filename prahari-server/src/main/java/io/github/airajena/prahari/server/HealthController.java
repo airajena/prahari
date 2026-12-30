@@ -11,6 +11,8 @@ import org.springframework.web.bind.annotation.RestController;
 class HealthController {
 
     private static final long MAX_JOURNAL_LAG_MILLIS = 1_000;
+    /** The same as in the alert ShardHangs (11 §6). */
+    private static final long MAX_SHARD_SILENCE_NANOS = 500_000_000;
 
     enum Status {
         STARTING,
@@ -57,7 +59,7 @@ class HealthController {
             status = Status.DOWN;
         } else if (!port.isOpen()) {
             status = Status.STARTING; // warming up
-        } else if (lag > MAX_JOURNAL_LAG_MILLIS || !postgres.isUp()) {
+        } else if (lag > MAX_JOURNAL_LAG_MILLIS || !postgres.isUp() || aShardHangs(engine)) {
             status = Status.DEGRADED;
         }
         return ResponseEntity.status(status == Status.DOWN || status == Status.STARTING ? 503 : 200)
@@ -69,5 +71,15 @@ class HealthController {
                         engine.profiles().version(),
                         new Journal(lag),
                         database));
+    }
+
+    /** The others go on, but nearly every payment asks more than one shard. */
+    private static boolean aShardHangs(DecisionEngine engine) {
+        for (int i = 0; i < engine.shards().size(); i++) {
+            if (engine.shards().shard(i).stats().silentNanos() > MAX_SHARD_SILENCE_NANOS) {
+                return true;
+            }
+        }
+        return false;
     }
 }

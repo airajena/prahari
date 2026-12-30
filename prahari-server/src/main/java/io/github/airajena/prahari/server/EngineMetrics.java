@@ -194,14 +194,14 @@ class EngineMetrics implements MultiCollector {
         var alive = GaugeSnapshot.builder().name("prahari_shard_alive").help("0 if the shard died of a bug");
         var heartbeat = GaugeSnapshot.builder()
                 .name("prahari_shard_heartbeat_age_seconds")
-                .help("How long the shard has been busy with its current message");
+                .help("Time since the thread of the shard last gave a sign of life");
         for (Shard shard : shards) {
             alive.dataPoint(GaugeDataPointSnapshot.builder()
                     .value(shard.isAlive() ? 1 : 0)
                     .labels(label(shard))
                     .build());
             heartbeat.dataPoint(GaugeDataPointSnapshot.builder()
-                    .value(shard.stats().busyNanos() / 1e9)
+                    .value(shard.stats().silentNanos() / 1e9)
                     .labels(label(shard))
                     .build());
         }

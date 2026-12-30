@@ -56,7 +56,6 @@ class ShardStatsTest {
         assertThat(stats.sequence()).isEqualTo(5);
         assertThat(stats.keys()).isEqualTo(6);
         assertThat(stats.errors()).isZero();
-        assertThat(stats.busyNanos()).isZero();
         assertThat(LongStream.of(stats.serviceNanos().counts()).sum()).isEqualTo(5);
         assertThat(stats.serviceNanos().sum()).isPositive();
     }
@@ -150,9 +149,30 @@ class ShardStatsTest {
                 .addKey(USER, 1));
         reached.await();
         Thread.sleep(30);
-        assertThat(shard.stats().busyNanos()).isGreaterThan(20_000_000);
+        assertThat(shard.stats().silentNanos()).isGreaterThan(20_000_000);
         release.countDown();
         shard.close();
-        assertThat(shard.stats().busyNanos()).isZero();
+        assertThat(shard.stats().silentNanos()).as("it has ended").isZero();
+    }
+
+    @Test
+    void aShardWithNothingToDoGivesSignsOfLife() throws InterruptedException {
+        Shard shard = shard(FaultHooks.NONE);
+        assertThat(shard.stats().silentNanos()).as("not started").isZero();
+        shard.start();
+        Thread.sleep(600);
+        assertThat(shard.stats().silentNanos()).isLessThan(500_000_000);
+        shard.close();
+    }
+
+    /** A thread can also get stuck between two messages. Then no message is being worked on, but nothing moves. */
+    @Test
+    void aShardThatStopsBetweenTwoMessagesIsSilent() throws InterruptedException {
+        Shard shard = shard(FaultHooks.NONE);
+        step(shard, 1, PAYEES, T0, 1);
+        Thread.sleep(30);
+        assertThat(shard.stats().silentNanos()).isGreaterThan(20_000_000);
+        shard.processOne();
+        assertThat(shard.stats().silentNanos()).isLessThan(20_000_000);
     }
 }

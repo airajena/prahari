@@ -23,6 +23,7 @@ import java.sql.Statement;
 import java.util.TimeZone;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.context.ConfigurableApplicationContext;
@@ -272,6 +273,34 @@ class LifecycleTest {
             }
             awaitStatus(server, "UP");
             assertThat(server.publish().get("version").asLong()).isGreaterThan(2);
+        }
+    }
+
+    /** FM-SHD-2. The other shards go on, but half of the payments get a fallback, so "UP" would be a lie. */
+    @Test
+    void aHangingShardShowsInTheHealth() throws Exception {
+        CountDownLatch goOn = new CountDownLatch(1);
+        AtomicBoolean hang = new AtomicBoolean();
+        try (TestServer server = TestServer.start(database, data, new FaultHooks() {
+            @Override
+            public void beforeShardApply(int shardId) {
+                if (hang.compareAndSet(true, false)) {
+                    try {
+                        goOn.await();
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+            }
+        })) {
+            server.rule("ANY", "count(user, 1h) >= 0", "REVIEW", "LIVE");
+            server.publish();
+            awaitStatus(server, "UP");
+            hang.set(true);
+            assertThat(server.pay("p", "U1", "P1", 100).fallback()).isNotEqualTo(Fallback.NONE);
+            awaitStatus(server, "DEGRADED");
+            goOn.countDown();
+            awaitStatus(server, "UP");
         }
     }
 
