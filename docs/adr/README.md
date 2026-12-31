@@ -105,5 +105,6 @@ Links to design doc sections, requirement IDs and other ADRs.
 | [ADR-011](ADR-011-money-as-paise.md) | Money as `long` paise | Accepted |
 | [ADR-012](ADR-012-virtual-threads-for-requests.md) | Virtual threads for requests; platform threads for shards | Accepted |
 | [ADR-013](ADR-013-split-payees-exchange-sums.md) | The parts of a hot payee exchange sums; a payment asks only one | Accepted |
+| [ADR-014](ADR-014-backfill-adds-what-is-missing.md) | A backfill adds the difference between what a counter should be and what it is | Accepted |
 
 Unfamiliar words? See the [glossary](../glossary.md).

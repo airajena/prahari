@@ -261,6 +261,7 @@ Details of the on-disk format are in [06 Data and storage](06-data-and-storage.m
 - **Each record:** length, record type, payload, CRC32C checksum. Record types: `DECISION`, `OUTCOME` (§14.3) and `PAYEE_MERGE` (§14.2).
 - **A `DECISION` record holds:** global seq, receive time, request fields, the `(shardId, shardSeq)` list, all facts used (counter values, profile fields, request fields), rule-set version, profile version, decision, reasons, shadow matches, and latency.
 - **Group commit:** the writer thread drains its queue, writes a batch, and fsyncs every 5 ms or 256 records. **The response to the caller doesn't wait for fsync.** If the process crashes, up to ~5 ms of decisions might be missing from the journal (NFR-5). Counters rebuilt after the crash will be very slightly low. That's acceptable for risk counters, which approximate behaviour, unlike a money ledger, where it would not be acceptable. See [ADR-005](adr/ADR-005-journal-group-commit.md).
+- **Ready before the first answer:** creating a file takes several syncs, and Java runs new code slowly. So the first file is created, and the whole path to the disk is warmed up with a throwaway journal, before the decision port opens. Otherwise the first answers after a start wait in memory for 100 ms or more, and a crash at that moment loses all of them ([09](09-benchmark-plan.md) §7.3).
 - **Torn writes:** after a crash, the last record may be half-written. The reader checks the length and CRC, and stops at the first bad record at the *end* of the last segment. A bad record in the *middle* of a file is reported as corruption (FR-39).
 - **Why files and not Postgres or Kafka?** Appending to a local file is the fastest durable write available. Replay is a sequential read. There's no network and no extra system to run. Postgres keeps the low-volume, queryable data; the journal keeps the high-volume history.
 
@@ -387,7 +388,7 @@ A new counter starts at 0 when its rule is published. For a rule like "more than
 
 **The hard part: count every event exactly once, while new events arrive.** The shards count the new events; the job must count the ones before, and nothing twice. The obvious plan is to note for every shard at which event it began to count, and to fill in everything before that. It breaks easily: each shard begins at another moment, a counter can be dropped and come back, and a job that stopped half-way has filled some keys and not others.
 
-So the job does not look for a starting point. It reads the journal once and builds the counters **twice**:
+So the job does not look for a starting point. It reads the journal once and builds the counters **twice** ([ADR-014](adr/ADR-014-backfill-adds-what-is-missing.md)):
 
 ```
                        ┌──► counters as if they had always been kept ───┐

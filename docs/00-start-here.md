@@ -59,6 +59,7 @@ Read them in this order. The first four are the foundation. Everything else buil
 | 12 | [Security and privacy](12-security-and-privacy.md) | Threats and protections. |
 | 13 | [Implementation plan](13-implementation-plan.md) | Milestones for Version 1 and Version 2, with "done when" checks. |
 | 14 | [Multi-node design](14-multi-node-design.md) | How Prahari would run on many machines (designed, not built). |
+| 15 | [Three problems worth telling](15-three-problems.md) | The most interesting problems as a story. Needs none of the other documents. |
 | ADR | [Decision records](adr/) | One short file per important decision. |
 
 ---

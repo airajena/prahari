@@ -6,13 +6,13 @@
 
 | | |
 |---|---|
-| **Status** | Draft v1 |
+| **Status** | Reviewed against the finished Version 2 (§15) |
 | **Owner** | Aira Jena |
-| **Last updated** | 2026-12-24 |
+| **Last updated** | 2026-12-30 |
 | **Builds on** | [03 Design doc](03-design-doc.md), [06 Data and storage](06-data-and-storage.md), [07 Failure modes](07-failure-modes.md) |
 
 > **STATUS: DESIGNED, NOT BUILT.**
-> Nothing in this document is implemented. Prahari V1 and V2 run on **one machine** ([01 PRD](01-product-requirements.md) §6, non-goals). This document exists to show the single-machine design can grow, to keep V1 code from closing doors, and to prepare for system-design interview questions. Numbers here are rough estimates, not measurements.
+> Nothing in this document is implemented. Prahari V1 and V2 run on **one machine** ([01 PRD](01-product-requirements.md) §6, non-goals). This document exists to show the single-machine design can grow, to keep V1 code from closing doors, and to prepare for system-design interview questions. Numbers here are rough estimates, not measurements. [§15](#15-what-building-version-2-taught-this-design) says which of them have been checked since, and what this design had missed.
 
 ---
 
@@ -454,6 +454,25 @@ No cross-region calls on the decision path, because one round trip costs more th
 
 **Q: What would you build first?**
 Replication, before partitioning. For a risk engine, availability hurts first: one machine dying means every payment falls back. A primary plus a replica fixes that without any routing changes. Partitioning comes when memory or CPU runs out.
+
+---
+
+## 15. What building Version 2 taught this design
+
+This design was written before the code. Building one machine to the end showed where it was right, and what it had overlooked.
+
+| Topic | What this design says | What is known now |
+|---|---|---|
+| **What a replica receives** | "The same stream of events" (§7.2), and it means payments | **Not enough.** Since Version 2, four more things change counters and have a sequence number: outcomes that come later, the sums that the parts of a split payee exchange, the values that a backfill adds, and the rule-set change that creates or drops counters. A replica that gets only payments is wrong. It must get *every* numbered event of its partition. Recovery had to learn the same, event by event. |
+| **Building a new replica** | Snapshot, then the log from there on (§7.5) | **It works on one machine.** The counters of 200,000 users and a day of 5 million decisions are back in 0.95 s from snapshots, instead of 24 s from the whole journal ([09](09-benchmark-plan.md) entry 31). Copying the snapshot over the network comes on top. |
+| **Memory** | About 3.3 KB per user (§1) | Measured: 710 MB for 200,000 users with ten rules, so about **3.6 KB** per user, payees and devices included. The estimate holds. |
+| **Co-locating pairs with users** | Fewer places per decision (§4) | Measured on one machine: 2.98 shards per decision became 2.44, but the latency hardly changed ([09](09-benchmark-plan.md), Experiment 8). Inside one process a message costs almost nothing. Across machines each saved place is a saved network call, so the reason stays, but the measurement doesn't prove it. |
+| **Hot partitions** | Move a hot partition to a quiet machine (§3.2) | Moving doesn't help if a single payee is the problem. A split payee ([ADR-013](adr/ADR-013-split-payees-exchange-sums.md)) does, but its parts tell each other their sums 100 times per second. Between machines that would be network traffic, and one lost message must not make a part wrong. The parts of a payee should therefore stay on one machine, or exchange totals instead of differences. |
+| **Backfill** | Not mentioned | A new counter is filled from the journal ([ADR-014](adr/ADR-014-backfill-adds-what-is-missing.md)). With a log per partition, each partition can do that for itself, but only for the keys that it owns, and a move (§8) must not start in the middle of it. |
+| **The blocklist** | Not mentioned | It sits next to the profiles, in one process. It needs the same treatment as profiles (§10.3), and an entry must reach all machines within seconds. |
+| **What to build first** | Replication, before partitioning (§14) | Still right. The numbers make it clearer: one laptop answers 5,000 requests per second while its shards are nearly idle, so speed is not the reason for a second machine. The reason is that one machine can die. |
+
+**What nobody has tested:** leases, epochs, moving a partition and activating a rule set on all machines at once. These are the parts where systems usually break. Before any of it is built, it belongs into a simulation like the one of the crash tests ([08](08-test-plan.md)): random delays, lost messages and dead machines, repeatable from a seed.
 
 ---
 
