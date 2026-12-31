@@ -82,8 +82,8 @@ On top of each milestone's own list:
 | M17 | Backfill | V2 | M | ☑ |
 | M18 | LLM rule assistant and eval set | later | M | later |
 | M19 | Polished dashboards and alerts | V2 | S | ☑ |
-| M20 | Final write-up | V2 | M | ☐ |
-| — | **V2 complete** (tag `v2.0`) | | | ☐ |
+| M20 | Final write-up | V2 | M | ☑ |
+| — | **V2 complete** (tag `v2.0`) | | | ☑ |
 
 **Scope of Version 2** (decided 2026-12-30): everything except M18, the LLM rule assistant. It may come later as a project step of its own, and its section stays in this plan as a design. M14, M15 and M16 were built first, because they are the hard problems, then M13, M17 and M19.
 
@@ -139,23 +139,23 @@ flowchart TD
 **Read first:** [design §15](03-design-doc.md#15-tech-stack-and-repository-layout), [ADR-001](adr/ADR-001-java-and-gradle.md), [12 Security §7](12-security-and-privacy.md).
 
 **Tasks:**
-- [ ] Gradle (Kotlin DSL) multi-module build: `prahari-core`, `prahari-server`, `prahari-sim`, `prahari-bench`, plus `proto/`. Java 25 toolchain.
-- [ ] Shared dependency versions in one place (a Gradle version catalog).
-- [ ] Test libraries wired in: JUnit 5, jqwik, AssertJ. JaCoCo coverage report.
-- [ ] Formatting with Spotless (a Java formatter), checked in CI so style never comes up in review.
-- [ ] A build check that `prahari-core` has no Spring or web-framework dependency (NFR-13), for example an ArchUnit test.
-- [ ] GitHub Actions CI: build, test, formatting check, coverage report.
-- [ ] `deploy/docker-compose.yml` with Postgres, Prometheus, Grafana and Redis, published on `127.0.0.1` only, passwords from `.env`.
-- [ ] `.gitignore` (including `.env`, `logs/`, journal folders), `.env.example` with placeholders.
-- [ ] Secret scan (gitleaks) in CI and Dependabot config (NFR-11).
-- [ ] README stub with "how to build" and a link to `docs/`.
-- [ ] Empty `docs/adr/` with the ADR template.
+- [x] Gradle (Kotlin DSL) multi-module build: `prahari-core`, `prahari-server`, `prahari-sim`, `prahari-bench`, plus `proto/`. Java 25 toolchain.
+- [x] Shared dependency versions in one place (a Gradle version catalog).
+- [x] Test libraries wired in: JUnit, jqwik, AssertJ. JaCoCo coverage report.
+- [x] Formatting with Spotless (a Java formatter), checked in CI so style never comes up in review.
+- [x] A build check that `prahari-core` has no Spring or web-framework dependency (NFR-13), for example an ArchUnit test.
+- [x] GitHub Actions CI: build, test, formatting check, coverage report.
+- [x] `deploy/docker-compose.yml` with Postgres, Prometheus, Grafana and Redis, published on `127.0.0.1` only, passwords from `.env`.
+- [x] `.gitignore` (including `.env`, `logs/`, journal folders), `.env.example` with placeholders.
+- [x] Secret scan (gitleaks) in CI and Dependabot config (NFR-11).
+- [x] README stub with "how to build" and a link to `docs/`.
+- [x] Empty `docs/adr/` with the ADR template.
 
 **Done when:**
-- [ ] `./gradlew build` passes locally and in CI.
-- [ ] `docker compose up` starts all four services, and Postgres accepts a connection.
-- [ ] A deliberately misformatted file fails CI; a test commit with a fake secret fails the secret scan (NFR-11).
-- [ ] Adding a Spring dependency to `prahari-core` fails the build (NFR-13).
+- [x] `./gradlew build` passes locally and in CI.
+- [x] `docker compose up` starts all four services, and Postgres accepts a connection.
+- [x] A deliberately misformatted file fails CI; a test commit with a fake secret fails the secret scan (NFR-11).
+- [x] Adding a Spring dependency to `prahari-core` fails the build (NFR-13).
 
 **Demo:** a merged PR with a green CI run; `docker compose ps` showing healthy services.
 
@@ -170,23 +170,23 @@ flowchart TD
 **Read first:** [design §7](03-design-doc.md#7-counters-in-detail), [ADR-010](adr/ADR-010-twelve-bucket-windows.md), [ADR-011](adr/ADR-011-money-as-paise.md), [08 Test plan](08-test-plan.md).
 
 **Tasks:**
-- [ ] Window as a ring of 12 buckets; 1-minute, 1-hour and 24-hour windows (5 s, 5 min, 2 h buckets). Bucket boundaries line up with multiples of the bucket size from the Unix epoch ([08 Test plan](08-test-plan.md) D-2).
-- [ ] Bucket chosen from the **event timestamp**, never the wall clock. Rollover when a later event arrives; stale buckets zeroed before reuse.
-- [ ] Out-of-order events: older than the newest bucket but inside the window go into their correct bucket; older than the whole window are dropped and counted.
-- [ ] Counter types: count, sum (in paise, `long`), distinct (per-bucket sets of 64-bit hashes, capped at 10,000 per key, reports `saturated`).
-- [ ] Entity keys `user`, `device`, `payee` and pair `user→payee`, hashed to 64-bit values; primitive-keyed map (Agrona or fastutil).
-- [ ] "Read then add" as one operation: return values before the event, then apply it.
-- [ ] A **reference implementation**: a deliberately simple, slow version (for example a list of events, filtered with the same bucket boundaries). It must use the same 12-bucket precision as the real one, otherwise the two will disagree by design.
-- [ ] jqwik property tests: random event sequences (including out-of-order ones), compare real vs reference after every event.
-- [ ] A first JMH micro-benchmark for update + read.
+- [x] Window as a ring of 12 buckets; 1-minute, 1-hour and 24-hour windows (5 s, 5 min, 2 h buckets). Bucket boundaries line up with multiples of the bucket size from the Unix epoch ([08 Test plan](08-test-plan.md) D-2).
+- [x] Bucket chosen from the **event timestamp**, never the wall clock. Rollover when a later event arrives; stale buckets zeroed before reuse.
+- [x] Out-of-order events: older than the newest bucket but inside the window go into their correct bucket; older than the whole window are dropped and counted.
+- [x] Counter types: count, sum (in paise, `long`), distinct (per-bucket sets of 64-bit hashes, capped at 10,000 per key, reports `saturated`).
+- [x] Entity keys `user`, `device`, `payee` and pair `user→payee`, hashed to 64-bit values; primitive-keyed map (Agrona or fastutil).
+- [x] "Read then add" as one operation: return values before the event, then apply it.
+- [x] A **reference implementation**: a deliberately simple, slow version (for example a list of events, filtered with the same bucket boundaries). It must use the same 12-bucket precision as the real one, otherwise the two will disagree by design.
+- [x] jqwik property tests: random event sequences (including out-of-order ones), compare real vs reference after every event.
+- [x] A first JMH micro-benchmark for update + read.
 
 **Done when:**
-- [ ] Count, sum and distinct work for all four key kinds (FR-14, FR-15): unit tests.
-- [ ] Property test: thousands of random sequences, real and reference always agree, for all three windows (FR-16).
-- [ ] Read-then-add returns history before the event (FR-17): unit test.
-- [ ] Distinct counter caps at 10,000 and reports saturated (FR-21): unit test.
-- [ ] Events older than the window are dropped and counted: unit test.
-- [ ] Update and read paths allocate nothing (NFR-7): allocation test (JFR or an allocation-counting test harness).
+- [x] Count, sum and distinct work for all four key kinds (FR-14, FR-15): unit tests.
+- [x] Property test: thousands of random sequences, real and reference always agree, for all three windows (FR-16).
+- [x] Read-then-add returns history before the event (FR-17): unit test.
+- [x] Distinct counter caps at 10,000 and reports saturated (FR-21): unit test.
+- [x] Events older than the window are dropped and counted: unit test.
+- [x] Update and read paths allocate nothing (NFR-7): allocation test (JFR or an allocation-counting test harness).
 
 **Demo:** the property tests running thousands of cases green; a JMH number for one update + read.
 
@@ -808,14 +808,19 @@ Each V2 milestone adds one advanced feature on top of a finished, measured V1.
 **Goal:** V2 results measured, documented and presented as clearly as V1.
 
 **Tasks:**
-- [ ] V2 benchmarks: snapshot vs full-replay recovery, hot key before/after, outcome lag.
-- [ ] Update README, ADRs and the [multi-node design](14-multi-node-design.md) with what was learned.
-- [ ] A blog-style write-up of the two or three most interesting problems.
-- [ ] Final resume bullets from measured numbers.
+- [x] V2 benchmarks: snapshot vs full-replay recovery, hot key before/after, outcome lag.
+- [x] Update README, ADRs and the [multi-node design](14-multi-node-design.md) with what was learned.
+- [x] A blog-style write-up of the two or three most interesting problems.
+- [x] Final resume bullets from measured numbers.
 
 **Done when:**
-- [ ] All V2 FR/NFR checks green (FR-45, FR-52–57, NFR-9).
-- [ ] V2 results published with reproduce scripts.
+- [x] All V2 FR/NFR checks green (FR-45, FR-52–57, NFR-9).
+- [x] V2 results published with reproduce scripts.
+
+**What came out of it:**
+- The write-up: [three problems worth telling](15-three-problems.md).
+- Outcomes reach the counters about 9 ms after they were sent (p99, [09](09-benchmark-plan.md) Experiment 12).
+- A fault that had been there since M9: right after a start, answers went out before the journal could write. A crash test that failed only on CI led to it ([09](09-benchmark-plan.md) §7.3).
 
 **Demo:** the write-up.
 
@@ -831,12 +836,12 @@ Each V2 milestone adds one advanced feature on top of a finished, measured V1.
 
 "Done" for Prahari means a stranger can understand it, run it and check every claim. The project is done when:
 
-- [ ] **All V1 FR and NFR checks are green** in CI (and all V2 ones, for V2).
-- [ ] **Benchmark results are published** in the [benchmark plan](09-benchmark-plan.md), each with a script that reproduces it and the recorded hardware, JDK and flags (NFR-12).
-- [ ] **The README has** an architecture diagram, the key charts, a "how to run" section that works from a clean machine, and an honest "limits" section.
-- [ ] **ADRs are up to date.** Every decision that changed during building has a new ADR.
-- [ ] **Docs match the code.** The design doc describes what was built, not what was first planned.
-- [ ] **Honest resume bullets are drafted from measured numbers.** Every number on the resume appears in the benchmark results. "p99 of 2.8 ms at 5,000 req/s on a laptop, with reproduce scripts" beats "blazing-fast, highly scalable".
+- [x] **All V1 FR and NFR checks are green** in CI (and all V2 ones, for V2).
+- [x] **Benchmark results are published** in the [benchmark plan](09-benchmark-plan.md), each with a script that reproduces it and the recorded hardware, JDK and flags (NFR-12).
+- [x] **The README has** an architecture diagram, the key charts, a "how to run" section that works from a clean machine, and an honest "limits" section.
+- [x] **ADRs are up to date.** Every decision that changed during building has a new ADR.
+- [x] **Docs match the code.** The design doc describes what was built, not what was first planned.
+- [x] **Honest resume bullets are drafted from measured numbers.** Every number on the resume appears in the benchmark results. "p99 of 2.8 ms at 5,000 req/s on a laptop, with reproduce scripts" beats "blazing-fast, highly scalable".
 
 ---
 

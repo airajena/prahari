@@ -287,6 +287,17 @@ Unless stated otherwise: engine-only level, 5,000 req/s, standard rule set, 5 ru
 | **Result, slowed shards** (same data) | **Confirmed, in the model.** The usual traffic keeps the busiest shard 80.6% busy, p99 is 2.3 ms. With the hot payee that shard is at 98.9%, its queue is full (4,099 messages) and **77% of all requests end in a fallback**. With the split payee there are **no fallbacks**, p99 is 2.1 ms and the shard is 80.5% busy, as with the usual traffic. |
 | **What it means** | Splitting works, but at these rates a laptop does not need it. The first try slowed the shards by 40 µs: the hot shard was 62% busy instead of 41%, and p99 showed no clear difference. The delay was then raised until one shard was not enough, because that is the case that splitting is for. |
 
+### Experiment 12: how long until an outcome counts (V2)
+
+| | |
+|---|---|
+| **Hypothesis** | A decision knows about a failed payment well within a second, at any rate that one machine sees. After a pause, the feed catches up much faster than new outcomes arrive. |
+| **Setup** | The whole server with Kafka in Docker, all on one laptop, 3 runs. 100, 1,000 and 5,000 outcomes per second for 12 seconds each. About 20 times per second one of them is the first failure of a new user, and that user asks for a decision again and again until the answer changes. Then 200,000 outcomes as fast as Kafka takes them. |
+| **Metric** | Time from sending an outcome until the first decision that knows it: p50, p99, longest. Outcomes counted per second when many wait. |
+| **Chart** | None: three rates, three numbers. |
+| **Result** ([data](../prahari-bench/results/2026-12-31-outcomes/summary.md)) | **Confirmed.** p50 is 5 to 7 ms and p99 about 9 ms at every rate; the longest of about 2,300 took 20 ms. Up to 5 ms of this is the sender, which collects messages before it sends them. Many at once: **38,000 per second**, so a pause of one hour at 1,000 per second is made up for in about 1.6 minutes. |
+| **What it means** | The feed is not what makes a chargeback late: the bank is, by hours or days. The numbers are for a Kafka with one broker on the same machine. A real one with copies on other machines is slower. Each p99 comes from about 260 values, so it is the third longest of them: a size, not a precise number. |
+
 ---
 
 ## 5. Allocation profiling and GC logs
@@ -402,6 +413,8 @@ Fill this in as results come in. Never delete an old entry; if a number turns ou
 | 31 | 2026-12-30 | **NFR-9**, recovery with and without snapshots, 3 runs each | [2026-12-30-recovery-snapshots](../prahari-bench/results/2026-12-30-recovery-snapshots/summary.md) | A day of 5,011,200 decisions: **24.3 s** by full replay (23.4 to 26.8), **0.95 s** from snapshots (0.94 to 1.08). | **Pass** (5x): about 25x |
 | 32 | 2026-12-30 | What snapshots cost while decisions are made, 3 runs each, engine only | [2026-12-30-snapshots](../prahari-bench/results/2026-12-30-snapshots/summary.md) | One message waits 0.10 ms (median) and at most 0.31 ms for a snapshot. p99 unchanged with a snapshot of every shard every 3 s. | At 20,000/s without snapshots the sender was late in one run, so that number is an upper limit |
 | 33 | 2026-12-30 | **FR-57**, Experiment 11, one payee with 60% of all payments, 3 runs each, engine only | [2026-12-30-hotkeys](../prahari-bench/results/2026-12-30-hotkeys/summary.md) | Real shards: no difference in p99 (56 to 66 µs), the hot shard is 1.9% busy. Shards slowed by 80 µs: **77% fallbacks** with the hot payee, **none** when it is split. | The slowed shards are a model. In some runs the sender was late, so those latencies are upper limits |
+| 34 | 2026-12-31 | **NFR-5** again, 40 kills, half of them within 100 ms of the first answer, after the change in §7.3 | Test output | 39,243 answers, 123 not in the journal. Oldest lost answer before the kill: median 0 ms, **max 3.0 ms**. The real server (`ServerCrashTest`), 10 kills, 20,284 answers: median 0.2 ms, **max 2.8 ms**. | **Pass** (10 ms). Entry 10 had a max of 10.03 ms |
+| 35 | 2026-12-31 | Experiment 12, how long until an outcome counts, 3 runs, whole server with Kafka | [2026-12-31-outcomes](../prahari-bench/results/2026-12-31-outcomes/summary.md) | p50 **5.1 to 7.0 ms**, p99 **8.6 to 9.6 ms** at 100 to 5,000 outcomes/s, longest 20 ms. 200,000 at once: **38,176 per second**. | Kafka on the same machine, one broker |
 
 ### 7.3 Surprises
 
@@ -432,6 +445,7 @@ Things that didn't match the hypothesis. These make the best interview stories, 
 | 2026-12-29 | Redis in Docker | Slower by one network round trip | Standing still for up to 1.5 s | Not Redis: Docker's small virtual machine ran out of memory because of the benchmark's own heap. Then another program that kept 4 processors busy did the same. Redis' own slow log told them apart. |
 | 2026-12-29 | Our own probe | Reading the processor load costs nothing | The first call took up to 4 s on Windows, on the sender's thread, just when measuring began | Found because sender lag is part of every result. It now runs before the warm-up. |
 | 2026-12-29 | Experiment 2 | Shards beat locks | Equal, and a plain concurrent map has 2.6 times the throughput | See Experiment 2. The design stays for the order of events, not for speed. |
+| 2026-12-31 | NFR-5, a crash test that failed twice on a CI machine | A slow disk there | A real fault: after every start, Prahari answered before its journal could write | The oldest lost answers were about 300 ms old, and 300 ms is the shortest time that the test let a process live. That pointed at the start, and measuring confirmed it. The first record had to wait until a file was created and synced, by code that had never run before. On Linux with 4 processors the first sync came 74 to 168 ms after the first answer, and with 1 processor a kill lost up to 400 ms. The warm-up had left the journal out on purpose. Now it includes one, and the first file exists before the port opens: 22 early kills lost at most 4.5 ms, with 1 processor too. My first explanation, the disk, was wrong: a probe beside the test had measured 4.4 ms for its slowest flush. |
 
 ### 7.4 Target changes
 
@@ -459,7 +473,17 @@ A resume line is a claim. It should survive the follow-up question "how did you 
 
 > Found and removed a 145 ms stall and a distinct count that slowed down 350 times for large merchants, using my own benchmarks; compared shards, locks and a concurrent map, and kept shards for replay, not for speed.
 
-Why it's good: the number has conditions (rate, hardware, method), the comparison is against a real alternative measured the same way, and "single-node" sets scope honestly. Every part can be backed by a result folder.
+> Cut crash recovery from **24 s to under 1 s** with snapshots that are taken while decisions go on and hold up a message by at most 0.3 ms.
+
+> Fed payment outcomes back from Kafka so that each counts **exactly once**, also when the process is killed in between: the journal, not Kafka, remembers where to go on. A decision knows an outcome about **9 ms (p99)** after it was sent, at 5,000 outcomes/s with Kafka on the same machine.
+
+> Traced a crash test that failed only now and then to a real fault: right after a start, answers went out before the journal could write, so a kill at that moment lost all of them. After the fix, 40 kills lost at most the **last 3 ms**, half of them right after a start.
+
+> Rehearsed 17 alerts by breaking the system on purpose, and found a frozen thread that monitoring showed as healthy while half of all payments skipped the rules.
+
+Pick three or four. The first two say what it is, and the rest depends on the job.
+
+Why they are good: the number has conditions (rate, hardware, method), the comparison is against a real alternative measured the same way, and "single-node" sets scope honestly. Every part can be backed by a result folder.
 
 **A bad example:**
 

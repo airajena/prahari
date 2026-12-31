@@ -31,13 +31,13 @@ flowchart LR
 1. **Counters in memory, one owner per shard.** "Payments of this user in the last hour" is a few memory reads, not a network call. Only one thread ever touches a shard, so its events have one clear order.
 2. **Exact replay.** Every decision is journaled with its number in each shard. Replaying the journal rebuilds exactly what each past decision saw, so a back-test of a new rule is honest and a crash loses at most a few milliseconds. Checked on every build: 400,000 decisions, 0 differences.
 3. **A small rule language**, type-checked and compiled when a rule is published: `device.is_new && txn.amount > 10000`. It cannot run code.
-4. **Safe live changes.** Rules and profiles are swapped as a whole while traffic flows. A new rule can run in shadow first, where it is only counted.
+4. **Safe live changes.** Rules and profiles are swapped as a whole while traffic flows. A new rule can run in shadow first, where it is only counted, and then go live for 5% of the users before it goes live for all. If it needs a counter that nobody kept until now, a job fills that counter from the journal.
 5. **It hears what became of the payments.** Failures, chargebacks and confirmed frauds come through Kafka, some of them hours late. Each counts exactly once, in the window in which it happened, also if Prahari is killed in between. A confirmed fraud puts the device and the payee on a blocklist.
 6. **Always an answer.** Too slow or too full? Prahari answers from a simple fallback policy within its time limit, 20 ms by default, instead of making the payment wait.
 
 ## Results
 
-Measured on a laptop (Intel i5-11400H, 6 cores, Windows 11, Java 25) that also ran the load generator. 200,000 simulated users, ten rules. Requests are sent on a fixed schedule and timed from when they *should* have been sent, so a stall counts for everybody who had to wait. Median of five runs, or of three for snapshots and the giant payee.
+Measured on a laptop (Intel i5-11400H, 6 cores, Windows 11, Java 25) that also ran the load generator. 200,000 simulated users, ten rules. Requests are sent on a fixed schedule and timed from when they *should* have been sent, so a stall counts for everybody who had to wait. Median of five runs, or of three for snapshots, outcomes and the giant payee.
 
 | What | Result | Target |
 |---|---|---|
@@ -46,6 +46,8 @@ Measured on a laptop (Intel i5-11400H, 6 cores, Windows 11, Java 25) that also r
 | Highest rate that held in every run, whole server | 5,000 requests/s (10,000 in 4 of 5 runs) | |
 | Recovery from a day with 5 million decisions | **22 s** | < 60 s |
 | The same with snapshots of the counters every 5 minutes | **0.95 s** | 5x faster |
+| From a payment's outcome in Kafka to the first decision that knows it, at 5,000 outcomes/s | p50 5.8 ms, **p99 9.6 ms** | |
+| Decisions lost when the process is killed, 40 kills, engine only | at most the last **3 ms** | ≤ 10 ms |
 | Memory for the counters of 200,000 users | **710 MB** | < 2 GB |
 
 ![Latency by request rate, engine only](prahari-bench/results/2026-12-30-engine/charts/latency.svg)
@@ -65,10 +67,10 @@ Measured on a laptop (Intel i5-11400H, 6 cores, Windows 11, Java 25) that also r
 All numbers, what surprised me and how it was measured: [docs/09-benchmark-plan.md](docs/09-benchmark-plan.md). To repeat one, with `JAVA_HOME` set to a JDK 25:
 
 ```bash
-prahari-bench/scripts/run.sh engine     # or grpc, redis, locks, gc, queues, shards, publish, commit, pairs, recovery, snapshots, hotkeys, backtest
+prahari-bench/scripts/run.sh engine     # or grpc, redis, locks, gc, queues, shards, publish, commit, pairs, recovery, snapshots, hotkeys, outcomes, backtest
 ```
 
-> Status: **Version 1 is complete.** What comes next is in [docs/13-implementation-plan.md](docs/13-implementation-plan.md). New here? Start with [docs/00-start-here.md](docs/00-start-here.md).
+> Status: **Version 2 is complete.** How it was built, step by step: [docs/13-implementation-plan.md](docs/13-implementation-plan.md). Short on time? Read [three problems worth telling](docs/15-three-problems.md). Want all of it? Start with [docs/00-start-here.md](docs/00-start-here.md).
 
 ## Build and run
 
@@ -193,6 +195,7 @@ Both APIs: [docs/05-api-spec.md](docs/05-api-spec.md).
 | [12 Security](docs/12-security-and-privacy.md) | Threat model |
 | [13 Implementation plan](docs/13-implementation-plan.md) | Milestones for V1 and V2 |
 | [14 Multi-node design](docs/14-multi-node-design.md) | How it would scale out (designed, not built) |
+| [15 Three problems](docs/15-three-problems.md) | The most interesting problems, told as a story |
 | [ADRs](docs/adr/README.md) | Why each major decision was made |
 
 ## Tech stack
