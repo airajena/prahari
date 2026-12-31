@@ -92,7 +92,7 @@ final class EngineTarget implements Target {
                         engine.nowMicros(),
                         snapshotWatch);
         engine.start();
-        journal.start();
+        journal.start(engine.nowMicros());
         if (snapshots != null) {
             snapshots.start();
         }

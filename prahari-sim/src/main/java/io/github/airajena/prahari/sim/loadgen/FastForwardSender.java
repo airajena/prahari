@@ -50,7 +50,7 @@ public final class FastForwardSender implements Sender {
                 Duration.ofDays(1),
                 startMicros,
                 SnapshotListener.NONE);
-        journal.start();
+        journal.start(startMicros);
     }
 
     /** Writes a snapshot of every shard as it is now into the folder {@code snapshots} of the journal. */

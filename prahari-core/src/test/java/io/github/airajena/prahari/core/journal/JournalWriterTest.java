@@ -110,6 +110,28 @@ class JournalWriterTest {
         return LongStream.range(from, to).boxed().toList();
     }
 
+    /** Otherwise the first answers would wait in memory for the file, and a crash would lose them all. */
+    @Test
+    void theFirstFileIsOnDiskBeforeTheStartIsOver() throws IOException {
+        writer.start(HOUR + 5);
+        disk.cutPower();
+        assertThat(SegmentName.list(dir)).containsExactly(new SegmentName(HOUR, 0));
+        assertThat(Files.size(new SegmentName(HOUR, 0).in(dir))).isEqualTo(SegmentHeader.BYTES);
+        writer.close();
+    }
+
+    @Test
+    void aStartOnAFullDiskIsTriedAgain() throws IOException {
+        disk.full = true;
+        writer.start(HOUR);
+        assertThat(failures).hasSize(1);
+        disk.full = false;
+        handOver(0, 3);
+        passMillis(1_000);
+        writer.close();
+        assertThat(read(dir).decisions).hasSize(3);
+    }
+
     @Test
     void syncsFiveMillisecondsAfterTheOldestRecord() {
         handOver(0, 1);

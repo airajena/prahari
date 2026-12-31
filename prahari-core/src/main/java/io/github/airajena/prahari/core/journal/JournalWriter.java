@@ -116,10 +116,17 @@ public final class JournalWriter implements AutoCloseable {
         heldFromMicros = micros;
     }
 
-    public synchronized void start() {
+    /**
+     * Creates the first file and starts the thread. Creating a file takes several syncs. If the first record had
+     * to wait for them, a crash right after the start would lose far more than the last few milliseconds.
+     *
+     * @param nowMicros the receive time that a request would get now
+     */
+    public synchronized void start(long nowMicros) {
         if (thread != null) {
             throw new IllegalStateException("journal writer already started");
         }
+        open(SegmentName.hourOf(nowMicros), nowMicros); // if this fails, the thread tries again
         running = true;
         thread = Thread.ofPlatform().name("prahari-journal").daemon(true).start(this::loop);
     }
@@ -187,7 +194,7 @@ public final class JournalWriter implements AutoCloseable {
             closeFile();
         }
         // A record that comes late, just after the hour, goes into the newer file.
-        if (file == null && !open(Math.max(hour, hourStart))) {
+        if (file == null && !open(Math.max(hour, hourStart), next.receiveMicros())) {
             return false;
         }
         if (unsynced == 0 || next.handedOffNanos() - oldestHandedOff < 0) {
@@ -216,7 +223,7 @@ public final class JournalWriter implements AutoCloseable {
         return true;
     }
 
-    private boolean open(long hour) {
+    private boolean open(long hour, long createdMicros) {
         try {
             JournalRetention.sweep(
                     config.dir(), hour, config.retention(), heldFromMicros, files.space(config.dir()), listener);
@@ -229,8 +236,7 @@ public final class JournalWriter implements AutoCloseable {
             hourStart = hour;
             syncedBytes = 0;
             ByteBuffer header = ByteBuffer.allocate(SegmentHeader.BYTES).order(ByteOrder.LITTLE_ENDIAN);
-            long created = next == null ? hour : next.receiveMicros();
-            new SegmentHeader(hour, created, bootId, shardCount).encode(header);
+            new SegmentHeader(hour, createdMicros, bootId, shardCount).encode(header);
             file.write(header.flip());
             file.force();
             syncedBytes = SegmentHeader.BYTES;
@@ -314,7 +320,7 @@ public final class JournalWriter implements AutoCloseable {
 
     private boolean retry() {
         failed = false;
-        return unsynced == 0 || (open(hourStart) && commit());
+        return unsynced == 0 || (open(hourStart, next == null ? hourStart : next.receiveMicros()) && commit());
     }
 
     private void closeFile() {

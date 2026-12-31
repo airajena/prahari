@@ -47,9 +47,9 @@ class JournalCrashTest {
         for (int run = 0; run < runs; run++) {
             List<Answer> answers = new ArrayList<>();
             DiskProbe disk = new DiskProbe(probeDir.resolve("probe"));
-            long killedAt = runAndKill(300 + random.nextInt(700), answers);
+            // Every other process dies right after its first answer, when the most is still being set up.
+            long killedAt = runAndKill(run % 2 == 0 ? random.nextInt(100) : 300 + random.nextInt(700), answers);
             long slowestFlush = disk.stopAndGetSlowestNanos() / 1_000;
-            assertThat(answers).hasSizeGreaterThan(100);
 
             Journals.Contents journal = Journals.read(dir);
             assertThat(journal.damage).noneMatch(d -> d.kind() == JournalReader.Damage.Kind.CORRUPTION);
@@ -76,6 +76,7 @@ class JournalCrashTest {
                     .as("oldest lost answer, µs before the kill; the slowest flush took %d µs", slowestFlush)
                     .isLessThan(ALLOWED_LOSS_MICROS + slowestFlush);
         }
+        assertThat(answered).isGreaterThan(100);
         losses.sort(null);
         System.out.printf(
                 "crash test: %d kills, %d answers, %d missing; oldest lost answer before the kill: median %d µs, max %d µs%n",

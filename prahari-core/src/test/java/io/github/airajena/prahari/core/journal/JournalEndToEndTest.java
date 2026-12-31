@@ -63,7 +63,7 @@ class JournalEndToEndTest {
         DecisionEngine engine = Engines.engine(RULES, clock);
         engine.start();
         JournalWriter writer = writer(engine);
-        writer.start();
+        writer.start(engine.nowMicros());
         DecisionRequest request = new DecisionRequest(
                 "r2", Checkpoint.PAYMENT, "U1", "D1", "P1", 150_000, "5411", true, true, 99, Map.of("app", "4.2"));
         Decision first = engine.decide(payment("r1", "U1", "P1", 100));
@@ -115,7 +115,7 @@ class JournalEndToEndTest {
         DecisionEngine engine = Engines.engine(RULES, clock, 4_096, 65_536, FaultHooks.NONE);
         engine.start();
         JournalWriter writer = writer(engine);
-        writer.start();
+        writer.start(engine.nowMicros());
         Map<Long, Decision> answers = new HashMap<>();
         try (ExecutorService callers = Executors.newVirtualThreadPerTaskExecutor()) {
             List<Future<Decision>> all = new java.util.ArrayList<>();
@@ -157,7 +157,7 @@ class JournalEndToEndTest {
         DecisionEngine engine = Engines.engine(RULES, clock, 64, 8, stall);
         engine.start();
         JournalWriter writer = writer(engine);
-        writer.start();
+        writer.start(engine.nowMicros());
         for (int i = 0; i < 20; i++) {
             Fallback fallback = engine.decide(payment("r" + i, "U1", "P1", 100)).fallback();
             assertThat(fallback).isEqualTo(i < 8 ? Fallback.NONE : Fallback.FALLBACK_OVERLOAD);

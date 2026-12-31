@@ -76,7 +76,7 @@ public final class JournalBenchmark {
         JournalQueue queue = new JournalQueue(QueueType.DEFAULT, 65_536, FaultHooks.NONE);
         JournalConfig config = new JournalConfig(dir, Duration.ofMillis(5), batch, Duration.ofDays(7));
         JournalWriter writer = new JournalWriter(queue, config, 6, 1, listener);
-        writer.start();
+        writer.start(typical.receiveMicros());
         long start = System.nanoTime();
         for (int i = 0; i < records; i++) {
             if (perSecond > 0) {

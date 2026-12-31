@@ -121,7 +121,7 @@ public final class CrashDemo {
                     new MonotonicClock(0).nowMicros(),
                     JournalListener.NONE);
             engine.start();
-            writer.start();
+            writer.start(engine.nowMicros());
             Traffic traffic = new Traffic(population, TrafficConfig.of(7, 2_000, Duration.ofSeconds(100)));
             System.out.println("ready");
             OpenLoopSender sender = new OpenLoopSender(request -> Answer.of(engine.decide(request)));

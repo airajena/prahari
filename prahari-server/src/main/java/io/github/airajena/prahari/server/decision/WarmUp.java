@@ -5,6 +5,9 @@ import io.github.airajena.prahari.core.decision.DecisionEngine;
 import io.github.airajena.prahari.core.decision.EngineConfig;
 import io.github.airajena.prahari.core.decision.MonotonicClock;
 import io.github.airajena.prahari.core.decision.Sequencer;
+import io.github.airajena.prahari.core.journal.JournalConfig;
+import io.github.airajena.prahari.core.journal.JournalListener;
+import io.github.airajena.prahari.core.journal.JournalWriter;
 import io.grpc.ManagedChannel;
 import io.grpc.Server;
 import io.grpc.StatusRuntimeException;
@@ -14,6 +17,7 @@ import io.micrometer.prometheusmetrics.PrometheusMeterRegistry;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -23,6 +27,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
+import org.springframework.util.FileSystemUtils;
 import prahari.grpc.v1.Checkpoint;
 import prahari.grpc.v1.DecideRequest;
 import prahari.grpc.v1.DecisionServiceGrpc;
@@ -31,8 +36,9 @@ import prahari.grpc.v1.DecisionServiceGrpc;
  * Makes some thousand calls before the decision port opens. Java first runs new code slowly and compiles
  * it once it is used a lot, so without this the first callers would run into the time limit.
  *
- * <p>The calls take the same way as real ones, network included, but to an engine that is thrown away
- * afterwards. So they reach neither the real counters nor the journal.
+ * <p>The calls take the same way as real ones, network included, but to an engine and a journal that are
+ * thrown away afterwards. So they reach neither the real counters nor the real journal. The journal is part
+ * of it because its first records would otherwise reach the disk 100 ms late, and a crash would lose them.
  */
 @Component
 public class WarmUp {
@@ -48,8 +54,11 @@ public class WarmUp {
         this.requests = requests;
     }
 
-    /** @param real the engine whose rules and profiles to use */
-    public void run(DecisionEngine real) throws IOException, InterruptedException {
+    /**
+     * @param real the engine whose rules and profiles to use
+     * @param dir for the journal of the warm-up, on the same disk as the real one; deleted afterwards
+     */
+    public void run(DecisionEngine real, Path dir) throws IOException, InterruptedException {
         if (requests == 0) {
             return;
         }
@@ -64,8 +73,11 @@ public class WarmUp {
                 real.profiles(),
                 new Sequencer(new MonotonicClock(0), 0),
                 FaultHooks.NONE);
+        FileSystemUtils.deleteRecursively(dir); // left behind if the last start was killed
+        JournalWriter journal = new JournalWriter(
+                engine.journal(), JournalConfig.in(dir), engine.shards().size(), 0, JournalListener.NONE);
         engine.start();
-        Thread journal = Thread.ofVirtual().start(() -> throwAwayRecords(engine));
+        journal.start(engine.nowMicros());
         // Of the same type as the real one, so that the compiled code fits.
         var metrics = new PrometheusMeterRegistry(PrometheusConfig.DEFAULT);
         Server server = DecisionPort.builder(
@@ -96,20 +108,17 @@ public class WarmUp {
             channel.shutdownNow();
             server.shutdownNow().awaitTermination();
             engine.close();
-            journal.interrupt();
+            try {
+                journal.close();
+                FileSystemUtils.deleteRecursively(dir);
+            } catch (IOException e) {
+                LOG.warn("warm_up_journal_failed: {}", e.toString()); // the real one reports a broken disk
+            }
         }
         LOG.info(
                 "warm_up_done: {} calls in {} ms",
                 Math.min(next.get(), requests),
                 TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - from));
-    }
-
-    private static void throwAwayRecords(DecisionEngine engine) {
-        while (!Thread.currentThread().isInterrupted()) {
-            if (engine.journal().poll() == null) {
-                engine.journal().awaitRecord(1_000_000);
-            }
-        }
     }
 
     private static DecideRequest request(int n, List<String> users, List<String> payees) {

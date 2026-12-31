@@ -32,8 +32,8 @@ public final class TestJournal {
         this.writer = new JournalWriter(queue, JournalConfig.in(dir), shardCount, bootId, listener, disk, nanoTime);
     }
 
-    public void start() {
-        writer.start();
+    public void start(long nowMicros) {
+        writer.start(nowMicros);
     }
 
     /** One step of a writer that was not started. */

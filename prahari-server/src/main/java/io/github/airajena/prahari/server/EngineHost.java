@@ -106,7 +106,7 @@ public class EngineHost {
                 bootId,
                 new SnapshotMetrics(metrics, config.shardCount()));
         engine.start();
-        journal.start();
+        journal.start(engine.nowMicros());
         snapshots.start();
         running = new Running(engine, journal, snapshots, report.took());
     }
@@ -162,6 +162,11 @@ public class EngineHost {
 
     public Path journalDir() {
         return dataDir.journal();
+    }
+
+    /** A place for files that nobody needs after the start. */
+    Path warmUpDir() {
+        return dataPath.resolve("warm-up");
     }
 
     /** How long the journal is kept. */

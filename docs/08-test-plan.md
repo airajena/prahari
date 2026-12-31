@@ -365,7 +365,7 @@ There are two kinds of crash, and they lose different things:
 
 NFR-5 is written for the process crash. The power-loss test checks the same bound, since the group commit interval also limits unsynced data.
 
-**Built so far (M6):** `JournalCrashTest` kills a small test process again and again on the same journal. Each new process recovers first and then decides on the recovered counters, so replaying the whole journal afterwards proves that every recovery was right. It runs on every build with 2 kills; `-Dprahari.crash.runs=40` for more. `ServerCrashTest` (M9) does the same to the real server process, over gRPC: one kill and restart on every build, more with `-Dprahari.crash.runs=20`.
+**Built so far (M6):** `JournalCrashTest` kills a small test process again and again on the same journal. Each new process recovers first and then decides on the recovered counters, so replaying the whole journal afterwards proves that every recovery was right. It runs on every build with 2 kills; `-Dprahari.crash.runs=40` for more. `ServerCrashTest` (M9) does the same to the real server process, over gRPC: one kill and restart on every build, more with `-Dprahari.crash.runs=20`. In both, every other process is killed right after its start. Until M20 none was, and that hid a real fault ([09](09-benchmark-plan.md) §7.3).
 
 The list below is the original plan. `ServerCrashTest` differs in two points. A run lasts 0.5 to 1.5 s, because more kills find more than longer runs. And there is no flag that dumps counters: each start continues with the counters it recovered, so if the whole journal replays exactly afterwards, every recovery was right.
 

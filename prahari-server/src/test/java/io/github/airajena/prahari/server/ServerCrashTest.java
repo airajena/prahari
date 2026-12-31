@@ -103,7 +103,9 @@ class ServerCrashTest {
                 Map<String, Answer> answers = new ConcurrentHashMap<>();
                 OpenLoopSender sender = new OpenLoopSender(prahari);
                 DiskProbe disk = new DiskProbe(temp.resolve("probe"));
-                int count = PER_SECOND * (1_500 + random.nextInt(1_000)) / 1_000;
+                // Every other server dies right after its start.
+                int millis = run % 2 == 0 ? 1_500 + random.nextInt(1_000) : 20 + random.nextInt(100);
+                int count = PER_SECOND * millis / 1_000;
                 for (int i = 0; i < count; i++) {
                     String id = run + "-" + i;
                     var _ = sender.send(i * 1_000_000L / PER_SECOND, payment(id, i))

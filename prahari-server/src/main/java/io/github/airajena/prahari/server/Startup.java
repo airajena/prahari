@@ -68,7 +68,7 @@ class Startup implements ApplicationRunner {
         host.start(published, current);
         blocklist.loadForStart();
         long recovered = System.nanoTime();
-        warmUp.run(host.engine());
+        warmUp.run(host.engine(), host.warmUpDir());
         report.phaseDone("warm_up", System.nanoTime() - recovered);
         port.open();
         report.allDone(System.nanoTime() - from);

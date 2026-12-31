@@ -253,7 +253,7 @@ record SimulatorRun(
                 engine;
                 sender) {
             engine.start();
-            journal.start();
+            journal.start(bootId);
             send(traffic, sender, labels, outcomes, NOBODY);
         }
         reportLatency(sender, dir, console);

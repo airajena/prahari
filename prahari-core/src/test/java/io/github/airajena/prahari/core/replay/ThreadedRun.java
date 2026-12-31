@@ -157,7 +157,7 @@ final class ThreadedRun {
                 engine.shards(), dir.resolve("snapshots"), Duration.ofMillis(5), bootId, SnapshotListener.NONE);
         engine.start();
         snapshots.start();
-        journal.start();
+        journal.start(bootId);
         AtomicBoolean feedStops = new AtomicBoolean();
         Thread feed = Thread.ofPlatform().start(() -> feed(engine, feedStops));
         Thread backfill = Thread.ofPlatform().start(() -> backfill(engine, feedStops));

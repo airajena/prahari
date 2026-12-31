@@ -1038,6 +1038,7 @@ The run file holds the seed (FR-51), rate, scenario mix, start time, simulator v
 | Back-test jobs and results | Postgres | 90 days | A daily clean-up deletes finished jobs older than 90 days; results go with them by cascade. |
 | Blocklist entries | Postgres | Forever | Removal sets `removed_at`; the row stays for history. |
 | Snapshots | `data/snapshots/` | Newest 2 per shard | The snapshot writer deletes older ones after a new one is safely renamed. |
+| Warm-up journal | `data/warm-up/` | Only during the start | The start deletes it before the decision port opens, or the next start if this one was killed. Its requests are made up. |
 | V2 assistant log | Postgres | 90 days | Daily clean-up. |
 | Simulator label and run files | `data/sim/` | Until you delete them | Manual. They are small, and back-tests need them. |
 | Torn tails of crashed segments | Inside the old segment | Until the segment's retention ends | Never rewritten. The reader just stops there. |

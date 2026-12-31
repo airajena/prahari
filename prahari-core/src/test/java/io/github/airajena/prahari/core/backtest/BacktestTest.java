@@ -92,7 +92,7 @@ class BacktestTest {
                 FaultHooks.NONE);
         journal =
                 new JournalWriter(engine.journal(), JournalConfig.in(dir), 4, clock.nowMicros(), JournalListener.NONE);
-        journal.start();
+        journal.start(clock.nowMicros());
     }
 
     @AfterEach
