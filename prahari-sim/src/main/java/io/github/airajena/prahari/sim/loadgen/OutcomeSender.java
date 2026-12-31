@@ -58,7 +58,8 @@ public final class OutcomeSender implements AutoCloseable {
         }
     }
 
-    private void send(DecisionRequest payment, EventType type, Instant happened) {
+    /** Sends one outcome now, without waiting for Kafka. */
+    public void send(DecisionRequest payment, EventType type, Instant happened) {
         try {
             // The key keeps the outcomes of one user in order.
             kafka.send(

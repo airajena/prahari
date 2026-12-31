@@ -3,10 +3,10 @@
 #
 #   prahari-bench/scripts/run.sh <experiment> [result folder]
 #
-# Experiments: engine grpc redis locks queues gc shards publish commit pairs recovery snapshots hotkeys backtest
+# Experiments: engine grpc redis locks queues gc shards publish commit pairs recovery snapshots hotkeys backtest outcomes
 # Every run is a new JVM. Configurations take turns, so that a laptop getting warm hits all of them alike.
 #
-# JAVA_HOME must be a JDK 25. redis, grpc and backtest need Docker for throwaway containers, about 1 GB of memory for it.
+# JAVA_HOME must be a JDK 25. redis, grpc, backtest and outcomes need Docker for throwaway containers, about 1 GB of memory for it.
 # Shorter or longer: RUNS=3 SECONDS_MEASURED=12 WARM_UP=8. Only some rates: RATES="1000 5000".
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -312,6 +312,36 @@ case "$experiment" in
       kill "$tests"
       wait "$tests" 2> /dev/null || true
     done
+    ;;
+  outcomes)
+    docker run -d --rm --name prahari-bench-kafka -p 127.0.0.1:19092:19092 \
+      -e KAFKA_NODE_ID=1 -e KAFKA_PROCESS_ROLES=broker,controller -e KAFKA_CONTROLLER_QUORUM_VOTERS=1@localhost:9093 \
+      -e KAFKA_CONTROLLER_LISTENER_NAMES=CONTROLLER -e KAFKA_LISTENERS=PLAINTEXT://:19092,CONTROLLER://:9093 \
+      -e KAFKA_ADVERTISED_LISTENERS=PLAINTEXT://127.0.0.1:19092 -e KAFKA_NUM_PARTITIONS=3 \
+      -e KAFKA_LISTENER_SECURITY_PROTOCOL_MAP=PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT \
+      -e KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR=1 -e KAFKA_HEAP_OPTS="-Xms256m -Xmx384m" apache/kafka:4.4.0 > /dev/null
+    stop+=("docker stop prahari-bench-kafka")
+    export PRAHARI_KAFKA_SERVERS=127.0.0.1:19092
+    prepare_server
+    admin() {
+      curl -fsS -o /dev/null -H "X-Api-Key: $PRAHARI_API_KEY" -H "Content-Type: application/json" \
+        "http://127.0.0.1:18080/api/v1/$1" -d "$2"
+    }
+    admin rules '{"id": "BENCH_FAILED", "checkpoint": "PAYMENT", "action": "REVIEW", "condition": "failed_count(user, 1h) >= 1", "description": "benchmark"}'
+    admin rules/BENCH_FAILED/mode '{"mode": "SHADOW", "reason": "benchmark"}'
+    admin rules/BENCH_FAILED/mode '{"mode": "LIVE", "reason": "benchmark", "skipBackfill": true}'
+    admin rule-sets '{}'
+    again=nothing_kept
+    nothing_kept() { rm -f "$temp/outcomes.csv"; }
+    for run in $(seq "${RUNS:-3}"); do
+      rm -f "$temp/outcomes.csv"
+      quiet "$java" -Xmx500m "${usual[@]}" io.github.airajena.prahari.bench.OutcomeBenchmark --run "$run" \
+        --target 127.0.0.1:19090 --kafka 127.0.0.1:19092 --metrics http://127.0.0.1:18080/actuator/prometheus \
+        --rates "${RATES:-100 1000 5000}" --seconds "$measured" --out "$temp/outcomes.csv"
+      [ -f "$out/outcomes.csv" ] || head -1 "$temp/outcomes.csv" > "$out/outcomes.csv"
+      tail -n +2 "$temp/outcomes.csv" >> "$out/outcomes.csv"
+    done
+    "$java" io.github.airajena.prahari.bench.OutcomeBenchmark --summary "$out/outcomes.csv"
     ;;
   *)
     echo "unknown experiment: $experiment" >&2
