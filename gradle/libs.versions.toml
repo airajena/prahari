@@ -21,7 +21,7 @@ protobuf = "4.37.1"
 # The version that Spring Boot names
 kafka = "4.4.0"
 # The version that the Kafka client brings
-slf4j = "1.7.36"
+slf4j = "2.0.20"
 protobufPlugin = "0.10.1"
 
 [libraries]
